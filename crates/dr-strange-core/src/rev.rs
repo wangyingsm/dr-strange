@@ -6,7 +6,7 @@ use crate::compact::{day, prop_bool, prop_int, prop_str};
 use crate::error::Result;
 use crate::time::{date_end_of_day, rfc3339_to_epoch_ms};
 use crate::types::{Dir, NodeId, NodeRecord, PropValue};
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 
 /// Shortest hex prefix accepted as an abbreviated sha, git's own minimum.
 const MIN_PREFIX: usize = 4;
@@ -382,10 +382,12 @@ impl Walker<'_, '_> {
         Ok(Found::One(node))
     }
 
-    /// `start` and every commit it reaches through any parent, up to `cap`; `true` when the cap stopped it.
-    fn ancestors(
+    /// `start` and every commit it reaches along `PARENT` in `dir` — `Out` for ancestors, `In`
+    /// for descendants — up to `cap`; `true` when the cap stopped it.
+    fn reach(
         &self,
         start: NodeRecord,
+        dir: Dir,
         cap: usize,
     ) -> Result<(AHashMap<NodeId, NodeRecord>, bool)> {
         let mut seen = AHashMap::new();
@@ -397,11 +399,11 @@ impl Walker<'_, '_> {
             if seen.len() == cap {
                 return Ok((seen, true));
             }
-            for nb in self.plane.neighbors(node.id, Dir::Out, Some("PARENT"))? {
+            for nb in self.plane.neighbors(node.id, dir, Some("PARENT"))? {
                 if !seen.contains_key(&nb.node)
-                    && let Some(parent) = self.plane.node(nb.node)?
+                    && let Some(next) = self.plane.node(nb.node)?
                 {
-                    queue.push(parent);
+                    queue.push(next);
                 }
             }
             seen.insert(node.id, node);
@@ -490,8 +492,8 @@ fn between_capped(
         (Found::None(why), _) | (_, Found::None(why)) => return Ok(BetweenAnswer::None(why)),
         _ => unreachable!("a full sha names at most one commit"),
     };
-    let (old, old_capped) = walker.ancestors(from, cap)?;
-    let (new, new_capped) = walker.ancestors(to, cap)?;
+    let (old, old_capped) = walker.reach(from, Dir::Out, cap)?;
+    let (new, new_capped) = walker.reach(to, Dir::Out, cap)?;
     let only = |a: &AHashMap<NodeId, NodeRecord>, b: &AHashMap<NodeId, NodeRecord>| {
         let mut out: Vec<&NodeRecord> = a
             .iter()
@@ -505,6 +507,50 @@ fn between_capped(
         ahead: only(&new, &old),
         behind: only(&old, &new),
         capped: old_capped || new_capped,
+    }))
+}
+
+/// The commits that descend from one commit, itself included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Descendants {
+    /// Their full shas.
+    pub shas: AHashSet<String>,
+    /// The walk stopped at its cap, so a commit missing here may still descend.
+    pub capped: bool,
+}
+
+impl Descendants {
+    /// Whether `sha` descends from the commit, or is it.
+    pub fn contains(&self, sha: &Sha) -> bool {
+        self.shas.contains(sha.as_str())
+    }
+}
+
+/// Every commit `sha` is an ancestor of, over `PARENT` edges; `None` when the plane lacks `sha`.
+pub fn descendants(history: &PlaneHandle<'_>, sha: &Sha) -> Result<Option<Descendants>> {
+    descendants_capped(history, sha, WALK_CAP)
+}
+
+/// [`descendants`], with the walk stopped after `cap` commits.
+fn descendants_capped(
+    history: &PlaneHandle<'_>,
+    sha: &Sha,
+    cap: usize,
+) -> Result<Option<Descendants>> {
+    let walker = Walker {
+        plane: history,
+        head_hint: None,
+    };
+    let Found::One(start) = walker.commit(sha.as_str())? else {
+        return Ok(None);
+    };
+    let (seen, capped) = walker.reach(start, Dir::In, cap)?;
+    Ok(Some(Descendants {
+        shas: seen
+            .values()
+            .filter_map(|n| prop_str(&n.properties, "sha").map(str::to_string))
+            .collect(),
+        capped,
     }))
 }
 
@@ -843,5 +889,38 @@ mod tests {
         assert!(commit_header(&dated, "1970-01-01").contains(utc));
         assert!(commit_header(&dated, "origin/main@{1970-01-01}~1").contains(utc));
         assert!(!commit_header(&dated, "1970-01-01T00:58:20Z").contains("UTC"));
+    }
+
+    #[test]
+    fn descendants_reach_every_line_that_carries_a_commit() {
+        let db = repo(true);
+        let plane = db.plane("repo_git").unwrap();
+        let d = descendants(&plane, &Sha::parse(MID).unwrap())
+            .unwrap()
+            .unwrap();
+        let mut got: Vec<&str> = d.shas.iter().map(String::as_str).collect();
+        got.sort_unstable();
+        let mut want = vec![MID, TOP, SIDE, MERGE];
+        want.sort_unstable();
+        assert_eq!(
+            got, want,
+            "the merged side included, the rewritten-away line not"
+        );
+        assert!(!d.capped);
+        assert!(d.contains(&Sha::parse(MERGE).unwrap()));
+        assert!(!d.contains(&Sha::parse(ROOT).unwrap()));
+    }
+
+    #[test]
+    fn descendants_say_when_the_cap_stopped_them_and_when_the_commit_is_absent() {
+        let db = repo(true);
+        let plane = db.plane("repo_git").unwrap();
+        let capped = descendants_capped(&plane, &Sha::parse(ROOT).unwrap(), 2)
+            .unwrap()
+            .unwrap();
+        assert!(capped.capped);
+        assert_eq!(capped.shas.len(), 2);
+        let absent = Sha::parse(&"0".repeat(40)).unwrap();
+        assert_eq!(descendants(&plane, &absent).unwrap(), None);
     }
 }
