@@ -338,3 +338,72 @@ fn a_plane_with_no_rollouts_adds_nothing_and_one_with_rollouts_says_none_carried
          its cap, so a later rollout may carry it unseen\n"
     );
 }
+
+fn asked(db: &Database, key: &str) -> String {
+    let ops = db.plane("acme_ops").unwrap();
+    let history = db.plane("acme_git").unwrap();
+    deployed(&ops, Some(&history), Some(key)).unwrap()
+}
+
+#[test]
+fn a_rollout_asked_by_its_key_answers_as_that_rollout() {
+    let db = fixture();
+    let text = asked(&db, &format!("deploy/{PROD}/5"));
+    for line in [
+        &format!("DeployEvent deploy/{PROD}/5\n"),
+        &format!("  rolled out {API}, in the chain {PROD}\n"),
+        "  #5  2026-12-05T10:00:00Z  succeeded  → c4c4c4c4c4c4",
+        "    diverged from #4: +2 commit(s) it did not have, and 1 of its own not carried\n",
+        "      c3c3c3c3c3c3  2026-11-01  \"third\"  (Ada)\n",
+        "  superseded by #6\n",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in:\n{text}");
+    }
+    assert!(
+        !text.contains("nothing this plane records says it runs an image"),
+        "{text}"
+    );
+    assert!(
+        asked(&db, &format!("deploy/{PROD}/6")).contains("the newest in its chain"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_rollout_of_an_undeclared_workload_names_it_with_its_images_and_cause() {
+    let db = fixture();
+    let ops = db.plane("acme_ops").unwrap();
+    let mut txn = ops.write().unwrap();
+    let image = txn
+        .create_node_with_key(
+            "ghcr.io/acme/web:sha-c4c4c4c",
+            &["Image"],
+            Properties::new(),
+        )
+        .unwrap();
+    let p = props(vec![
+        ("chain", s("k8s/prod/prod/Deployment/web")),
+        ("status", s("in_progress")),
+        ("workload", s("prod/Deployment/web")),
+        ("config_revision", s("9.1.0")),
+        ("change_cause", s("kubectl set image")),
+    ]);
+    let event = txn
+        .create_node_with_key("deploy/k8s/web/1", &["DeployEvent"], p)
+        .unwrap();
+    txn.create_edge(event, image, "USES_IMAGE", Properties::new())
+        .unwrap();
+    txn.commit().unwrap();
+
+    let text = asked(&db, "deploy/k8s/web/1");
+    for line in [
+        "  rolled out prod/Deployment/web, which this plane does not declare, in the chain \
+         k8s/prod/prod/Deployment/web\n",
+        "  deploy/k8s/web/1  in_progress  — no revision",
+        "  images: ghcr.io/acme/web:sha-c4c4c4c\n",
+        "  configuration at 9.1.0, which is not the code's revision\n",
+        "  cause: kubectl set image\n",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in:\n{text}");
+    }
+}

@@ -73,24 +73,7 @@ pub fn rollouts(
 ) -> Result<Vec<Rollout>> {
     let mut out = Vec::new();
     for event in step(ops, workload, Dir::In, DEPLOYED)? {
-        let revision = revision_of(&event, history)?;
-        let shipped = match step(ops, &event, Dir::Out, SUPERSEDES)?.first() {
-            None => Shipped::First,
-            Some(previous) => {
-                let before = revision_of(previous, history)?;
-                range(history, previous, before.as_ref(), revision.as_ref())?
-            }
-        };
-        let props = &event.properties;
-        out.push(Rollout {
-            key: key_of(&event),
-            chain: prop_str(props, "chain").unwrap_or_default().to_string(),
-            sequence: sequence(&event),
-            at: prop_str(props, "at").map(str::to_string),
-            status: prop_str(props, "status").unwrap_or("unknown").to_string(),
-            revision,
-            shipped,
-        });
+        out.push(rollout(ops, history, &event)?);
     }
     out.sort_by(|a, b| {
         (&a.chain, std::cmp::Reverse(a.sequence), &a.key).cmp(&(
@@ -98,6 +81,78 @@ pub fn rollouts(
             std::cmp::Reverse(b.sequence),
             &b.key,
         ))
+    });
+    Ok(out)
+}
+
+/// One `DeployEvent`, its revision resolved and its range measured.
+pub fn rollout(
+    ops: &PlaneHandle<'_>,
+    history: Option<&PlaneHandle<'_>>,
+    event: &NodeRecord,
+) -> Result<Rollout> {
+    let revision = revision_of(event, history)?;
+    let shipped = match step(ops, event, Dir::Out, SUPERSEDES)?.first() {
+        None => Shipped::First,
+        Some(previous) => {
+            let before = revision_of(previous, history)?;
+            range(history, previous, before.as_ref(), revision.as_ref())?
+        }
+    };
+    let props = &event.properties;
+    Ok(Rollout {
+        key: key_of(event),
+        chain: prop_str(props, "chain").unwrap_or_default().to_string(),
+        sequence: sequence(event),
+        at: prop_str(props, "at").map(str::to_string),
+        status: prop_str(props, "status").unwrap_or("unknown").to_string(),
+        revision,
+        shipped,
+    })
+}
+
+/// The answer for one rollout asked about by its key.
+pub(super) fn render_one(
+    ops: &PlaneHandle<'_>,
+    history: Option<&PlaneHandle<'_>>,
+    event: &NodeRecord,
+) -> Result<String> {
+    let r = rollout(ops, history, event)?;
+    let props = &event.properties;
+    let mut out = format!("DeployEvent {}\n", r.key);
+    let workload = match (
+        step(ops, event, Dir::Out, DEPLOYED)?.first(),
+        prop_str(props, "workload"),
+    ) {
+        (Some(w), _) => format!("rolled out {}", key_of(w)),
+        (None, Some(named)) => format!("rolled out {named}, which this plane does not declare"),
+        (None, None) => "names no workload".to_string(),
+    };
+    out.push_str(&format!("  {workload}, in the chain {}\n", r.chain));
+    for line in rollout_lines(&r).lines() {
+        out.push_str(line.strip_prefix("    ").unwrap_or(line));
+        out.push('\n');
+    }
+    let images: Vec<String> = step(ops, event, Dir::Out, super::USES_IMAGE)?
+        .iter()
+        .map(key_of)
+        .collect();
+    if !images.is_empty() {
+        out.push_str(&format!("  images: {}\n", images.join(", ")));
+    }
+    if let Some(config) = prop_str(props, "config_revision") {
+        out.push_str(&format!(
+            "  configuration at {config}, which is not the code's revision\n"
+        ));
+    }
+    if let Some(cause) = prop_str(props, "change_cause") {
+        out.push_str(&format!("  cause: {cause}\n"));
+    }
+    out.push_str(&match step(ops, event, Dir::In, SUPERSEDES)?.first() {
+        Some(next) => format!("  superseded by {}\n", label(sequence(next), &key_of(next))),
+        None => {
+            "  superseded by nothing this plane recorded — the newest in its chain\n".to_string()
+        }
     });
     Ok(out)
 }

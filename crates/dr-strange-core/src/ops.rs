@@ -26,7 +26,7 @@ use crate::types::{Dir, NodeRecord};
 
 mod rollouts;
 
-pub use rollouts::{Carried, CarriedBy, Rollout, Shipped, Stop, carried, rollouts};
+pub use rollouts::{Carried, CarriedBy, Rollout, Shipped, Stop, carried, rollout, rollouts};
 
 /// Hex digits of a digest shown before it is cut short.
 const DIGEST_SHOWN: usize = 12;
@@ -445,9 +445,14 @@ pub fn deployed(
 ) -> Result<String> {
     let mut out = match target {
         None => plane_wide(ops, history)?,
-        Some(target) => match running(ops, history, target)? {
-            Some(run) => forward(&run),
-            None => reverse(ops, history, target)?,
+        Some(target) => match ops.node_by_key(target)? {
+            Some(node) if node.labels.iter().any(|l| l == DEPLOY_EVENT) => {
+                rollouts::render_one(ops, history, &node)?
+            }
+            _ => match running(ops, history, target)? {
+                Some(run) => forward(&run),
+                None => reverse(ops, history, target)?,
+            },
         },
     };
     out.push_str(&planes_read(ops, history)?);
