@@ -7,6 +7,7 @@
 //! network: the readers do, and the CLI decides when.
 
 pub mod github;
+pub mod gitlab;
 pub mod k8s;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,6 +65,8 @@ pub enum Status {
     Failed,
     /// It has not finished yet.
     InProgress,
+    /// It was stopped or skipped before it ran to an end.
+    Canceled,
     /// The source does not say.
     Unknown,
 }
@@ -75,6 +78,7 @@ impl Status {
             Status::Succeeded => "succeeded",
             Status::Failed => "failed",
             Status::InProgress => "in_progress",
+            Status::Canceled => "canceled",
             Status::Unknown => "unknown",
         }
     }

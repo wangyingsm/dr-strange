@@ -136,7 +136,7 @@ called `Deployment`, which is a workload kind here and would collide:
 
 | Label | Key | What it is |
 |---|---|---|
-| `DeployEvent` | `deploy/<source>/<id>` | One rollout as the system that performed it recorded it. `<id>` is that system's own stable identity — `k8s/<env>/<ns>/<kind>/<name>/<revision>-<hash>` (the workload's own key, then its rollout), `github/<owner>/<repo>/<id>`, `gitlab/<project>/<id>` — so importing the same export twice writes the same keys. Carries `at` where the source states it, `environment`, `source`, `status` (`succeeded`, `failed`, `in_progress`, `unknown`), `revision` and `matched_by` (§6), `config_revision`, `change_cause` |
+| `DeployEvent` | `deploy/<source>/<id>` | One rollout as the system that performed it recorded it. `<id>` is that system's own stable identity — `k8s/<env>/<ns>/<kind>/<name>/<revision>-<hash>` (the workload's own key, then its rollout), `github/<owner>/<repo>/<id>`, `gitlab/<project>/<id>` — so importing the same export twice writes the same keys. Carries `at` where the source states it, `environment`, `source`, `status` (`succeeded`, `failed`, `in_progress`, `canceled`, `unknown`), `revision` and `matched_by` (§6), `config_revision`, `change_cause` |
 
 Reserved, so that later work does not rename these:
 

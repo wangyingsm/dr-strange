@@ -55,7 +55,7 @@ pub use preprocess::{
 pub use preprocess::{
     DeclaredForDeploys, DeployEvent, DeployEventId, DeployReport, DeploySource, DeployStatus,
     FoldedDeploys, WorkloadMatch, WorkloadRef, declared_for_deploys, fold_deploys,
-    github_deployments, k8s_rollouts,
+    github_deployments, gitlab_deployments, k8s_rollouts,
 };
 #[cfg(feature = "plugins")]
 pub use preprocess::{
