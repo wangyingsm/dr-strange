@@ -485,7 +485,8 @@ enum Command {
     /// What commit a running thing was built from, and what runs a commit.
     /// Joins the `_ops` plane — the workloads, images and infrastructure a
     /// digest of manifests records — to the `_git` plane beside it, through
-    /// the revision an image's tag carries.
+    /// the revision an image's tag carries. Rollouts `ops deploys` imported
+    /// add the commits each shipped, and where a commit was rolled out.
     Deployed(DeployedArgs),
     /// Code as it was at a git revision: a file, a range, a directory or a
     /// symbol read at `--at`; a search of that tree (`--pattern`); or what
@@ -1241,7 +1242,8 @@ struct HistoryArgs {
 /// `drsg deployed`'s arguments: what to ask about, and where to look.
 #[derive(clap::Args)]
 struct DeployedArgs {
-    /// A workload, container, resource or image key, or a revision.
+    /// A workload, container, resource, image or rollout (`deploy/…`) key, or
+    /// a revision.
     /// **Omitted**: every image, with what joined and what did not.
     target: Option<String>,
     /// The code plane, or the ops plane beside it — naming `myrepo` finds
