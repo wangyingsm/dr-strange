@@ -38,6 +38,8 @@ const USES_IMAGE: &str = "USES_IMAGE";
 const RUNS: &str = "RUNS";
 /// The edge from anything to the namespace it is in.
 const IN_NAMESPACE: &str = "IN_NAMESPACE";
+/// The label of a rollout, which names the images it shipped but does not run them.
+const DEPLOY_EVENT: &str = "DeployEvent";
 
 /// What an `Image` node turned out to say about where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,6 +299,9 @@ pub fn images(
 fn users_of(ops: &PlaneHandle<'_>, image: &NodeRecord) -> Result<Vec<Use>> {
     let mut out = Vec::new();
     for user in step(ops, image, Dir::In, USES_IMAGE)? {
+        if user.labels.iter().any(|l| l == DEPLOY_EVENT) {
+            continue;
+        }
         let owners = step(ops, &user, Dir::In, RUNS)?;
         if owners.is_empty() {
             out.push(use_row(ops, &user, None)?);
@@ -814,6 +819,32 @@ mod tests {
             found[0].used_by[0].through.as_deref(),
             Some("prod/Deployment/api/main")
         );
+    }
+
+    #[test]
+    fn a_rollout_that_shipped_an_image_is_not_one_of_its_users() {
+        let db = fixture();
+        let ops = db.plane("acme_ops").unwrap();
+        let image = ops
+            .node_by_key("ghcr.io/acme/api:sha-abc1234")
+            .unwrap()
+            .unwrap()
+            .id;
+        let mut txn = ops.write().unwrap();
+        let rollout = txn
+            .create_node_with_key(
+                "deploy/k8s/prod/prod/Deployment/api/3-h3",
+                &["DeployEvent"],
+                Properties::new(),
+            )
+            .unwrap();
+        txn.create_edge(rollout, image, "USES_IMAGE", Properties::new())
+            .unwrap();
+        txn.commit().unwrap();
+
+        let found = rows(&db, Some(SOLO));
+        let users: Vec<&str> = found[0].used_by.iter().map(|u| u.thing.as_str()).collect();
+        assert_eq!(users, ["prod/Deployment/api", "staging/Deployment/api"]);
     }
 
     /// The tag carries seven characters and the history plane holds forty, so
