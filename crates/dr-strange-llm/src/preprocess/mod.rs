@@ -81,7 +81,7 @@ pub use deploys::{
     Declared as DeclaredForDeploys, Event as DeployEvent, EventId as DeployEventId,
     Folded as FoldedDeploys, Report as DeployReport, Source as DeploySource,
     Status as DeployStatus, WorkloadMatch, WorkloadRef, declared as declared_for_deploys,
-    fold as fold_deploys,
+    fold as fold_deploys, k8s as k8s_rollouts,
 };
 pub use ground::{FactsAndPlane, fold, stamp_run};
 pub use ledger::{

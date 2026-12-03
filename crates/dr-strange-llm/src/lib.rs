@@ -54,7 +54,7 @@ pub use preprocess::{
 /// Folding rollouts into `DeployEvent` nodes — see [`preprocess::deploys`].
 pub use preprocess::{
     DeclaredForDeploys, DeployEvent, DeployEventId, DeployReport, DeploySource, DeployStatus,
-    FoldedDeploys, WorkloadMatch, WorkloadRef, declared_for_deploys, fold_deploys,
+    FoldedDeploys, WorkloadMatch, WorkloadRef, declared_for_deploys, fold_deploys, k8s_rollouts,
 };
 #[cfg(feature = "plugins")]
 pub use preprocess::{
