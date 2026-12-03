@@ -17,7 +17,7 @@ fn rs(seq: i64, image: &str) -> Event {
         sequence: Some(seq),
         at_ms: Some(1_700_000_000_000 + seq * 1000),
         status: Status::Succeeded,
-        image: Some(image.into()),
+        images: vec![image.into()],
         revision: None,
         config_revision: None,
         change_cause: None,
@@ -34,7 +34,7 @@ fn gh(id: i64, sha: &str) -> Event {
         sequence: Some(id),
         at_ms: None,
         status: Status::Unknown,
-        image: None,
+        images: Vec::new(),
         revision: Some(sha.into()),
         config_revision: None,
         change_cause: None,
@@ -297,4 +297,39 @@ fn declared_reads_workloads_images_and_earlier_events_from_the_plane() {
         1,
         "an event with no chain or sequence is not a link"
     );
+}
+
+#[test]
+fn a_sidecar_without_a_revision_leaves_the_tag_rule_to_the_app_image() {
+    let app = "ghcr.io/acme/api:sha-3a3b3c3";
+    let with_sidecar = Event {
+        images: vec![app.into(), "envoyproxy/envoy:v1.31".into()],
+        ..rs(1, "")
+    };
+    let folded = fold(std::slice::from_ref(&with_sidecar), &declaring_api());
+
+    let props = &node(&folded, &with_sidecar.key()).props;
+    assert_eq!(prop(props, "revision").as_deref(), Some("3a3b3c3"));
+    assert_eq!(prop(props, "matched_by").as_deref(), Some("tag"));
+    assert_eq!(
+        edges(&folded, USES_IMAGE).len(),
+        2,
+        "one edge per container's image"
+    );
+}
+
+#[test]
+fn two_images_naming_different_revisions_yield_none_and_say_so() {
+    let split = Event {
+        images: vec![
+            "ghcr.io/acme/api:sha-3a3b3c3".into(),
+            "ghcr.io/acme/worker:sha-4a4b4c4".into(),
+        ],
+        ..rs(1, "")
+    };
+    let folded = fold(std::slice::from_ref(&split), &declaring_api());
+
+    assert_eq!(prop(&node(&folded, &split.key()).props, "revision"), None);
+    let r = &folded.report;
+    assert_eq!((r.no_revision, r.ambiguous_tag), (1, 1));
 }

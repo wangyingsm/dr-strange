@@ -6,7 +6,7 @@
 //! the nodes and edges the ops plane keeps. Nothing here reads a file or the
 //! network: the readers do, and the CLI decides when.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ahash::{AHashMap, AHashSet};
 use dr_strange_core::time::epoch_ms_to_rfc3339;
@@ -138,8 +138,8 @@ pub struct Event {
     pub at_ms: Option<i64>,
     /// How it ended.
     pub status: Status,
-    /// The image reference it ran.
-    pub image: Option<String>,
+    /// The image references it ran, one per container.
+    pub images: Vec<String>,
     /// The commit the source says it deployed.
     pub revision: Option<String>,
     /// The commit or version of the configuration it applied, never of the code.
@@ -235,6 +235,8 @@ pub struct Report {
     pub by_tag: usize,
     /// Events with no revision.
     pub no_revision: usize,
+    /// Events whose image tags name different revisions, so the tag rule chose none.
+    pub ambiguous_tag: usize,
     /// Images minted because no reader declared them.
     pub images_minted: usize,
     /// `SUPERSEDES` edges drawn.
@@ -261,7 +263,7 @@ pub fn fold(events: &[Event], declared: &Declared) -> Folded {
             props,
         });
         workload_edge(key, event, declared, &mut out);
-        if let Some(reference) = &event.image {
+        for reference in &event.images {
             if !declared.images.contains(reference) && minted.insert(reference.clone()) {
                 out.nodes.push(image_node(reference));
                 out.report.images_minted += 1;
@@ -301,22 +303,25 @@ fn revision(event: &Event, props: &mut Properties, report: &mut Report) {
         .as_deref()
         .map(|r| r.trim().to_ascii_lowercase())
         .filter(|r| !r.is_empty());
-    let tagged = || event.image.as_deref().and_then(|i| parse_image(i).revision);
+    let tagged: BTreeSet<String> = event
+        .images
+        .iter()
+        .filter_map(|i| parse_image(i).revision)
+        .collect();
     let (rev, by) = match stated {
         Some(r) => {
             report.by_source += 1;
             (r, "source")
         }
-        None => match tagged() {
-            Some(r) => {
-                report.by_tag += 1;
-                (r, "tag")
-            }
-            None => {
-                report.no_revision += 1;
-                return;
-            }
-        },
+        None if tagged.len() == 1 => {
+            report.by_tag += 1;
+            (tagged.into_iter().next().unwrap_or_default(), "tag")
+        }
+        None => {
+            report.no_revision += 1;
+            report.ambiguous_tag += usize::from(tagged.len() > 1);
+            return;
+        }
     };
     props.insert(
         "revision".into(),
@@ -384,7 +389,6 @@ fn event_props(event: &Event) -> Properties {
     put("chain", PropValue::Str(event.chain()));
     let text = [
         ("environment", &event.environment),
-        ("image", &event.image),
         ("change_cause", &event.change_cause),
     ];
     for (name, value) in text {
@@ -394,6 +398,10 @@ fn event_props(event: &Event) -> Properties {
     }
     if let Some(w) = &event.workload {
         put("workload", PropValue::Str(w.key.clone()));
+    }
+    if !event.images.is_empty() {
+        let list = event.images.iter().cloned().map(PropValue::Str).collect();
+        put("images", PropValue::List(list));
     }
     if let Some(seq) = event.sequence {
         put("sequence", PropValue::Int(seq));
