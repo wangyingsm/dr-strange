@@ -84,7 +84,7 @@ fn edges<'a>(folded: &'a Folded, ty: &str) -> Vec<(&'a str, &'a str)> {
 fn an_event_is_keyed_by_its_source_and_chained_by_its_workload_or_environment() {
     let k8s = rs(3, "x:latest");
     assert_eq!(k8s.key(), "deploy/k8s/prod/prod/api/3-h3");
-    assert_eq!(k8s.chain(), API);
+    assert_eq!(k8s.chain(), "k8s/prod/prod/Deployment/api");
     let forge = gh(41, "abc1234");
     assert_eq!(forge.key(), "deploy/github/acme/api/41");
     assert_eq!(forge.chain(), "github/production");
@@ -205,9 +205,10 @@ fn rollouts_chain_newest_to_oldest_within_one_workload_or_environment() {
 #[test]
 fn a_later_import_continues_the_chain_an_earlier_one_wrote() {
     let mut declared = declaring_api();
-    declared
-        .prior
-        .insert(API.into(), vec![(1, rs(1, "").key()), (2, rs(2, "").key())]);
+    declared.prior.insert(
+        rs(1, "").chain(),
+        vec![(1, rs(1, "").key()), (2, rs(2, "").key())],
+    );
     let folded = fold(&[rs(2, "x:latest"), rs(3, "x:latest")], &declared);
 
     let got = edges(&folded, SUPERSEDES);
@@ -223,9 +224,10 @@ fn a_later_import_continues_the_chain_an_earlier_one_wrote() {
 #[test]
 fn an_event_older_than_what_an_earlier_import_chained_is_left_out_of_the_chain() {
     let mut declared = declaring_api();
-    declared
-        .prior
-        .insert(API.into(), vec![(1, rs(1, "").key()), (5, rs(5, "").key())]);
+    declared.prior.insert(
+        rs(1, "").chain(),
+        vec![(1, rs(1, "").key()), (5, rs(5, "").key())],
+    );
     let folded = fold(&[rs(3, "x:latest")], &declared);
 
     assert!(edges(&folded, SUPERSEDES).is_empty());
@@ -291,7 +293,10 @@ fn declared_reads_workloads_images_and_earlier_events_from_the_plane() {
     let d = declared(Some(&plane)).unwrap();
     assert!(d.workloads.contains(API));
     assert!(d.images.contains("x:latest"));
-    assert_eq!(d.prior.get(API), Some(&vec![(4, rs(4, "").key())]));
+    assert_eq!(
+        d.prior.get(&rs(4, "").chain()),
+        Some(&vec![(4, rs(4, "").key())])
+    );
     assert_eq!(
         d.prior.len(),
         1,
@@ -332,4 +337,31 @@ fn two_images_naming_different_revisions_yield_none_and_say_so() {
     assert_eq!(prop(&node(&folded, &split.key()).props, "revision"), None);
     let r = &folded.report;
     assert_eq!((r.no_revision, r.ambiguous_tag), (1, 1));
+}
+
+#[test]
+fn one_workload_in_two_environments_is_two_chains() {
+    let staging = |seq| Event {
+        id: EventId::new(format!("staging/prod/api/{seq}-s{seq}")),
+        environment: Some("staging".into()),
+        ..rs(seq, "x:latest")
+    };
+    let folded = fold(
+        &[rs(1, "x:latest"), rs(4, "x:latest"), staging(2), staging(3)],
+        &declaring_api(),
+    );
+
+    let got = edges(&folded, SUPERSEDES);
+    let (p1, p4, s2, s3) = (
+        rs(1, "").key(),
+        rs(4, "").key(),
+        staging(2).key(),
+        staging(3).key(),
+    );
+    let mut want = vec![(p4.as_str(), p1.as_str()), (s3.as_str(), s2.as_str())];
+    want.sort_unstable();
+    assert_eq!(
+        got, want,
+        "prod's revision 4 follows prod's 1, not staging's 3"
+    );
 }

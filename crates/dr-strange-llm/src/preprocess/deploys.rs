@@ -161,13 +161,19 @@ impl Event {
         format!("deploy/{}/{}", self.source.as_str(), self.id.as_str())
     }
 
-    /// The `SUPERSEDES` chain it belongs to: its workload, else its source and environment.
+    /// The `SUPERSEDES` chain it belongs to: its source, its environment, and its workload where
+    /// known — one cluster's revision numbers say nothing about another's, nor a forge's ids.
     pub fn chain(&self) -> String {
-        match (&self.workload, &self.environment) {
-            (Some(w), _) => w.key.clone(),
-            (None, Some(env)) => format!("{}/{env}", self.source.as_str()),
-            (None, None) => self.source.as_str().to_string(),
+        let mut chain = self.source.as_str().to_string();
+        let workload = self.workload.as_ref().map(|w| w.key.as_str());
+        for part in [self.environment.as_deref(), workload]
+            .into_iter()
+            .flatten()
+        {
+            chain.push('/');
+            chain.push_str(part);
         }
+        chain
     }
 }
 
