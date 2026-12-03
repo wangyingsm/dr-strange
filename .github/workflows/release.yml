@@ -341,7 +341,7 @@ jobs:
           # Dependency order: a crate cannot be published before the crates it
           # names are on the index. `cargo publish` waits for each to appear
           # there before returning, so the next one resolves it.
-          for pkg in dr-strange-core dr-strange-log dr-strange-net \
+          for pkg in dr-strange-image dr-strange-core dr-strange-log dr-strange-net \
                      dr-strange-parser dr-strange-llm dr-strange-mcp \
                      dr-strange-web drsg; do
             # Re-running a release must not fail on what it already did, and

@@ -6,6 +6,7 @@ members = [
     "crates/dr-strange-mcp",
     "crates/dr-strange-web",
     "crates/dr-strange-llm",
+    "crates/dr-strange-image",
     "crates/dr-strange-log",
     "crates/dr-strange-net",
     "crates/dr-strange-parser",
@@ -68,6 +69,10 @@ disallowed_methods = "warn"
 # members that just need core's types (e.g. the parser) get a backend-free core.
 dr-strange-core = { path = "crates/dr-strange-core", version = "2.34.0", default-features = false }
 dr-strange-log = { path = "crates/dr-strange-log", version = "2.34.0" }
+# The image-reference convention, shared with the plugin SDK in the extensions
+# repository, which takes it from crates.io: one parser, so a plugin and the
+# host can never disagree about what revision a tag names.
+dr-strange-image = { path = "crates/dr-strange-image", version = "2.34.0" }
 dr-strange-llm = { path = "crates/dr-strange-llm", version = "2.34.0" }
 # `default-features = false` for the reason core's line gives: both consumers
 # forward the backend choice rather than letting this crate's default decide.

@@ -1254,6 +1254,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dr-strange-image"
+version = "2.34.0"
+
+[[package]]
 name = "dr-strange-llm"
 version = "2.34.0"
 dependencies = [
