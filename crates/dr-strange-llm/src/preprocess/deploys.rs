@@ -6,6 +6,7 @@
 //! the nodes and edges the ops plane keeps. Nothing here reads a file or the
 //! network: the readers do, and the CLI decides when.
 
+pub mod github;
 pub mod k8s;
 
 use std::collections::{BTreeMap, BTreeSet};
