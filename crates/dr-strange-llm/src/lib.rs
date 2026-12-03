@@ -51,6 +51,11 @@ pub use preprocess::{
 pub use preprocess::{
     DeclaredAs, Span, TracedServices, declared_services, fold_traces, openobserve, otlp,
 };
+/// Folding rollouts into `DeployEvent` nodes — see [`preprocess::deploys`].
+pub use preprocess::{
+    DeclaredForDeploys, DeployEvent, DeployEventId, DeployReport, DeploySource, DeployStatus,
+    FoldedDeploys, WorkloadMatch, WorkloadRef, declared_for_deploys, fold_deploys,
+};
 #[cfg(feature = "plugins")]
 pub use preprocess::{
     ENV_PLUGIN_DEADLINE_SECS, ENV_PLUGIN_TOTAL_MEMORY_MB, InstalledPlugin, Limits, LivePlugins,

@@ -42,6 +42,7 @@
 
 #[cfg(feature = "plugins")]
 mod catalog;
+mod deploys;
 mod ground;
 mod ledger;
 mod ops;
@@ -75,6 +76,12 @@ pub use catalog::{
     CATALOG_DOWNLOAD_CAP, CATALOG_URL, CONTRACT_VERSION, Catalog, Compat, Fetched, HOST_VERSION,
     OfficialPlugin, Pick, Source as CatalogSource, load_catalog, load_catalog_within,
     read_cache as cached_catalog, refresh_cache,
+};
+pub use deploys::{
+    Declared as DeclaredForDeploys, Event as DeployEvent, EventId as DeployEventId,
+    Folded as FoldedDeploys, Report as DeployReport, Source as DeploySource,
+    Status as DeployStatus, WorkloadMatch, WorkloadRef, declared as declared_for_deploys,
+    fold as fold_deploys,
 };
 pub use ground::{FactsAndPlane, fold, stamp_run};
 pub use ledger::{
