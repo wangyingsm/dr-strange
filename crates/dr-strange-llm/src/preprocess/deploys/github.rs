@@ -33,36 +33,44 @@ pub struct Read {
 }
 
 /// Read a REST deployment list or the GraphQL answer to [`QUERY`].
+///
+/// Several documents back to back are read in turn, as `gh api --paginate` prints one per page.
 pub fn read(text: &str) -> Result<Read> {
-    let doc: Document = serde_json::from_str(text).context(
-        "not a GitHub deployments answer — expected `gh api repos/OWNER/REPO/deployments` \
-         or the GraphQL answer to the documented query",
-    )?;
-    match doc {
-        Document::Rest(items) => items
-            .into_iter()
-            .map(rest_event)
-            .collect::<Result<_>>()
-            .map(|events| Read {
-                events,
-                with_status: false,
-            }),
-        Document::Graphql { data } => {
-            let Some(repo) = data.repository else {
-                bail!("the GraphQL answer names no repository — check the owner and name");
-            };
-            let events = repo
-                .deployments
-                .nodes
-                .into_iter()
-                .map(|d| graphql_event(&repo.name_with_owner, d))
-                .collect();
-            Ok(Read {
-                events,
-                with_status: true,
-            })
+    let mut out = Read {
+        events: Vec::new(),
+        with_status: true,
+    };
+    let mut documents = 0;
+    for doc in serde_json::Deserializer::from_str(text).into_iter::<Document>() {
+        documents += 1;
+        let doc = doc.context(
+            "not a GitHub deployments answer — expected `gh api repos/OWNER/REPO/deployments` \
+             or the GraphQL answer to the documented query",
+        )?;
+        match doc {
+            Document::Rest(items) => {
+                out.with_status = false;
+                for item in items {
+                    out.events.push(rest_event(item)?);
+                }
+            }
+            Document::Graphql { data } => {
+                let Some(repo) = data.repository else {
+                    bail!("the GraphQL answer names no repository — check the owner and name");
+                };
+                out.events.extend(
+                    repo.deployments
+                        .nodes
+                        .into_iter()
+                        .map(|d| graphql_event(&repo.name_with_owner, d)),
+                );
+            }
         }
     }
+    if documents == 0 {
+        bail!("no GitHub deployments answer — the input is empty");
+    }
+    Ok(out)
 }
 
 /// A REST item; its repository is in its own API URL.

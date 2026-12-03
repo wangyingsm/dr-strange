@@ -128,3 +128,16 @@ fn the_documented_query_asks_for_every_field_the_reader_takes() {
         assert!(QUERY.contains(field), "{field}");
     }
 }
+
+#[test]
+fn paginated_rest_pages_read_as_one_list_and_empty_input_is_refused() {
+    let second = r#"[{"id": 101, "url": "https://api.github.com/repos/acme/shop/deployments/101",
+        "sha": "8a9796d8a0df26236f2dba5a3247afb2d34b4d55", "environment": "production"}]"#;
+    let paged = read(&format!("{REST}\n{second}")).unwrap();
+    assert!(!paged.with_status);
+    let ids: Vec<&str> = paged.events.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["acme/shop/102", "acme/shop/101"]);
+
+    let err = read("  \n").unwrap_err();
+    assert!(format!("{err:#}").contains("input is empty"), "{err:#}");
+}
