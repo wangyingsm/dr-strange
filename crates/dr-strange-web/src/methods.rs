@@ -5,7 +5,7 @@
 //! wire shape. Most methods are reads; `digest.run`/`digest.write` power the
 //! digest page (arch/07), the latter writing through the bulk path.
 
-use std::collections::HashSet;
+use ahash::AHashSet;
 use std::path::Path;
 
 use dr_strange_core::{
@@ -3090,7 +3090,7 @@ pub fn digest_write(ctx: &Ctx<'_>, p: Value) -> Result<Value, RpcError> {
     // refuses a batch that names one key twice whatever its policy for the
     // plane — rightly, since there is no existing node to defer to — but a
     // distillation naming the same entity twice is ordinary, not malformed.
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: AHashSet<&str> = AHashSet::new();
     let mut fresh: Vec<&WriteNode> = Vec::with_capacity(req.nodes.len());
     let mut skipped: Vec<&str> = Vec::new();
     for n in &req.nodes {

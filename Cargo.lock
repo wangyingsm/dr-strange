@@ -1289,6 +1289,7 @@ dependencies = [
 name = "dr-strange-mcp"
 version = "2.34.0"
 dependencies = [
+ "ahash",
  "anyhow",
  "dr-strange-core",
  "dr-strange-llm",

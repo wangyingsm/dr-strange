@@ -1,7 +1,7 @@
 //! A commit's tree read from git's object store through the `git` CLI, served
 //! as a read-only [`Host`] so a preprocessor parses code as it was.
 
-use std::collections::HashMap;
+use ahash::AHashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -173,7 +173,7 @@ pub struct GitTree {
     prefix: String,
     label: Option<String>,
     listing: Mutex<Option<Vec<String>>>,
-    blobs: Mutex<HashMap<String, Vec<u8>>>,
+    blobs: Mutex<AHashMap<String, Vec<u8>>>,
 }
 
 impl GitTree {

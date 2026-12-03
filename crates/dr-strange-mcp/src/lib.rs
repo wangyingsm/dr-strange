@@ -1669,13 +1669,12 @@ fn dir_worth_entering(filter: Option<&str>, rel: &str) -> bool {
 /// the symbol it falls in — the key `context`/`snippet` take next, which is
 /// what turns a text hit into a graph question instead of a `sed`.
 struct SymbolIndex {
-    by_file: std::collections::HashMap<String, Vec<(usize, String)>>,
+    by_file: ahash::AHashMap<String, Vec<(usize, String)>>,
 }
 
 impl SymbolIndex {
     fn from_plane(plane: &dr_strange_core::PlaneHandle<'_>) -> anyhow::Result<Self> {
-        let mut by_file: std::collections::HashMap<String, Vec<(usize, String)>> =
-            std::collections::HashMap::new();
+        let mut by_file: ahash::AHashMap<String, Vec<(usize, String)>> = ahash::AHashMap::new();
         for n in plane.query().scan_all().nodes()? {
             let Some(key) = n.external_key.as_deref() else {
                 continue;

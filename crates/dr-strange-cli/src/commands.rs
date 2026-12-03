@@ -1064,7 +1064,7 @@ fn tail_recent_log(dir: &Path) -> Option<String> {
 fn ensure_gitignore_patterns(dir: &Path) -> Result<()> {
     let path = dir.join(".gitignore");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let have: std::collections::HashSet<&str> = existing.lines().map(str::trim).collect();
+    let have: ahash::AHashSet<&str> = existing.lines().map(str::trim).collect();
     let missing: Vec<&str> = GITIGNORE_PATTERNS
         .iter()
         .copied()
