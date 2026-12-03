@@ -24,6 +24,10 @@ use crate::error::Result;
 use crate::rev::{CommitRef, RevAnswer, resolve_rev};
 use crate::types::{Dir, NodeRecord};
 
+mod rollouts;
+
+pub use rollouts::{Rollout, Shipped, rollouts};
+
 /// Hex digits of a digest shown before it is cut short.
 const DIGEST_SHOWN: usize = 12;
 /// Images listed before a plane-wide answer says how many it left out.
@@ -138,6 +142,11 @@ pub fn provenance(image: &NodeRecord, history: Option<&PlaneHandle<'_>>) -> Resu
             (None, None) => Provenance::Untagged,
         });
     };
+    resolved(revision, history)
+}
+
+/// What a revision names in `history`, or that there is no history to ask.
+fn resolved(revision: &str, history: Option<&PlaneHandle<'_>>) -> Result<Provenance> {
     let Some(history) = history else {
         return Ok(Provenance::NoHistory {
             revision: revision.to_string(),
@@ -220,6 +229,8 @@ pub struct Running {
     pub kind: String,
     /// One row per image it runs, in key order.
     pub images: Vec<Runs>,
+    /// Its rollouts, grouped by chain and newest first; empty when none was imported.
+    pub rollouts: Vec<Rollout>,
 }
 
 /// What one thing runs and what built each image — the forward direction.
@@ -241,9 +252,11 @@ pub fn running(
         return Ok(None);
     };
     let mut images = Vec::new();
+    let mut deploys = Vec::new();
     if node.labels.iter().any(|l| l == IMAGE) {
         images.push(runs_row(&node, None, history)?);
     } else {
+        deploys = rollouts(ops, history, &node)?;
         for image in step(ops, &node, Dir::Out, USES_IMAGE)? {
             images.push(runs_row(&image, None, history)?);
         }
@@ -259,6 +272,7 @@ pub fn running(
         thing: key_of(&node),
         kind: kind_of(&node),
         images,
+        rollouts: deploys,
     }))
 }
 
@@ -453,6 +467,7 @@ fn forward(run: &Running) -> String {
         };
         out.push_str(&format!("  {}\n", joined(&named, &image.provenance)));
     }
+    out.push_str(&rollouts::render(&run.rollouts));
     out
 }
 
