@@ -26,7 +26,7 @@ use crate::types::{Dir, NodeRecord};
 
 mod rollouts;
 
-pub use rollouts::{Rollout, Shipped, rollouts};
+pub use rollouts::{Carried, CarriedBy, Rollout, Shipped, Stop, carried, rollouts};
 
 /// Hex digits of a digest shown before it is cut short.
 const DIGEST_SHOWN: usize = 12;
@@ -514,6 +514,7 @@ fn reverse(
             ));
         }
     }
+    out.push_str(&rollouts::render_carried(&carried(ops, history, &commit)?));
     Ok(out)
 }
 

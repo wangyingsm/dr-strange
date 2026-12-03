@@ -5,11 +5,13 @@
 //! what it shipped is the range between its commit and the one of the rollout
 //! it superseded — `B ^A` over the history plane, never a guess from time.
 
-use super::{Provenance, commit_line, key_of, resolved, step};
+use super::{DEPLOY_EVENT, Provenance, commit_line, key_of, resolved, step};
+use std::collections::BTreeMap;
+
 use crate::api::PlaneHandle;
 use crate::compact::prop_str;
 use crate::error::Result;
-use crate::rev::{Between, BetweenAnswer, CommitRef, Direction, between};
+use crate::rev::{Between, BetweenAnswer, CommitRef, Direction, between, descendants};
 use crate::types::{Dir, NodeRecord, PropValue};
 
 /// Rollouts listed per chain before the answer says how many it left out.
@@ -98,6 +100,155 @@ pub fn rollouts(
         ))
     });
     Ok(out)
+}
+
+/// One rollout, as a line that names where a commit went names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    /// How a line names it.
+    pub label: String,
+    /// When it happened, as recorded.
+    pub at: Option<String>,
+    /// How it ended.
+    pub status: String,
+    /// The commit it ran, when its revision named exactly one.
+    pub commit: Option<CommitRef>,
+}
+
+/// Where one chain first carried a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carried {
+    /// The chain.
+    pub chain: String,
+    /// The first rollout whose commit is the asked one or descends from it.
+    pub first: Stop,
+    /// The chain's newest rollout.
+    pub newest: Stop,
+    /// Whether the newest still carries it; `None` when its commit is unknown.
+    pub still: Option<bool>,
+}
+
+/// Every chain that carried a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedBy {
+    /// One per chain that carried it, in chain order.
+    pub chains: Vec<Carried>,
+    /// Rollouts the plane holds, carrying it or not.
+    pub rollouts: usize,
+    /// The descendant walk stopped at its cap, so a rollout may carry it unseen.
+    pub capped: bool,
+}
+
+/// Which rollouts carried `commit`: per chain the first, and whether the newest still does.
+///
+/// A failed or canceled rollout shipped nothing, so it is neither the first nor the newest.
+pub fn carried(
+    ops: &PlaneHandle<'_>,
+    history: &PlaneHandle<'_>,
+    commit: &CommitRef,
+) -> Result<CarriedBy> {
+    let events = ops.query().scan_label(DEPLOY_EVENT).nodes()?;
+    let mut out = CarriedBy {
+        chains: Vec::new(),
+        rollouts: events.len(),
+        capped: false,
+    };
+    let Some(reach) = descendants(history, &commit.sha)? else {
+        return Ok(out);
+    };
+    out.capped = reach.capped;
+    let mut chains: BTreeMap<String, Vec<(Option<i64>, String, Stop)>> = BTreeMap::new();
+    for event in &events {
+        let props = &event.properties;
+        let status = prop_str(props, "status").unwrap_or("unknown").to_string();
+        if matches!(status.as_str(), "failed" | "canceled") {
+            continue;
+        }
+        let commit = match revision_of(event, Some(history))? {
+            Some(Provenance::Commit(c)) => Some(c),
+            _ => None,
+        };
+        let key = key_of(event);
+        let stop = Stop {
+            label: label(sequence(event), &key),
+            at: prop_str(props, "at").map(str::to_string),
+            status,
+            commit,
+        };
+        let chain = prop_str(props, "chain").unwrap_or_default().to_string();
+        chains
+            .entry(chain)
+            .or_default()
+            .push((sequence(event), key, stop));
+    }
+    for (chain, mut stops) in chains {
+        stops.sort_by(|a, b| (a.0.is_none(), a.0, &a.1).cmp(&(b.0.is_none(), b.0, &b.1)));
+        let carries = |s: &Stop| s.commit.as_ref().is_some_and(|c| reach.contains(&c.sha));
+        let Some((_, _, first)) = stops.iter().find(|(_, _, s)| carries(s)) else {
+            continue;
+        };
+        let Some((_, _, newest)) = stops.last() else {
+            continue;
+        };
+        out.chains.push(Carried {
+            still: newest.commit.as_ref().map(|_| carries(newest)),
+            chain,
+            first: first.clone(),
+            newest: newest.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// The rolled-out section of a commit's answer; empty when the plane holds no rollouts.
+pub(super) fn render_carried(by: &CarriedBy) -> String {
+    if by.rollouts == 0 {
+        return String::new();
+    }
+    let mut out = if by.chains.is_empty() {
+        "  rolled out by no rollout this plane recorded\n".to_string()
+    } else {
+        "  rolled out, first in each chain:\n".to_string()
+    };
+    for c in &by.chains {
+        let at = c
+            .first
+            .at
+            .as_deref()
+            .map(|a| format!("  {a}"))
+            .unwrap_or_default();
+        let commit = c
+            .first
+            .commit
+            .as_ref()
+            .map(|x| format!(", running {}", x.sha.short()))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "    {}  {}{at}  {}{commit}\n",
+            c.chain, c.first.label, c.first.status
+        ));
+        let newest = &c.newest.label;
+        out.push_str(&match c.still {
+            _ if c.first.label == c.newest.label => "      and it is the newest\n".to_string(),
+            Some(true) => format!("      still carried by the newest, {newest}\n"),
+            Some(false) => {
+                format!(
+                    "      not carried by the newest, {newest}: rolled back or diverged since\n"
+                )
+            }
+            None => format!(
+                "      the newest, {newest}, names no single commit, so whether it still runs is \
+                 unstated\n"
+            ),
+        });
+    }
+    if by.capped {
+        out.push_str(
+            "  note: the descendant walk stopped at its cap, so a later rollout may carry it \
+             unseen\n",
+        );
+    }
+    out
 }
 
 /// A rollout's revision, resolved; `None` when it recorded none.

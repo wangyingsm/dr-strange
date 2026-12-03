@@ -228,3 +228,113 @@ fn a_workload_with_no_rollouts_says_nothing_of_them() {
     assert!(rollouts(&ops, None, &lone).unwrap().is_empty());
     assert_eq!(render(&[]), "");
 }
+
+fn carried_of(db: &Database, sha: &str) -> CarriedBy {
+    let ops = db.plane("acme_ops").unwrap();
+    let history = db.plane("acme_git").unwrap();
+    let commit = match crate::rev::resolve_rev(&history, None, sha).unwrap() {
+        crate::rev::RevAnswer::One(c) => c,
+        other => panic!("{other:?}"),
+    };
+    carried(&ops, &history, &commit).unwrap()
+}
+
+fn firsts(by: &CarriedBy) -> Vec<(&str, &str, Option<bool>)> {
+    by.chains
+        .iter()
+        .map(|c| (c.chain.as_str(), c.first.label.as_str(), c.still))
+        .collect()
+}
+
+#[test]
+fn a_commit_is_first_carried_by_the_rollout_that_ran_it_or_a_descendant() {
+    let db = fixture();
+    assert_eq!(firsts(&carried_of(&db, C3)), [(PROD, "#2", Some(true))]);
+    assert_eq!(
+        firsts(&carried_of(&db, C2)),
+        [(PROD, "#2", Some(true))],
+        "#2 ran c3, which carries c2"
+    );
+    assert_eq!(
+        firsts(&carried_of(&db, H1)),
+        [(PROD, "#4", Some(false))],
+        "the hotfix is not on the line #6 runs"
+    );
+    let by = carried_of(&db, C1);
+    assert_eq!(by.rollouts, 8);
+    assert!(!by.capped);
+}
+
+#[test]
+fn a_failed_rollout_carries_nothing() {
+    let db = fixture();
+    let ops = db.plane("acme_ops").unwrap();
+    let mut txn = ops.write().unwrap();
+    for (seq, status) in [(1, "failed"), (2, "succeeded"), (3, "canceled")] {
+        let p = props(vec![
+            ("chain", s("github/production")),
+            ("status", s(status)),
+            ("sequence", PropValue::Int(seq)),
+            ("revision", s(C4)),
+        ]);
+        txn.create_node_with_key(
+            &format!("deploy/github/acme/api/{seq}"),
+            &["DeployEvent"],
+            p,
+        )
+        .unwrap();
+    }
+    txn.commit().unwrap();
+
+    let by = carried_of(&db, C4);
+    let forge = by
+        .chains
+        .iter()
+        .find(|c| c.chain == "github/production")
+        .unwrap();
+    assert_eq!(
+        (forge.first.label.as_str(), forge.newest.label.as_str()),
+        ("#2", "#2")
+    );
+}
+
+#[test]
+fn a_commit_answer_says_where_it_was_rolled_out() {
+    let db = fixture();
+    let ops = db.plane("acme_ops").unwrap();
+    let history = db.plane("acme_git").unwrap();
+    let text = deployed(&ops, Some(&history), Some(H1)).unwrap();
+    for line in [
+        "  rolled out, first in each chain:\n",
+        &format!("    {PROD}  #4  2026-12-04T10:00:00Z  succeeded, running a1a1a1a1a1a1\n"),
+        "      not carried by the newest, #6: rolled back or diverged since\n",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in:\n{text}");
+    }
+    let c4 = deployed(&ops, Some(&history), Some(C4)).unwrap();
+    assert!(
+        c4.contains("      still carried by the newest, #6\n"),
+        "{c4}"
+    );
+}
+
+#[test]
+fn a_plane_with_no_rollouts_adds_nothing_and_one_with_rollouts_says_none_carried_it() {
+    assert_eq!(
+        render_carried(&CarriedBy {
+            chains: Vec::new(),
+            rollouts: 0,
+            capped: false,
+        }),
+        ""
+    );
+    assert_eq!(
+        render_carried(&CarriedBy {
+            chains: Vec::new(),
+            rollouts: 3,
+            capped: true,
+        }),
+        "  rolled out by no rollout this plane recorded\n  note: the descendant walk stopped at \
+         its cap, so a later rollout may carry it unseen\n"
+    );
+}
