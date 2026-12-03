@@ -924,6 +924,62 @@ enum OpsCmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Import rollouts into `<plane>_ops`: a `DeployEvent` per rollout, joined
+    /// to the workload it rolled out, the images it ran and the rollout it
+    /// replaced, with the commit its source or its image tag names.
+    ///
+    /// Pulled, never pushed: run it after a deploy job or on a schedule.
+    /// Importing the same export twice writes the same facts. Dry-run by default.
+    Deploys {
+        /// The export to read; `-` for standard input.
+        #[arg(long)]
+        from: String,
+        /// Whose record it is.
+        #[arg(long, value_enum)]
+        format: DeployFormatArg,
+        /// `k8s` only, and required there: the environment the export was
+        /// taken in, which a Kubernetes export does not name.
+        #[arg(long)]
+        env: Option<String>,
+        /// `gitlab` only, and required there: the project path, `group/name`.
+        #[arg(long)]
+        project: Option<String>,
+        /// `github`/`gitlab` only: the workload these deployments rolled out,
+        /// as its key — `<ns>/<kind>/<name>`. A deployment names none.
+        #[arg(long)]
+        workload: Option<String>,
+        /// The code plane whose ops plane to write. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Write the result (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+/// Whose rollout record `ops deploys` reads.
+#[derive(Copy, Clone, ValueEnum)]
+#[cfg(feature = "digest")]
+enum DeployFormatArg {
+    /// `kubectl get rs,controllerrevisions -A -o json`.
+    K8s,
+    /// The GraphQL answer to the documented query, or `gh api repos/O/R/deployments`.
+    Github,
+    /// `glab api --paginate projects/GROUP%2FNAME/deployments`.
+    Gitlab,
+}
+
+#[cfg(feature = "digest")]
+impl From<DeployFormatArg> for commands::DeployFormat {
+    fn from(f: DeployFormatArg) -> Self {
+        match f {
+            DeployFormatArg::K8s => commands::DeployFormat::Kubernetes,
+            DeployFormatArg::Github => commands::DeployFormat::GitHub,
+            DeployFormatArg::Gitlab => commands::DeployFormat::GitLab,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -2109,6 +2165,24 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
             };
             commands::ops_traces(&db, source, &plane, apply, out)
         }
+        OpsCmd::Deploys {
+            from,
+            format,
+            env,
+            project,
+            workload,
+            plane,
+            apply,
+        } => {
+            let import = commands::DeployImport {
+                from,
+                format: format.into(),
+                environment: env,
+                project,
+                workload,
+            };
+            commands::ops_deploys(&db, &import, &plane, apply, out)
+        }
     }
 }
 
@@ -3172,6 +3246,13 @@ mod tests {
             (vec!["ops", "traces", "--from", "t.json"], |c| {
                 matches!(c, Command::Ops(_))
             }),
+            #[cfg(feature = "digest")]
+            (
+                vec![
+                    "ops", "deploys", "--from", "-", "--format", "k8s", "--env", "prod",
+                ],
+                |c| matches!(c, Command::Ops(OpsCmd::Deploys { .. })),
+            ),
             (vec!["algo", "pagerank"], |c| matches!(c, Command::Algo(_))),
             (vec!["index", "keyword", "body"], |c| {
                 matches!(c, Command::Index(_))

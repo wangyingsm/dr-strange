@@ -4593,6 +4593,169 @@ pub fn ops_traces(
     apply_ops(db, code_plane, &mut result, out)
 }
 
+/// The system whose record a deploy import reads.
+#[cfg(feature = "digest")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeployFormat {
+    /// `kubectl get rs,controllerrevisions -o json`.
+    Kubernetes,
+    /// GitHub deployments: the GraphQL answer, or the REST list.
+    GitHub,
+    /// GitLab deployments: `glab api projects/…/deployments`.
+    GitLab,
+}
+
+/// What a deploy import reads, and what it is told that the record does not say.
+#[cfg(feature = "digest")]
+#[derive(Debug, Clone)]
+pub struct DeployImport {
+    /// The export to read; `-` for standard input.
+    pub from: String,
+    /// Whose record it is.
+    pub format: DeployFormat,
+    /// The environment a Kubernetes export was taken in, which it does not name.
+    pub environment: Option<String>,
+    /// The GitLab project the deployments belong to, which they do not name.
+    pub project: Option<String>,
+    /// The workload a forge deployment rolled out, which it does not name.
+    pub workload: Option<String>,
+}
+
+/// Import rollouts into the ops plane beside the code one (`arch/10-ops.md` §6).
+///
+/// Pulled, never pushed: this reads an export someone took, and is safe to run
+/// on a schedule because every event's key is its source's own identity.
+#[cfg(feature = "digest")]
+pub fn ops_deploys(
+    db: &Database,
+    import: &DeployImport,
+    code_plane: &str,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let text = if import.from == "-" {
+        std::io::read_to_string(std::io::stdin()).context("reading standard input")?
+    } else {
+        std::fs::read_to_string(&import.from).with_context(|| format!("reading {}", import.from))?
+    };
+    let mut events = deploy_events(import, &text, out)?;
+    if let Some(key) = &import.workload {
+        for e in events.iter_mut().filter(|e| e.workload.is_none()) {
+            e.workload = Some(dr_strange_llm::WorkloadRef {
+                key: key.clone(),
+                matched_by: dr_strange_llm::WorkloadMatch::Stated,
+            });
+        }
+    }
+    let name = dr_strange_llm::ops_plane_name(code_plane);
+    let plane = db.plane(&name).ok();
+    let declared = dr_strange_llm::declared_for_deploys(plane.as_ref())?;
+    let folded = dr_strange_llm::fold_deploys(&events, &declared);
+    deploy_report(&folded.report, out)?;
+    if !apply {
+        writeln!(out, "dry run — pass --apply to write plane '{name}'")?;
+        return Ok(());
+    }
+    let mut result = dr_strange_llm::DigestResult {
+        nodes: folded.nodes,
+        edges: folded.edges,
+        ..Default::default()
+    };
+    apply_ops(db, code_plane, &mut result, out)
+}
+
+/// The events an export holds, and a line on what its reader passed over.
+#[cfg(feature = "digest")]
+fn deploy_events(
+    import: &DeployImport,
+    text: &str,
+    out: &mut dyn Write,
+) -> Result<Vec<dr_strange_llm::DeployEvent>> {
+    match import.format {
+        DeployFormat::Kubernetes => {
+            if import.workload.is_some() {
+                bail!("a Kubernetes rollout names its own workload — drop --workload");
+            }
+            let env = import.environment.as_deref().context(
+                "a Kubernetes export does not name its cluster — give --env (prod, staging, …)",
+            )?;
+            let read = dr_strange_llm::k8s_rollouts::read(text, env)?;
+            writeln!(
+                out,
+                "deploys: {} rollout(s) in {} object(s); {} of another kind, {} with no owner",
+                read.events.len(),
+                read.items,
+                read.other_kinds,
+                read.no_owner
+            )?;
+            Ok(read.events)
+        }
+        DeployFormat::GitHub => {
+            let read = dr_strange_llm::github_deployments::read(text)?;
+            writeln!(out, "deploys: {} GitHub deployment(s)", read.events.len())?;
+            if !read.with_status {
+                writeln!(
+                    out,
+                    "note: the REST list carries no status, so every event reads unknown — \
+                     the GraphQL query carries them"
+                )?;
+            }
+            Ok(read.events)
+        }
+        DeployFormat::GitLab => {
+            let project = import.project.as_deref().context(
+                "a GitLab deployment does not name its project — give --project group/name",
+            )?;
+            let events = dr_strange_llm::gitlab_deployments::read(text, project)?;
+            writeln!(out, "deploys: {} GitLab deployment(s)", events.len())?;
+            Ok(events)
+        }
+    }
+}
+
+/// What the fold made of the events, in the words the dry run and the write share.
+#[cfg(feature = "digest")]
+fn deploy_report(r: &dr_strange_llm::DeployReport, out: &mut dyn Write) -> Result<()> {
+    writeln!(
+        out,
+        "ops: {} rollout event(s) — {} onto a workload this tree declares, {} naming one it does not",
+        r.events, r.deployed, r.undeclared
+    )?;
+    writeln!(
+        out,
+        "  revision: {} stated by the source, {} from an image tag, {} none",
+        r.by_source, r.by_tag, r.no_revision
+    )?;
+    writeln!(
+        out,
+        "  {} SUPERSEDES edge(s), {} image(s) no manifest declares",
+        r.superseded, r.images_minted
+    )?;
+    if r.ambiguous_tag > 0 {
+        writeln!(
+            out,
+            "note: {} event(s) ran images whose tags name different revisions, so none was chosen",
+            r.ambiguous_tag
+        )?;
+    }
+    if r.out_of_order > 0 {
+        writeln!(
+            out,
+            "note: {} event(s) are older than what an earlier import chained, and were left out of \
+             the chain",
+            r.out_of_order
+        )?;
+    }
+    if r.unordered > 0 {
+        writeln!(
+            out,
+            "note: {} event(s) carry no order, or share one, and were left out of the chain",
+            r.unordered
+        )?;
+    }
+    Ok(())
+}
+
 /// The ops readers' facts, into the plane beside the code one.
 ///
 /// Nothing asked for this plane, so it is created only when there is something
@@ -5327,6 +5490,146 @@ mod tests {
             .collect();
         assert!(keys.contains(&"prod/Service/gateway".to_string()));
         assert!(keys.contains(&"observed/checkout".to_string()));
+        let _ = std::fs::remove_file(&export);
+    }
+
+    /// A Kubernetes export: two rollouts of one Deployment.
+    #[cfg(feature = "digest")]
+    const ROLLOUTS: &str = r#"{"kind": "List", "items": [
+      {"kind": "ReplicaSet",
+       "metadata": {"name": "api-b", "namespace": "shop",
+         "annotations": {"deployment.kubernetes.io/revision": "2"},
+         "labels": {"pod-template-hash": "b"},
+         "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": true}]},
+       "spec": {"replicas": 1, "template": {"spec": {"containers": [{"image": "ghcr.io/acme/api:sha-2a2b2c2"}]}}},
+       "status": {"readyReplicas": 1}},
+      {"kind": "ReplicaSet",
+       "metadata": {"name": "api-a", "namespace": "shop",
+         "annotations": {"deployment.kubernetes.io/revision": "1"},
+         "labels": {"pod-template-hash": "a"},
+         "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": true}]},
+       "spec": {"replicas": 0, "template": {"spec": {"containers": [{"image": "ghcr.io/acme/api:sha-1a1b1c1"}]}}}}
+    ]}"#;
+
+    /// An ops plane declaring `shop/Deployment/api`.
+    #[cfg(feature = "digest")]
+    fn declaring_api() -> Database {
+        let db = Database::in_memory().unwrap();
+        db.create_plane("code_ops", Properties::new()).unwrap();
+        let plane = db.plane("code_ops").unwrap();
+        let mut txn = plane.write().unwrap();
+        txn.create_node_with_key("shop/Deployment/api", &["Workload"], Properties::new())
+            .unwrap();
+        txn.commit().unwrap();
+        db
+    }
+
+    #[cfg(feature = "digest")]
+    fn deploy_import(from: &std::path::Path, format: DeployFormat) -> DeployImport {
+        DeployImport {
+            from: from.display().to_string(),
+            format,
+            environment: None,
+            project: None,
+            workload: None,
+        }
+    }
+
+    #[cfg(feature = "digest")]
+    fn count(db: &Database, label: &str) -> usize {
+        let plane = db.plane("code_ops").unwrap();
+        plane.query().scan_label(label).nodes().unwrap().len()
+    }
+
+    #[test]
+    #[cfg(feature = "digest")]
+    fn ops_deploys_imports_a_kubernetes_export_and_a_second_import_changes_nothing() {
+        let db = declaring_api();
+        let export = temp_file("rollouts", ROLLOUTS);
+        let k8s = DeployImport {
+            environment: Some("prod".into()),
+            ..deploy_import(&export, DeployFormat::Kubernetes)
+        };
+
+        let dry = cap(|o| ops_deploys(&db, &k8s, "code", false, o));
+        assert!(
+            dry.contains("2 rollout(s) in 2 object(s); 0 of another kind, 0 with no owner"),
+            "{dry}"
+        );
+        assert!(
+            dry.contains("2 rollout event(s) — 2 onto a workload this tree declares"),
+            "{dry}"
+        );
+        assert!(
+            dry.contains("0 stated by the source, 2 from an image tag, 0 none"),
+            "{dry}"
+        );
+        assert!(
+            dry.contains("1 SUPERSEDES edge(s), 2 image(s) no manifest declares"),
+            "{dry}"
+        );
+        assert!(dry.contains("dry run"), "{dry}");
+        assert_eq!(count(&db, "DeployEvent"), 0, "a dry run wrote to the plane");
+
+        let applied = cap(|o| ops_deploys(&db, &k8s, "code", true, o));
+        assert!(applied.contains("wrote 4 node(s), 5 edge(s)"), "{applied}");
+        assert_eq!((count(&db, "DeployEvent"), count(&db, "Image")), (2, 2));
+
+        let again = cap(|o| ops_deploys(&db, &k8s, "code", true, o));
+        assert!(again.contains("0 image(s) no manifest declares"), "{again}");
+        assert_eq!(
+            (count(&db, "DeployEvent"), count(&db, "Image")),
+            (2, 2),
+            "the same export imported twice writes the same facts"
+        );
+        let _ = std::fs::remove_file(&export);
+    }
+
+    #[test]
+    #[cfg(feature = "digest")]
+    fn ops_deploys_joins_a_forge_deployment_to_the_workload_it_is_told() {
+        let db = declaring_api();
+        let rest = r#"[{"id": 7, "url": "https://api.github.com/repos/acme/shop/deployments/7",
+            "sha": "c89b898c288e42dbd2a4c6250807b3b2b7044c3c", "environment": "production"}]"#;
+        let export = temp_file("github", rest);
+        let github = DeployImport {
+            workload: Some("shop/Deployment/api".into()),
+            ..deploy_import(&export, DeployFormat::GitHub)
+        };
+
+        let out = cap(|o| ops_deploys(&db, &github, "code", true, o));
+        assert!(out.contains("1 GitHub deployment(s)"), "{out}");
+        assert!(out.contains("the REST list carries no status"), "{out}");
+        assert!(
+            out.contains("1 onto a workload this tree declares"),
+            "{out}"
+        );
+        assert!(out.contains("1 stated by the source"), "{out}");
+        let _ = std::fs::remove_file(&export);
+    }
+
+    #[test]
+    #[cfg(feature = "digest")]
+    fn ops_deploys_asks_for_what_an_export_does_not_say() {
+        let db = declaring_api();
+        let export = temp_file("rollouts-refused", ROLLOUTS);
+        let refused = |i: DeployImport| {
+            let mut sink = Vec::new();
+            format!(
+                "{:#}",
+                ops_deploys(&db, &i, "code", false, &mut sink).unwrap_err()
+            )
+        };
+
+        let k8s = deploy_import(&export, DeployFormat::Kubernetes);
+        assert!(refused(k8s.clone()).contains("give --env"));
+        let told = DeployImport {
+            environment: Some("prod".into()),
+            workload: Some("shop/Deployment/api".into()),
+            ..k8s
+        };
+        assert!(refused(told).contains("names its own workload"));
+        assert!(refused(deploy_import(&export, DeployFormat::GitLab)).contains("give --project"));
         let _ = std::fs::remove_file(&export);
     }
 
