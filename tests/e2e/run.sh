@@ -291,6 +291,9 @@ spec:
           image: ghcr.io/acme/api:latest
 YAML
 echo 'fn main() {}' > main.rs
+# Fixed dates make the shas fixed: a short sha that came out all digits would
+# be read as a version tag, which names no revision, and fail a run at random.
+export GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z
 git init -q -b main
 commit "one"
 echo '// two' >> main.rs
