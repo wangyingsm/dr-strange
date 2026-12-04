@@ -13,6 +13,9 @@
 #   4. rollouts           — a Kubernetes export imported onto the workload a
 #                           manifest declares, and `deployed` answering by
 #                           workload, revision and rollout key
+#   5. a served graph     — the same import into a database `drsg serve`
+#                           holds: `ops deploys --server`, and the raw
+#                           `POST /ops/deploys` a deploy job's curl sends
 #
 # Nothing here is mocked. The fixture is digested by whatever plugins the
 # store holds, so a plugin release that drops an edge fails this script —
@@ -20,7 +23,7 @@
 # claim. It is deliberately not part of `just gate`: it needs the plugin
 # store and several seconds, and the gate mirrors CI.
 #
-# Needs: a built drsg (DRSG_BIN, else ./target/debug/drsg) and git.
+# Needs: a built drsg (DRSG_BIN, else ./target/debug/drsg), git and curl.
 #
 # The patterns below are Markdown, and Markdown spells code with backticks, so
 # single quotes are load-bearing here rather than an oversight.
@@ -35,10 +38,13 @@ if [ ! -x "$drsg" ]; then
     echo "e2e: no executable drsg at $drsg — run 'cargo build -p drsg', or set DRSG_BIN" >&2
     exit 2
 fi
-command -v git >/dev/null 2>&1 || { echo "e2e: needs git on PATH" >&2; exit 2; }
+for tool in git curl; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "e2e: needs $tool on PATH" >&2; exit 2; }
+done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/drsg-e2e.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+served=
+trap '[ -z "$served" ] || kill "$served" 2>/dev/null; rm -rf "$work"' EXIT
 
 # drsg's own daily log defaults to ./logs: inside the fixture it would be a
 # changed file of its own, and `affected` reads changed files.
@@ -376,6 +382,58 @@ if [ "$(grep -c '#4 ' "$out/after.txt")" -eq 1 ]; then
 else
     no "so a rollout is listed once after it" "#4 appears $(grep -c '#4 ' "$out/after.txt") times" after.txt
 fi
+
+# ---------------------------------------------------------------------------
+say "5. a served graph"
+
+# A running server holds the database locked, which is why a deploy job hands
+# its export to the server rather than to `--db`.
+token=e2e-token
+port=$((20000 + RANDOM % 20000))
+url=http://127.0.0.1:$port
+DRSG_TOKEN=$token "$drsg" serve --db "$db" --addr "127.0.0.1:$port" > "$out/serve.log" 2>&1 &
+served=$!
+for _ in $(seq 100); do
+    curl -fs "$url/health" > /dev/null 2>&1 && break
+    kill -0 "$served" 2>/dev/null || { echo "e2e: drsg serve exited"; sed -n '1,40p' "$out/serve.log"; exit 1; }
+    sleep 0.1
+done
+curl -fs "$url/health" > /dev/null || { echo "e2e: drsg serve never answered on $url"; exit 1; }
+
+# A fifth rollout, forward to the newest commit.
+{
+    printf '{"kind":"List","items":['
+    rs a 1 "$c1" 0; printf ','; rs b 2 "$c2" 0; printf ','; rs c 3 "$c3" 0; printf ','
+    rs d 4 "$c2" 0; printf ','; rs e 5 "$c3" 1
+    printf ']}'
+} > "$work/rollouts-5.json"
+fifth=(ops deploys --from "$work/rollouts-5.json" --format k8s --env prod --plane rollout)
+
+DRSG_TOKEN=$token "$drsg" "${fifth[@]}" --server "$url" --apply \
+    > "$out/served.txt" 2> "$out/served.txt.err" ||
+    no "\`ops deploys --server\` exited non-zero" "see stderr" served.txt.err
+want "--server imports through the running drsg" '^deploys: 5 rollout\(s\) in 5 object\(s\)' served.txt
+want "and writes only the rollout it had not seen" '^ops: wrote 1 node\(s\)' served.txt
+
+post() { # post <file> <token> <query> — the body is the fifth export
+    curl -s -o "$out/$1" -w '%{http_code}' -H "Authorization: Bearer $2" \
+        --data-binary @"$work/rollouts-5.json" "$url/ops/deploys?$3"
+}
+k8s=format=k8s\&environment=prod\&apply=true
+status=$(post curl.json "$token" "plane=rollout&$k8s")
+if [ "$status" = 200 ]; then ok "POST /ops/deploys takes the raw export"; else no "POST /ops/deploys takes the raw export" "HTTP $status" curl.json; fi
+want "and the same export again writes nothing" 'ops: no new node or edge' curl.json
+status=$(post denied.txt wrong "plane=rollout&$k8s")
+if [ "$status" = 401 ]; then ok "a wrong token is a 401"; else no "a wrong token is a 401" "HTTP $status" denied.txt; fi
+status=$(post ghost.txt "$token" "plane=ghost&$k8s")
+if [ "$status" = 422 ]; then ok "a code plane the database lacks is a 422"; else no "a code plane the database lacks is a 422" "HTTP $status" ghost.txt; fi
+want "naming the plane" 'ghost' ghost.txt
+
+kill "$served"
+wait "$served" 2>/dev/null || true
+served=
+dep served-after.txt deployed shop/Deployment/api
+want "what the server wrote is in the database it held" '#5 +succeeded' served-after.txt
 
 # ---------------------------------------------------------------------------
 printf '\n%d check(s), %d failed\n' "$checks" "$failed"
