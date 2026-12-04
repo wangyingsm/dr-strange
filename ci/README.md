@@ -110,3 +110,136 @@ not.
 A plugin the job did not install is a language the graph does not hold, and a
 file nothing parsed contributes no declaration. The `affected` section says
 how many of the changed files it could place.
+
+# Reporting a rollout
+
+The other half of a pipeline: after a deploy job, hand drsg the record of what
+was rolled out, so `deployed` can answer which commit is running where. A
+running `drsg serve` holds its database locked, so the record goes to the
+server rather than to a `--db`:
+
+```sh
+curl -fsS --data-binary @export.json \
+  -H "Authorization: Bearer $DRSG_TOKEN" \
+  "$DRSG_URL/ops/deploys?plane=shop&format=k8s&environment=prod&apply=true"
+```
+
+That is the whole integration: no drsg binary on the runner, no template to
+include. The body is the export exactly as the source printed it; the query
+string carries what the export does not say. The answer is JSON whose `text` is
+what `drsg ops deploys` prints. Leave out `apply=true` for a dry run.
+
+| parameter | |
+|---|---|
+| `plane` | the code plane; the rollouts land in `<plane>_ops` beside it. A plane the server does not hold is refused (422) rather than created |
+| `format` | `k8s`, `github` or `gitlab` — whose record the body is |
+| `environment` | `k8s` only, and required there: a cluster export does not name its environment |
+| `project` | `gitlab` only, and required there: `group/name` |
+| `workload` | `github`/`gitlab` only: `<ns>/<kind>/<name>`, since a forge deployment names none |
+| `apply` | `true` to write; left out or `false`, a dry run |
+
+The token needs write access. A refusal is a 400 (the request: a missing
+environment, a body that is not that format, a misspelt parameter), a 401 (the
+token) or a 422 (the store: an unknown plane), each with the reason as the
+body, so `curl -f` fails the step and the log says why.
+
+Importing is idempotent: every rollout is keyed by its source's own identity,
+so the same export sent twice writes nothing the second time, and a rollout
+whose status changed since — `in_progress`, then `succeeded` — takes the new
+one, while an `unknown` never replaces a status already known.
+That is what makes it safe to send the whole recent list on every run rather
+than working out which rollout is new.
+
+Where drsg is installed on the runner, `drsg ops deploys --from export.json
+--format k8s --env prod --plane shop --server "$DRSG_URL" --apply` is the same
+call, and prints the same text.
+
+## Kubernetes, from any CI
+
+A cluster's own record is its ReplicaSets, so this works from whatever runs the
+deploy — the step needs only `kubectl` access to the namespace, which the
+deploy step already has:
+
+```sh
+kubectl rollout status deployment/api -n shop
+kubectl get rs -n shop -o json |
+  curl -fsS --data-binary @- -H "Authorization: Bearer $DRSG_TOKEN" \
+    "$DRSG_URL/ops/deploys?plane=shop&format=k8s&environment=prod&apply=true"
+```
+
+The commit comes from the image tag — `sha-<commit>`, `git-<commit>` or the
+bare hex, seven characters at least — so tag images with the commit they were
+built from. A version tag (`v1.2.3`, `17`) names no commit, and its rollout is
+recorded without one.
+
+## GitHub Actions
+
+GitHub's own deployment record. The GraphQL answer carries each deployment's
+statuses; the REST list (`gh api repos/OWNER/REPO/deployments`) is also read,
+but says nothing about how a deployment ended.
+
+```yaml
+  report-rollout:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DRSG_URL: ${{ vars.DRSG_URL }}
+          DRSG_TOKEN: ${{ secrets.DRSG_TOKEN }}
+          QUERY: >-
+            query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+            nameWithOwner deployments(last: 100) { nodes { databaseId commitOid environment
+            createdAt description state statuses(first: 20) { nodes { state } } } } } }
+        run: |
+          gh api graphql -F owner="${{ github.repository_owner }}" \
+            -F name="${{ github.event.repository.name }}" -f query="$QUERY" |
+          curl -fsS --data-binary @- -H "Authorization: Bearer $DRSG_TOKEN" \
+            "$DRSG_URL/ops/deploys?plane=shop&format=github&workload=shop/Deployment/api&apply=true"
+```
+
+## GitLab CI
+
+GitLab's deployment record, read with a project access token holding
+`read_api` (`CI_JOB_TOKEN` cannot list deployments):
+
+```yaml
+report-rollout:
+  stage: .post
+  needs: [deploy]
+  image: curlimages/curl
+  script:
+    - >
+      curl -fsS -H "PRIVATE-TOKEN: $DRSG_GITLAB_TOKEN"
+      "$CI_API_V4_URL/projects/$CI_PROJECT_ID/deployments?order_by=id&sort=desc&per_page=100" |
+      curl -fsS --data-binary @- -H "Authorization: Bearer $DRSG_TOKEN"
+      "$DRSG_URL/ops/deploys?plane=shop&format=gitlab&project=$CI_PROJECT_PATH&apply=true"
+```
+
+## Jenkins, and every other CI
+
+A CI server is not itself a record of rollouts drsg reads: Jenkins, Drone,
+Woodpecker, Buildkite, Tekton and Concourse each run the deploy, but what
+was deployed is stated by the target — the cluster's ReplicaSets, or the
+forge's deployment API. So the step is the Kubernetes one above, or the
+GitHub/GitLab one where the forge records deployments, written in that CI's
+own syntax. In a Jenkinsfile:
+
+```groovy
+stage('Report rollout') {
+  steps {
+    withCredentials([string(credentialsId: 'drsg-token', variable: 'DRSG_TOKEN')]) {
+      sh '''
+        kubectl get rs -n shop -o json |
+          curl -fsS --data-binary @- -H "Authorization: Bearer $DRSG_TOKEN" \
+            "$DRSG_URL/ops/deploys?plane=shop&format=k8s&environment=prod&apply=true"
+      '''
+    }
+  }
+}
+```
+
+A target that keeps no record of its own — a VM a script copies a binary to —
+has nothing to export yet, so none of these formats fits it.
