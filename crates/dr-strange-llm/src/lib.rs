@@ -49,7 +49,8 @@ pub use preprocess::{
 };
 /// Folding traced spans into service dependencies — see [`preprocess::traces`].
 pub use preprocess::{
-    DeclaredAs, Span, TracedServices, declared_services, fold_traces, openobserve, otlp,
+    DeclaredAs, Span, TracedServices, declared_services, fold_traces, merge_calls, openobserve,
+    otlp,
 };
 /// Folding rollouts into `DeployEvent` nodes — see [`preprocess::deploys`].
 pub use preprocess::{

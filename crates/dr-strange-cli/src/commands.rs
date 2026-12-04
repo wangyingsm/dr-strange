@@ -4585,12 +4585,55 @@ pub fn ops_traces(
         writeln!(out, "dry run — pass --apply to write plane '{name}'")?;
         return Ok(());
     }
+    let mut edges = folded.edges;
+    let merged = merge_recorded(&mut edges, plane.as_ref())?;
+    if merged > 0 {
+        writeln!(
+            out,
+            "  {merged} CALLS edge(s) already recorded, updated to this read"
+        )?;
+    }
     let mut result = dr_strange_llm::DigestResult {
         nodes: folded.nodes,
-        edges: folded.edges,
+        edges,
         ..Default::default()
     };
     apply_ops(db, code_plane, &mut result, out)
+}
+
+/// Folds each edge `plane` already holds into the one there — the latest
+/// read's counts, the window widened — and drops it from `edges`.
+#[cfg(feature = "digest")]
+fn merge_recorded(
+    edges: &mut Vec<dr_strange_llm::DigestEdge>,
+    plane: Option<&dr_strange_core::PlaneHandle<'_>>,
+) -> Result<usize> {
+    let Some(plane) = plane else { return Ok(0) };
+    let mut kept = Vec::with_capacity(edges.len());
+    let mut updates = Vec::new();
+    for e in edges.drain(..) {
+        let Some(id) = recorded_edge(plane, &e)? else {
+            kept.push(e);
+            continue;
+        };
+        let held = plane.edge(id)?.map(|r| r.properties).unwrap_or_default();
+        let changed: Vec<_> = dr_strange_llm::merge_calls(&held, &e.props)
+            .into_iter()
+            .filter(|(key, prop)| held.get(key) != Some(prop))
+            .collect();
+        updates.push((id, changed));
+    }
+    *edges = kept;
+    if updates.iter().any(|(_, changed)| !changed.is_empty()) {
+        let mut txn = plane.write()?;
+        for (id, changed) in &updates {
+            for (key, prop) in changed {
+                txn.set_edge_prop(*id, key, prop.clone())?;
+            }
+        }
+        txn.commit()?;
+    }
+    Ok(updates.len())
 }
 
 /// The system whose record a deploy import reads.
@@ -4683,7 +4726,7 @@ fn drop_recorded(
     let before = edges.len();
     let mut kept = Vec::with_capacity(before);
     for e in edges.drain(..) {
-        if !holds_edge(plane, &e)? {
+        if recorded_edge(plane, &e)?.is_none() {
             kept.push(e);
         }
     }
@@ -4691,17 +4734,17 @@ fn drop_recorded(
     Ok(before - edges.len())
 }
 
-/// Whether `plane` already holds `e`.
+/// The edge `plane` already holds with `e`'s source, type and target.
 #[cfg(feature = "digest")]
-fn holds_edge(
+fn recorded_edge(
     plane: &dr_strange_core::PlaneHandle<'_>,
     e: &dr_strange_llm::DigestEdge,
-) -> Result<bool> {
+) -> Result<Option<dr_strange_core::EdgeId>> {
     let (Some(src), Some(dst)) = (plane.node_by_key(&e.src)?, plane.node_by_key(&e.dst)?) else {
-        return Ok(false);
+        return Ok(None);
     };
     let out = plane.neighbors(src.id, Dir::Out, Some(&e.ty))?;
-    Ok(out.iter().any(|n| n.node == dst.id))
+    Ok(out.iter().find(|n| n.node == dst.id).map(|n| n.edge))
 }
 
 /// The events an export holds, and a line on what its reader passed over.
@@ -5530,6 +5573,27 @@ mod tests {
             .collect();
         assert!(keys.contains(&"prod/Service/gateway".to_string()));
         assert!(keys.contains(&"observed/checkout".to_string()));
+
+        let edges = edge_count(&db);
+        let again = cap(|o| {
+            ops_traces(
+                &db,
+                TraceSource::File(export.display().to_string()),
+                "code",
+                true,
+                o,
+            )
+        });
+        assert!(
+            again.contains("1 CALLS edge(s) already recorded, updated to this read"),
+            "{again}"
+        );
+        assert!(again.contains("wrote 0 node(s), 0 edge(s)"), "{again}");
+        assert_eq!(
+            edge_count(&db),
+            edges,
+            "a dependency read twice is one edge"
+        );
         let _ = std::fs::remove_file(&export);
     }
 
