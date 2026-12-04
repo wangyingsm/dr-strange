@@ -4656,12 +4656,52 @@ pub fn ops_deploys(
         writeln!(out, "dry run — pass --apply to write plane '{name}'")?;
         return Ok(());
     }
+    let mut edges = folded.edges;
+    let recorded = drop_recorded(&mut edges, plane.as_ref())?;
+    if recorded > 0 {
+        writeln!(
+            out,
+            "  {recorded} edge(s) already recorded, not written again"
+        )?;
+    }
     let mut result = dr_strange_llm::DigestResult {
         nodes: folded.nodes,
-        edges: folded.edges,
+        edges,
         ..Default::default()
     };
     apply_ops(db, code_plane, &mut result, out)
+}
+
+/// Drops the edges `plane` already holds — same source, type and target —
+/// and counts them.
+#[cfg(feature = "digest")]
+fn drop_recorded(
+    edges: &mut Vec<dr_strange_llm::DigestEdge>,
+    plane: Option<&dr_strange_core::PlaneHandle<'_>>,
+) -> Result<usize> {
+    let Some(plane) = plane else { return Ok(0) };
+    let before = edges.len();
+    let mut kept = Vec::with_capacity(before);
+    for e in edges.drain(..) {
+        if !holds_edge(plane, &e)? {
+            kept.push(e);
+        }
+    }
+    *edges = kept;
+    Ok(before - edges.len())
+}
+
+/// Whether `plane` already holds `e`.
+#[cfg(feature = "digest")]
+fn holds_edge(
+    plane: &dr_strange_core::PlaneHandle<'_>,
+    e: &dr_strange_llm::DigestEdge,
+) -> Result<bool> {
+    let (Some(src), Some(dst)) = (plane.node_by_key(&e.src)?, plane.node_by_key(&e.dst)?) else {
+        return Ok(false);
+    };
+    let out = plane.neighbors(src.id, Dir::Out, Some(&e.ty))?;
+    Ok(out.iter().any(|n| n.node == dst.id))
 }
 
 /// The events an export holds, and a line on what its reader passed over.
@@ -5541,6 +5581,16 @@ mod tests {
         plane.query().scan_label(label).nodes().unwrap().len()
     }
 
+    #[cfg(feature = "digest")]
+    fn edge_count(db: &Database) -> usize {
+        let plane = db.plane("code_ops").unwrap();
+        let nodes = plane.query().nodes().unwrap();
+        nodes
+            .iter()
+            .map(|n| plane.neighbors(n.id, Dir::Out, None).unwrap().len())
+            .sum()
+    }
+
     #[test]
     #[cfg(feature = "digest")]
     fn ops_deploys_imports_a_kubernetes_export_and_a_second_import_changes_nothing() {
@@ -5575,11 +5625,18 @@ mod tests {
         assert!(applied.contains("wrote 4 node(s), 5 edge(s)"), "{applied}");
         assert_eq!((count(&db, "DeployEvent"), count(&db, "Image")), (2, 2));
 
+        let edges = edge_count(&db);
         let again = cap(|o| ops_deploys(&db, &k8s, "code", true, o));
         assert!(again.contains("0 image(s) no manifest declares"), "{again}");
+        assert!(again.contains("5 edge(s) already recorded"), "{again}");
+        assert!(again.contains("wrote 0 node(s), 0 edge(s)"), "{again}");
         assert_eq!(
-            (count(&db, "DeployEvent"), count(&db, "Image")),
-            (2, 2),
+            (
+                count(&db, "DeployEvent"),
+                count(&db, "Image"),
+                edge_count(&db)
+            ),
+            (2, 2, edges),
             "the same export imported twice writes the same facts"
         );
         let _ = std::fs::remove_file(&export);
