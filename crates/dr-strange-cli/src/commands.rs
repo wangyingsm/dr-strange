@@ -23,8 +23,15 @@ use ahash::AHashMap;
 
 use dr_strange_core::json as jsonio;
 
-/// Opens (creating if needed) the database at `path`, with the configured
-/// history retention applied (`None` keeps every version).
+/// Opens (creating if needed) the database at `path` as the config says:
+/// its history retention, and `--refuse-intact`.
+pub fn open(path: &Path, cfg: &crate::config::Config) -> Result<Database> {
+    open_store(path, cfg.refuse_intact, crate::config::retain_commits(cfg))
+}
+
+/// Opens (creating if needed) the database at `path`, refusing a WAL damaged
+/// before its end when `refuse_intact` is set, with `retain_commits` as its
+/// history retention (`None` keeps every version).
 ///
 /// Retention is a property of the opened handle, not of the file, so every
 /// command that writes has to set it — `serve` alone doing so meant a
@@ -32,13 +39,29 @@ use dr_strange_core::json as jsonio;
 /// every version ever written and compacted all of them, forever. The value
 /// comes from the same `[server] retain_commits` (and the same default) the
 /// server uses, so one store sees one policy however it is reached.
-pub fn open(path: &Path, retain_commits: Option<u64>) -> Result<Database> {
-    let db =
-        Database::open(path).with_context(|| format!("opening database at {}", path.display()))?;
+pub fn open_store(
+    path: &Path,
+    refuse_intact: bool,
+    retain_commits: Option<u64>,
+) -> Result<Database> {
     #[cfg(feature = "native-backend")]
-    db.set_retention(retain_commits);
+    let db = {
+        let recovery = if refuse_intact {
+            dr_strange_core::WalRecovery::RefuseIntact
+        } else {
+            dr_strange_core::WalRecovery::Truncate
+        };
+        let db = Database::open_with(path, recovery)
+            .with_context(|| format!("opening database at {}", path.display()))?;
+        db.set_retention(retain_commits);
+        db
+    };
+    // The other engines keep no WAL to recover and no versions to bound.
     #[cfg(not(feature = "native-backend"))]
-    let _ = retain_commits; // the other engines keep no versions to bound
+    let db = {
+        let _ = (refuse_intact, retain_commits);
+        Database::open(path).with_context(|| format!("opening database at {}", path.display()))?
+    };
     Ok(db)
 }
 
@@ -103,7 +126,7 @@ fn pin(p: PlaneHandle<'_>, at: Option<dr_strange_parser::AsOfSpec>) -> Result<Pl
 pub fn init(path: &Path, out: &mut dyn Write) -> Result<()> {
     // Created and closed again: retention belongs to the handle that writes,
     // and this one writes nothing.
-    open(path, None)?;
+    open_store(path, false, None)?;
     writeln!(out, "initialized dr-strange database at {}", path.display())?;
     Ok(())
 }
@@ -283,7 +306,7 @@ pub fn init_bootstrap(
 
     // Created and closed again: retention belongs to the handle that writes,
     // and the `serve watch` spawned below sets its own.
-    open(&db_path, None)?;
+    open_store(&db_path, false, None)?;
 
     let Endpoint {
         addr,
@@ -6873,7 +6896,7 @@ mod tests {
     fn open_applies_the_configured_retention() {
         let dir = unique_path("open-retain");
         remove_db(&dir);
-        let db = open(&dir, Some(1)).unwrap();
+        let db = open_store(&dir, false, Some(1)).unwrap();
         let plane = db.create_plane("p", Properties::new()).unwrap();
         let first = db.commit_seq().unwrap();
         for i in 0..3 {
@@ -6889,7 +6912,7 @@ mod tests {
         drop(db);
         // `None` is unbounded: the same store, reopened without a bound,
         // reaches its first commit again (nothing was compacted away yet).
-        let db = open(&dir, None).unwrap();
+        let db = open_store(&dir, false, None).unwrap();
         let plane = db.plane("p").unwrap();
         assert!(plane.as_of(dr_strange_core::AsOf::Seq(first)).is_ok());
         drop(db);

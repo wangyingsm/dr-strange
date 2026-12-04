@@ -55,6 +55,10 @@ pub struct Config {
     #[serde(default)]
     #[cfg_attr(not(feature = "digest"), allow(dead_code))]
     pub plugins: PluginsCfg,
+    /// `--refuse-intact`: refuse a database whose WAL holds intact commits
+    /// past damage, rather than discard them. A flag, never a file key.
+    #[serde(skip)]
+    pub refuse_intact: bool,
 }
 
 /// The `[digest]` section — server-side ingestion tuning.

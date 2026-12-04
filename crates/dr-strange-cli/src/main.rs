@@ -45,6 +45,12 @@ struct Cli {
     #[arg(short = 'v', long = "verbose", global = true, action = clap::ArgAction::Count)]
     verbose: u8,
 
+    /// Refuse to open a database whose write-ahead log holds intact commits
+    /// past damage, which a crash cannot cause, instead of keeping what
+    /// precedes the damage and discarding them.
+    #[arg(long, global = true)]
+    refuse_intact: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -1214,7 +1220,7 @@ fn main() -> Result<()> {
     // Load config and fold its env-backed values (token, log dir, LLM keys)
     // into the environment BEFORE logging starts or the tokio runtime spawns
     // threads — `apply_env` relies on the process being single-threaded here.
-    let cfg = config::load(cli.config.as_deref())?;
+    let cfg = with_flags(config::load(cli.config.as_deref())?, &cli);
     config::apply_env(&cfg);
     // Hold the guard for the whole run so the file writer flushes on exit.
     let _log = dr_strange_log::init("drsg");
@@ -1223,6 +1229,12 @@ fn main() -> Result<()> {
     run(cli, &cfg, &mut out)?;
     out.flush()?;
     Ok(())
+}
+
+/// The loaded config with the global flags that settle it folded in.
+fn with_flags(mut cfg: config::Config, cli: &Cli) -> config::Config {
+    cfg.refuse_intact = cli.refuse_intact;
+    cfg
 }
 
 /// `drsg history`'s arguments: which repository, what of it, and how much.
@@ -1273,7 +1285,7 @@ fn run_deployed(
     cfg: &config::Config,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let db = commands::open(db_path, config::retain_commits(cfg))?;
+    let db = commands::open(db_path, cfg)?;
     let asked = dr_strange_core::ops::Asked {
         plane: &args.plane,
         ops: args.ops.as_deref(),
@@ -1393,7 +1405,7 @@ fn run_affected(
     cfg: &config::Config,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let db = commands::open(db_path, config::retain_commits(cfg))?;
+    let db = commands::open(db_path, cfg)?;
     let (req, root) = args.into_req();
     let parsers = recall_parsers(cfg)?;
     write!(
@@ -1426,7 +1438,7 @@ fn run_history(
     cfg: &config::Config,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let db = commands::open(db_path, config::retain_commits(cfg))?;
+    let db = commands::open(db_path, cfg)?;
     let parsers = recall_parsers(cfg)?;
     let asked = dr_strange_mcp::HistoryReq {
         plane: args.plane,
@@ -1444,7 +1456,7 @@ fn run_recall(
     cfg: &config::Config,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let db = commands::open(db_path, config::retain_commits(cfg))?;
+    let db = commands::open(db_path, cfg)?;
     let (req, root) = args.into_req();
     let parsers = recall_parsers(cfg)?;
     let rendered = dr_strange_mcp::recall_logic(&db, root.as_deref(), &*parsers, req)?;
@@ -1540,7 +1552,7 @@ fn run_bootstrap(
         #[cfg(not(feature = "digest"))]
         Command::Init => commands::init(db_path, out),
         Command::Plane(cmd) => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             match cmd {
                 PlaneCmd::List => commands::plane_list(&db, out),
                 PlaneCmd::Create { name } => commands::plane_create(&db, &name, out),
@@ -1553,16 +1565,16 @@ fn run_bootstrap(
             plane,
             on_conflict,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             let reader = BufReader::new(std::fs::File::open(&file)?);
             commands::import(&db, &plane, reader, on_conflict, out)
         }
         Command::Export { plane } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::export(&db, &plane, out)
         }
         Command::Get { node, plane } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::get(&db, &plane, &node, out)
         }
         other => run_query(other, db_path, cfg, verbose, out),
@@ -1579,7 +1591,7 @@ fn run_query(
 ) -> Result<()> {
     match cmd {
         Command::Query { plan, plane } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             let plan = if plan == "-" {
                 io::read_to_string(io::stdin())?
             } else {
@@ -1594,7 +1606,7 @@ fn run_query(
             embed,
             param,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             // A saved query brings its own plane with it: it was written
             // against one, and re-running it against `startup` would be
             // running a different query. An explicit `--plane` still wins.
@@ -1618,7 +1630,7 @@ fn run_query(
             commands::cypher(&db, &plane, &query, embed.as_deref(), &param, out)
         }
         Command::Queries { id, limit } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::queries(&db, id, limit, out)
         }
         other => run_agent_verbs(other, db_path, cfg, verbose, out),
@@ -1636,7 +1648,7 @@ fn run_agent_verbs(
 ) -> Result<()> {
     match cmd {
         Command::Context { name, plane } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::compact(&db, &plane, &name, dr_strange_core::compact::context, out)
         }
         #[cfg(feature = "digest")]
@@ -1647,7 +1659,7 @@ fn run_agent_verbs(
             embed_model,
             k,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             let embedder =
                 dr_strange_llm::build_provider(&embed, embed_model.as_deref(), None, None, true)?;
             write!(
@@ -1663,11 +1675,11 @@ fn run_agent_verbs(
              rebuild with default features"
         ),
         Command::Describe { name, plane } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::compact(&db, &plane, &name, dr_strange_core::compact::describe, out)
         }
         Command::Trace { from, to, plane } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             let p = db.plane(&plane)?;
             write!(out, "{}", dr_strange_core::compact::trace(&p, &from, &to)?)?;
             Ok(())
@@ -1679,7 +1691,7 @@ fn run_agent_verbs(
             across,
             report,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             // Reading a graph the operator attached themselves is proxied
             // like their other commands, as `wire` reads one.
             let remote = dr_strange_web::attach::Reader::from_env(config::network(cfg)?);
@@ -1710,7 +1722,7 @@ fn run_agent_verbs(
             verb,
             report,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             // The operator attached these planes themselves, so reading one is
             // proxied like their other commands — the same reading
             // `serve --follow` takes of the primary it was pointed at.
@@ -1974,7 +1986,7 @@ fn run_attach_verbs(
     out: &mut dyn Write,
 ) -> Result<()> {
     use dr_strange_core::attach;
-    let db = commands::open(db_path, config::retain_commits(cfg))?;
+    let db = commands::open(db_path, cfg)?;
     let said = match cmd {
         Command::Attach {
             name,
@@ -2019,7 +2031,7 @@ fn run_tree_verbs(
             lines,
             root,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             // `--root` is only the fallback: a plane that records the tree it
             // was parsed from already knows better.
             let rendered = dr_strange_mcp::snippet_logic(
@@ -2041,7 +2053,7 @@ fn run_tree_verbs(
             all_files,
             root,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             // The tree a plane was parsed from is the one to search; `--root`
             // overrides, and the cwd is the last resort.
             let root = match root {
@@ -2073,7 +2085,7 @@ fn run_tree_verbs(
             min,
             max,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             let plane_name = plane.clone();
             let rendered = dr_strange_mcp::traverse_logic(
                 &db,
@@ -2102,7 +2114,7 @@ fn run_tree_verbs(
             Ok(())
         }
         Command::Fathom { name, plane, depth } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             let p = db.plane(&plane)?;
             write!(
                 out,
@@ -2150,7 +2162,7 @@ fn run_plugin(cmd: PluginCmd, cfg: &config::Config, out: &mut dyn Write) -> Resu
 /// Operations facts a collector observed, which no file in the tree declares.
 #[cfg(feature = "digest")]
 fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Write) -> Result<()> {
-    let open = || commands::open(db_path, config::retain_commits(cfg));
+    let open = || commands::open(db_path, cfg);
     match cmd {
         OpsCmd::Traces {
             from,
@@ -2217,11 +2229,11 @@ fn run_analytics(
 ) -> Result<()> {
     match cmd {
         Command::Catalog { plane } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::catalog(&db, plane.as_deref(), out)
         }
         Command::Algo(cmd) => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             match cmd {
                 AlgoCmd::Pagerank {
                     plane,
@@ -2319,7 +2331,7 @@ fn run_retrieval(
             embed,
             embed_model,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::hybrid(
                 &db,
                 &plane,
@@ -2342,7 +2354,7 @@ fn run_retrieval(
             metric,
             dim,
         }) => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             // One positional is the property, swept over every label that
             // carries it; two name the label and the property.
             let spec = commands::VectorIndexSpec {
@@ -2361,7 +2373,7 @@ fn run_retrieval(
             plane,
             lang,
         }) => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             let language = lang.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
             match second {
                 Some(property) => {
@@ -2384,23 +2396,23 @@ fn run_maintenance(
 ) -> Result<()> {
     match cmd {
         Command::Stats => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::stats(&db, out)
         }
         Command::Check => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::check(&db, out)
         }
         Command::Upgrade => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::upgrade(&db, out)
         }
         Command::Snapshot { out: path } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::snapshot(&db, &path, out)
         }
         Command::Restore { input } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::restore(&db, &input, out)
         }
         other => run_services(other, db_path, cfg, verbose, out),
@@ -2472,7 +2484,7 @@ fn run_services(
                     }
                 }
             } else {
-                let db = commands::open(db_path, config::retain_commits(cfg))?;
+                let db = commands::open(db_path, cfg)?;
                 #[allow(unused_mut)]
                 let mut opts = config::serve_options(cfg, addr);
                 opts.recall_parsers = Some(recall_parsers(cfg)?);
@@ -2558,7 +2570,7 @@ fn run_model_backed(
             embed_model,
             metric,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             let embedder =
                 dr_strange_llm::build_provider(&embed, embed_model.as_deref(), None, None, true)?;
             commands::vectorize(&db, &plane, &embedder, metric.into(), out)
@@ -2575,7 +2587,7 @@ fn run_model_backed(
             embed,
             embed_model,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             commands::ask(
                 &db,
                 &plane,
@@ -2664,7 +2676,7 @@ fn run_plugins_and_ingest(
             tracked_only,
             code_only,
         } => {
-            let db = commands::open(db_path, config::retain_commits(cfg))?;
+            let db = commands::open(db_path, cfg)?;
             // The `[plugins]` section, with the legacy flag folded in on top.
             let mut plugin_config = config::plugin_config(cfg)?;
             if plugin_source {
@@ -2748,9 +2760,39 @@ mod tests {
             .chain(args.iter().map(|s| s.to_string()))
             .collect();
         let cli = Cli::try_parse_from(&argv).expect("the test's own invocation parses");
+        let cfg = with_flags(config::Config::default(), &cli);
         let mut out: Vec<u8> = Vec::new();
-        run(cli, &config::Config::default(), &mut out)?;
+        run(cli, &cfg, &mut out)?;
         Ok(String::from_utf8(out).expect("verbs print UTF-8"))
+    }
+
+    /// `--refuse-intact` refuses a WAL with intact commits past damage, and
+    /// leaves it for an open without the flag to truncate.
+    #[cfg(feature = "native-backend")]
+    #[test]
+    fn refuse_intact_refuses_a_wal_damaged_before_its_end() {
+        let db = unique_db("refuse-intact");
+        {
+            let store = dr_strange_core::Database::open(&db).unwrap();
+            for plane in ["one", "two", "three"] {
+                store
+                    .create_plane(plane, dr_strange_core::Properties::new())
+                    .unwrap();
+            }
+        }
+        let wal = db.join("wal");
+        let mut bytes = std::fs::read(&wal).unwrap();
+        bytes[10] ^= 0xff;
+        std::fs::write(&wal, &bytes).unwrap();
+
+        let refused = drsg(&db, &["--refuse-intact", "plane", "list"]).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("intact commit(s) follow the damage"),
+            "{refused:#}"
+        );
+        assert_eq!(std::fs::read(&wal).unwrap(), bytes, "nothing truncated");
+        drsg(&db, &["plane", "list"]).expect("the default truncates and opens");
+        remove_db(&db);
     }
 
     /// `ops deploys --server` hands the export to the server and never opens
