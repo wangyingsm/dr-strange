@@ -3,7 +3,7 @@
 `just e2e` — or either script directly, with `DRSG_BIN` pointing at a built
 binary.
 
-Two scripts against the real binary, 118 checks in all.
+Two scripts against the real binary, 154 checks in all.
 
 ## `run.sh` — code intelligence and rollouts
 
@@ -27,8 +27,8 @@ pid when it is done or when the script exits.
 
 ## `store.sh` — what the store says about itself
 
-35 checks over HTTP against a real `drsg serve`, for the three reports that
-became 2.33.0 (#112, #113, #114). No plugins and no git: it writes nodes and
+71 checks over HTTP against a real `drsg serve`, for the five reports that
+became 2.33.0 (#112, #113, #114) and 2.34.0 (#123, #124). No plugins and no git: it writes nodes and
 asks questions.
 
 | Section | What it pins |
@@ -36,6 +36,8 @@ asks questions.
 | #112 | `plane.indexes` reports an index's width as `dim`; a query that width contradicts is refused with `-32602` naming both widths and the pair; a search on an *undeclared* property is **not** refused, because there the width is unknown; a bare 16-number array under a declared index is promoted and answers its own query; a two-number array under the same index stays a list |
 | #113 | a misspelled parameter is refused by name and writes nothing; the five methods that flatten the time-travel params still ignore the unknown, as documented; `digest.write` takes `labels`, `label` + `extra_labels`, and neither, landing each node under the right labels rather than `Entity` |
 | #114 | an expired entry is gone from `node.get`, from a scan, and from Cypher; a search for **one** neighbour answers the live entry when the expired one is nearest; rewriting the expired key lands on the same row and makes it findable again |
+| #123 | a stray write whose width the index contradicts is refused with `-32602` naming both widths, writes nothing, and leaves the index unmixed; a mixed-width batch is refused whole; a width declared up front is echoed back, enforced from the very first write, reported apart from the width held, and cannot be re-declared, nor declared against vectors already there |
+| #124 | an omitted metric scores on the declared one's scale (`l2`: an exact match is 0), a named one is still honoured, an unknown one is refused by name; `min_score` returns nothing when nothing is near enough, and keeps the near entry beside a far one |
 
 It needs a token, and that is the server's own rule rather than a workaround:
 with no token set, a loopback bind trusts only its same-origin browser UI, so
