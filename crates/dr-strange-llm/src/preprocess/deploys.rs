@@ -21,6 +21,8 @@ use crate::digest::{DigestEdge, DigestNode};
 
 /// The stamp a fact folded from a deploy import carries, in place of a plugin's.
 const GENERATED_BY: &str = "deploys";
+/// The property a rollout's outcome is kept in.
+const STATUS: &str = "status";
 /// The label a rollout takes.
 const DEPLOY_EVENT: &str = "DeployEvent";
 /// The label every ops reader mints a workload under.
@@ -398,7 +400,7 @@ fn event_props(event: &Event) -> Properties {
         props.insert(name.into(), PropDesc::new(value));
     };
     put("source", PropValue::Str(event.source.as_str().into()));
-    put("status", PropValue::Str(event.status.as_str().into()));
+    put(STATUS, PropValue::Str(event.status.as_str().into()));
     put("chain", PropValue::Str(event.chain()));
     let text = [
         ("environment", &event.environment),
@@ -493,6 +495,60 @@ fn stamped() -> Properties {
         PropDesc::new(PropValue::Str(GENERATED_BY.into())),
     );
     props
+}
+
+/// The properties a recorded rollout takes when an import states it again:
+/// what the source says now, except that `unknown` never replaces a status
+/// already known — a source that carries none says nothing about it.
+pub fn merge_event(held: &Properties, fresh: &Properties) -> Properties {
+    let mut merged = fresh.clone();
+    let unknown = PropValue::Str(Status::Unknown.as_str().into());
+    if fresh.get(STATUS).is_some_and(|s| s.value == unknown)
+        && let Some(known) = held.get(STATUS)
+    {
+        merged.insert(STATUS.into(), known.clone());
+    }
+    merged
+}
+
+/// Writes onto each rollout `plane` already holds what the source changed
+/// about it, and drops it from `nodes` — the writer leaves a held key alone.
+/// Returns how many held rollouts were stated again, and how many changed.
+pub fn update_recorded(
+    nodes: &mut Vec<DigestNode>,
+    plane: &PlaneHandle<'_>,
+) -> Result<(usize, usize)> {
+    let mut kept = Vec::with_capacity(nodes.len());
+    let mut updates = Vec::new();
+    let mut stated = 0;
+    for n in nodes.drain(..) {
+        let held = match plane.node_by_key(&n.key)? {
+            Some(h) if n.label == DEPLOY_EVENT && h.labels.iter().any(|l| l == DEPLOY_EVENT) => h,
+            _ => {
+                kept.push(n);
+                continue;
+            }
+        };
+        stated += 1;
+        let changed: Vec<_> = merge_event(&held.properties, &n.props)
+            .into_iter()
+            .filter(|(key, prop)| held.properties.get(key) != Some(prop))
+            .collect();
+        if !changed.is_empty() {
+            updates.push((held.id, changed));
+        }
+    }
+    *nodes = kept;
+    if !updates.is_empty() {
+        let mut txn = plane.write()?;
+        for (id, changed) in &updates {
+            for (key, prop) in changed {
+                txn.set_prop(*id, key, prop.clone())?;
+            }
+        }
+        txn.commit()?;
+    }
+    Ok((stated, updates.len()))
 }
 
 #[cfg(test)]

@@ -365,3 +365,61 @@ fn one_workload_in_two_environments_is_two_chains() {
         "prod's revision 4 follows prod's 1, not staging's 3"
     );
 }
+
+fn status(s: Status) -> Properties {
+    let mut p = Properties::new();
+    p.insert(
+        STATUS.into(),
+        PropDesc::new(PropValue::Str(s.as_str().into())),
+    );
+    p
+}
+
+#[test]
+fn a_later_import_s_status_replaces_the_held_one_unless_it_is_unknown() {
+    let held = status(Status::InProgress);
+    let done = merge_event(&held, &status(Status::Succeeded));
+    assert_eq!(prop(&done, STATUS).as_deref(), Some("succeeded"));
+    let silent = merge_event(&status(Status::Succeeded), &status(Status::Unknown));
+    assert_eq!(prop(&silent, STATUS).as_deref(), Some("succeeded"));
+}
+
+#[test]
+fn a_recorded_rollout_takes_what_the_source_changed_and_is_not_written_again() {
+    let db = Database::in_memory().unwrap();
+    db.create_plane("code_ops", Properties::new()).unwrap();
+    let plane = db.plane("code_ops").unwrap();
+    let image = "ghcr.io/acme/api:sha-1a1b1c1";
+    let mut started = rs(1, image);
+    started.status = Status::InProgress;
+    let key = started.key();
+    let first = fold(&[started], &declaring_api());
+    let written = crate::digest::DigestResult {
+        nodes: first.nodes,
+        edges: first.edges,
+        ..Default::default()
+    };
+    let mut txn = plane.write().unwrap();
+    txn.create_node_with_key(API, &["Workload"], Properties::new())
+        .unwrap();
+    txn.create_node_with_key(image, &["Image"], Properties::new())
+        .unwrap();
+    written.apply(&plane, &mut txn).unwrap();
+    txn.commit().unwrap();
+    assert!(
+        plane.node_by_key(&key).unwrap().is_some(),
+        "{key} was not written"
+    );
+
+    let mut nodes = fold(&[rs(1, image)], &declaring_api()).nodes;
+    assert_eq!(update_recorded(&mut nodes, &plane).unwrap(), (1, 1));
+    assert!(
+        nodes.iter().all(|n| n.key != key),
+        "a held rollout is not handed to the writer"
+    );
+    let held = plane.node_by_key(&key).unwrap().unwrap();
+    assert_eq!(prop(&held.properties, STATUS).as_deref(), Some("succeeded"));
+
+    let mut again = fold(&[rs(1, image)], &declaring_api()).nodes;
+    assert_eq!(update_recorded(&mut again, &plane).unwrap(), (1, 0));
+}

@@ -82,7 +82,8 @@ pub use deploys::{
     Folded as FoldedDeploys, Report as DeployReport, Source as DeploySource,
     Status as DeployStatus, WorkloadMatch, WorkloadRef, declared as declared_for_deploys,
     fold as fold_deploys, github as github_deployments, gitlab as gitlab_deployments,
-    k8s as k8s_rollouts,
+    k8s as k8s_rollouts, merge_event as merge_deploy_event,
+    update_recorded as update_recorded_deploys,
 };
 pub use ground::{FactsAndPlane, fold, stamp_run};
 pub use ledger::{

@@ -365,7 +365,7 @@ want "with what replaced it" 'superseded by #4' one.txt
 want "and its image, once" "^  images: ghcr\.io/acme/api:sha-$c3\$" one.txt
 
 dep again.txt "${import[@]}" --apply
-want "the same export imported twice writes nothing" 'wrote 0 node\(s\), 0 edge\(s\)' again.txt
+want "the same export imported twice writes nothing" '^ops: no new node or edge' again.txt
 want "and says why" '11 edge\(s\) already recorded' again.txt
 dep after.txt deployed shop/Deployment/api
 if [ "$(grep -c '#4 ' "$out/after.txt")" -eq 1 ]; then

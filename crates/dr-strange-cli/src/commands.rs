@@ -4707,8 +4707,22 @@ pub fn ops_deploys(
             "  {recorded} edge(s) already recorded, not written again"
         )?;
     }
+    let mut nodes = folded.nodes;
+    if let Some(plane) = &plane {
+        let (stated, changed) = dr_strange_llm::update_recorded_deploys(&mut nodes, plane)?;
+        if stated > 0 {
+            writeln!(
+                out,
+                "  {stated} rollout(s) already recorded, {changed} changed since and updated"
+            )?;
+        }
+    }
+    if nodes.is_empty() && edges.is_empty() {
+        writeln!(out, "ops: no new node or edge for plane '{name}'")?;
+        return Ok(());
+    }
     let mut result = dr_strange_llm::DigestResult {
-        nodes: folded.nodes,
+        nodes,
         edges,
         ..Default::default()
     };
@@ -5693,7 +5707,11 @@ mod tests {
         let again = cap(|o| ops_deploys(&db, &k8s, "code", true, o));
         assert!(again.contains("0 image(s) no manifest declares"), "{again}");
         assert!(again.contains("5 edge(s) already recorded"), "{again}");
-        assert!(again.contains("wrote 0 node(s), 0 edge(s)"), "{again}");
+        assert!(
+            again.contains("2 rollout(s) already recorded, 0 changed since and updated"),
+            "{again}"
+        );
+        assert!(again.contains("ops: no new node or edge"), "{again}");
         assert_eq!(
             (
                 count(&db, "DeployEvent"),
