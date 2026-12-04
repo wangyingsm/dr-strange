@@ -1534,6 +1534,7 @@ fn run_bootstrap(
                     verbose,
                     tracked_only,
                     code_only: config::code_only(cfg, code_only),
+                    refuse_intact: cfg.refuse_intact,
                     dir,
                     plane,
                     addr,
