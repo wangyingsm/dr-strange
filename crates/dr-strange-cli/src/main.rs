@@ -957,6 +957,11 @@ enum OpsCmd {
         /// Write the result (default is a dry-run preview).
         #[arg(long)]
         apply: bool,
+        /// Import through this running drsg, as `http://host:port`, rather
+        /// than into `--db`, which a running server holds locked. The token is
+        /// `DRSG_TOKEN`.
+        #[arg(long)]
+        server: Option<String>,
     },
 }
 
@@ -2142,7 +2147,7 @@ fn run_plugin(cmd: PluginCmd, cfg: &config::Config, out: &mut dyn Write) -> Resu
 /// Operations facts a collector observed, which no file in the tree declares.
 #[cfg(feature = "digest")]
 fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Write) -> Result<()> {
-    let db = commands::open(db_path, config::retain_commits(cfg))?;
+    let open = || commands::open(db_path, config::retain_commits(cfg));
     match cmd {
         OpsCmd::Traces {
             from,
@@ -2155,6 +2160,7 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
             plane,
             apply,
         } => {
+            let db = open()?;
             let source = match (from, url) {
                 (Some(path), _) => commands::TraceSource::File(path),
                 (None, Some(url)) => commands::TraceSource::OpenObserve {
@@ -2175,6 +2181,7 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
             workload,
             plane,
             apply,
+            server,
         } => {
             let import = commands::DeployImport {
                 from,
@@ -2183,7 +2190,16 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
                 project,
                 workload,
             };
-            commands::ops_deploys(&db, &import, &plane, apply, out)
+            let Some(url) = server else {
+                return commands::ops_deploys(&open()?, &import, &plane, apply, out);
+            };
+            let token = std::env::var("DRSG_TOKEN").ok().filter(|t| !t.is_empty());
+            let server = commands::DeployServer {
+                url: &url,
+                token: token.as_deref(),
+                net: &config::network(cfg)?,
+            };
+            commands::ops_deploys_on(&server, &import, &plane, apply, out)
         }
     }
 }
@@ -3179,6 +3195,28 @@ mod tests {
     fn the_command_surface_is_well_formed() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    /// `--server` names the drsg to import through, in place of `--db`.
+    #[cfg(feature = "digest")]
+    #[test]
+    fn ops_deploys_takes_the_server_to_import_through() {
+        let cli = Cli::try_parse_from([
+            "drsg",
+            "ops",
+            "deploys",
+            "--from",
+            "-",
+            "--format",
+            "github",
+            "--server",
+            "http://127.0.0.1:7700",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Ops(OpsCmd::Deploys { server: Some(url), .. }) if url == "http://127.0.0.1:7700"
+        ));
     }
 
     /// Every verb parses from the shortest invocation a reader would type, and

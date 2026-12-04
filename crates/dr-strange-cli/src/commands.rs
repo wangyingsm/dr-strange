@@ -4668,11 +4668,7 @@ pub fn ops_deploys(
     apply: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let text = if import.from == "-" {
-        std::io::read_to_string(std::io::stdin()).context("reading standard input")?
-    } else {
-        std::fs::read_to_string(&import.from).with_context(|| format!("reading {}", import.from))?
-    };
+    let text = read_export(&import.from)?;
     let what = dr_strange_llm::DeployImport {
         format: import.format,
         environment: import.environment.clone(),
@@ -4681,6 +4677,56 @@ pub fn ops_deploys(
     };
     let imported = dr_strange_llm::import_deploys(db, code_plane, &what, &text, apply)?;
     out.write_all(imported.render().as_bytes())?;
+    Ok(())
+}
+
+/// The export `--from` names, or standard input for `-`.
+#[cfg(feature = "digest")]
+fn read_export(from: &str) -> Result<String> {
+    if from == "-" {
+        std::io::read_to_string(std::io::stdin()).context("reading standard input")
+    } else {
+        std::fs::read_to_string(from).with_context(|| format!("reading {from}"))
+    }
+}
+
+/// The running drsg `ops deploys --server` hands its import to.
+#[cfg(feature = "digest")]
+pub struct DeployServer<'a> {
+    /// Where it is, as `http://host:port`.
+    pub url: &'a str,
+    /// The token it is called with.
+    pub token: Option<&'a str>,
+    /// How the call is routed: the proxy and address guard the config names.
+    pub net: &'a dr_strange_web::fetch::Network,
+}
+
+/// [`ops_deploys`] run by a server through `ops.deploys`, for the database a
+/// running drsg holds and the CLI cannot open; prints what the server read.
+#[cfg(feature = "digest")]
+pub fn ops_deploys_on(
+    server: &DeployServer<'_>,
+    import: &DeployImport,
+    code_plane: &str,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let params = json!({
+        "plane": code_plane,
+        "format": import.format,
+        "export": read_export(&import.from)?,
+        "environment": import.environment,
+        "project": import.project,
+        "workload": import.workload,
+        "apply": apply,
+    });
+    let answer =
+        dr_strange_web::attach::call(server.net, server.url, server.token, "ops.deploys", params)
+            .map_err(|e| anyhow!("{e}"))?;
+    let text = answer["text"]
+        .as_str()
+        .ok_or_else(|| anyhow!("{} answered ops.deploys without its text", server.url))?;
+    out.write_all(text.as_bytes())?;
     Ok(())
 }
 
@@ -5576,6 +5622,117 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("1 stated by the source"), "{out}");
+        let _ = std::fs::remove_file(&export);
+    }
+
+    /// A loopback drsg that answers one call with `reply`, keeping the request
+    /// as it arrived — head and body — for the test to read.
+    #[cfg(feature = "digest")]
+    fn one_call_server(reply: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{BufReader, Read};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let (mut request, mut len) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).unwrap();
+            request.push_str(&String::from_utf8(body).unwrap());
+            let mut stream = &stream;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            request
+        });
+        (url, served)
+    }
+
+    #[cfg(feature = "digest")]
+    #[test]
+    fn ops_deploys_on_a_server_sends_the_export_and_prints_what_it_read() {
+        let printed = "deploys: 2 rollout(s) in 2 object(s)\nops: wrote 4 node(s), 5 edge(s)\n";
+        let reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"text": printed}});
+        let (url, served) = one_call_server(reply.to_string());
+        let export = temp_file("remote-rollouts", ROLLOUTS);
+        let k8s = DeployImport {
+            environment: Some("prod".into()),
+            ..deploy_import(&export, DeployFormat::Kubernetes)
+        };
+        let net = dr_strange_web::fetch::Network::direct();
+        let server = DeployServer {
+            url: &url,
+            token: Some("t0ken"),
+            net: &net,
+        };
+
+        let out = cap(|o| ops_deploys_on(&server, &k8s, "code", true, o));
+        assert_eq!(out, printed);
+        let request = served.join().unwrap();
+        assert!(request.starts_with("POST /rpc "), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer t0ken"),
+            "{request}"
+        );
+        let body: Value = serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
+        assert_eq!(body["method"], "ops.deploys");
+        let params = &body["params"];
+        assert_eq!(
+            (
+                &params["plane"],
+                &params["format"],
+                &params["environment"],
+                &params["apply"]
+            ),
+            (&json!("code"), &json!("k8s"), &json!("prod"), &json!(true))
+        );
+        assert_eq!(params["export"], ROLLOUTS, "the export is sent as read");
+        let _ = std::fs::remove_file(&export);
+    }
+
+    #[cfg(feature = "digest")]
+    #[test]
+    fn ops_deploys_on_a_server_reports_its_refusal() {
+        let reply = json!({"jsonrpc": "2.0", "id": 1,
+            "error": {"code": -32000, "message": "no plane named 'code'"}});
+        let (url, served) = one_call_server(reply.to_string());
+        let export = temp_file("remote-refused", ROLLOUTS);
+        let k8s = DeployImport {
+            environment: Some("prod".into()),
+            ..deploy_import(&export, DeployFormat::Kubernetes)
+        };
+        let net = dr_strange_web::fetch::Network::direct();
+        let server = DeployServer {
+            url: &url,
+            token: None,
+            net: &net,
+        };
+
+        let err = cap_err(|o| ops_deploys_on(&server, &k8s, "code", true, o));
+        assert!(err.contains("no plane named 'code'"), "{err}");
+        assert!(
+            !served
+                .join()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("authorization:"),
+            "no token, no header"
+        );
         let _ = std::fs::remove_file(&export);
     }
 
