@@ -65,8 +65,19 @@ extension still works. A directory is walked and routed per file: source code
 goes through the installed parser plugins as facts, documents go to the model
 as prose.
 
-Global options are `--db <path>` and `--config <path>` (the configuration file,
-[Chapter 2](./getting-started.md#configuration-file)).
+Global options are `--db <path>`, `--config <path>` (the configuration file,
+[Chapter 2](./getting-started.md#configuration-file)) and `--refuse-intact`.
+
+`--refuse-intact` decides what opening the database does with a write-ahead log
+that is damaged before its end. A crash can tear only the last record of the
+log, and that torn tail is always cut away silently. A bad record followed by
+intact commits is damage instead, from the disk or a copy, not a crash. By
+default the open keeps every commit before the damage, discards the intact ones
+after it, and logs a warning with the offset and the count. With
+`--refuse-intact` the open fails, the log is left untouched, and the file can be
+copied aside before a plain open truncates it. `drsg init` passes the flag on to
+the `serve watch` process it starts. It is a flag only, never a configuration
+key, and it does not reach `drsg-mcp` or databases mounted at runtime.
 
 ## Planes
 

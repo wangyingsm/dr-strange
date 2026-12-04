@@ -148,6 +148,17 @@ fn new_block_cache() -> Arc<BlockCache> {
 /// bound memory and log growth; below it everything stays in the memtable.
 const DEFAULT_FLUSH_THRESHOLD: usize = 4 * 1024 * 1024;
 
+/// What an open does when intact commits follow damage in the WAL, which a
+/// crash cannot cause: it tears only the last record.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WalRecovery {
+    /// Truncate at the damage, logging how many commits that discards.
+    #[default]
+    Truncate,
+    /// Refuse to open with [`Error::Corrupt`], leaving the WAL as found.
+    RefuseIntact,
+}
+
 /// Compact (merge all runs into one) once this many SSTs accumulate — bounds the
 /// number of runs a read must consult and lets shadowed versions/tombstones be
 /// reclaimed. A single-tier "merge everything" policy; leveled/size-tiered
@@ -324,14 +335,24 @@ impl NativeEngine {
     /// Open (creating if absent) the engine directory at `path`: load its SSTs,
     /// then replay the WAL tail into the memtable.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with_options(path, DEFAULT_FLUSH_THRESHOLD, false)
+        Self::open_with(path, WalRecovery::default())
+    }
+
+    /// [`Self::open`], choosing what a damaged WAL does to the open.
+    pub fn open_with(path: impl AsRef<Path>, recovery: WalRecovery) -> Result<Self> {
+        Self::open_with_options(path, DEFAULT_FLUSH_THRESHOLD, false, recovery)
     }
 
     /// Open in read-only mode (`serve --follow`, arch/01 §9): `begin_write`
     /// refuses for this handle's whole lifetime. [`Self::apply_replicated`]
     /// is unaffected — it's how a replica applies what it follows.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with_options(path, DEFAULT_FLUSH_THRESHOLD, true)
+        Self::open_read_only_with(path, WalRecovery::default())
+    }
+
+    /// [`Self::open_read_only`], choosing what a damaged WAL does to the open.
+    pub fn open_read_only_with(path: impl AsRef<Path>, recovery: WalRecovery) -> Result<Self> {
+        Self::open_with_options(path, DEFAULT_FLUSH_THRESHOLD, true, recovery)
     }
 
     /// Test-only: the conformance suite wants a tiny flush threshold to
@@ -341,13 +362,14 @@ impl NativeEngine {
         path: impl AsRef<Path>,
         flush_threshold: usize,
     ) -> Result<Self> {
-        Self::open_with_options(path, flush_threshold, false)
+        Self::open_with_options(path, flush_threshold, false, WalRecovery::default())
     }
 
     fn open_with_options(
         path: impl AsRef<Path>,
         flush_threshold: usize,
         read_only: bool,
+        recovery: WalRecovery,
     ) -> Result<Self> {
         let dir = path.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)?;
@@ -385,9 +407,28 @@ impl NativeEngine {
         if fresh {
             sync_dir(&dir)?;
         }
-        let valid_len = replay(&mut file, &mut store)?;
-        file.set_len(valid_len)?;
-        file.seek(SeekFrom::Start(valid_len))?;
+        let replayed = replay(&mut file, &mut store)?;
+        if replayed.stranded > 0 && recovery == WalRecovery::RefuseIntact {
+            return Err(Error::Corrupt(format!(
+                "the WAL at {} is damaged at byte {}, and {} intact commit(s) follow \
+                 the damage; nothing was truncated. An open that truncates keeps \
+                 what precedes the damage and discards them",
+                wal_path.display(),
+                replayed.valid,
+                replayed.stranded
+            )));
+        }
+        if replayed.stranded > 0 {
+            tracing::warn!(
+                path = %wal_path.display(),
+                offset = replayed.valid,
+                discarded = replayed.stranded,
+                "the WAL is damaged before its end, not torn by a crash: \
+                 the intact commits after the damage are discarded"
+            );
+        }
+        file.set_len(replayed.valid)?;
+        file.seek(SeekFrom::Start(replayed.valid))?;
 
         Ok(Self {
             store: RwLock::new(store),
@@ -1494,32 +1535,37 @@ fn append_batch(w: &mut impl Write, batch: &WalBatchRef<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Replay every intact record into `store`, returning the byte length of the
-/// valid prefix (where the next append begins). Stops at the first short or
-/// checksum-failing record — a crash-torn tail — leaving it to be truncated.
-fn replay(file: &mut File, store: &mut Store) -> Result<u64> {
+/// What a WAL replay found.
+struct Replayed {
+    /// Byte length of the intact prefix, where the next append begins.
+    valid: u64,
+    /// Intact records past the damage that ended the prefix.
+    stranded: usize,
+}
+
+/// The record starting at `pos`, decoded, and the offset just past it; `None`
+/// when it is short, fails its checksum or does not decode.
+fn record_at(bytes: &[u8], pos: usize) -> Option<(WalBatch, usize)> {
+    let header = bytes.get(pos..pos.checked_add(8)?)?;
+    let len = u32::from_le_bytes(header[..4].try_into().ok()?) as usize;
+    let crc = u32::from_le_bytes(header[4..].try_into().ok()?);
+    let body_end = (pos + 8).checked_add(len)?;
+    let body = bytes.get(pos + 8..body_end)?;
+    if crc32(body) != crc {
+        return None;
+    }
+    let batch = postcard::from_bytes::<WalBatch>(body).ok()?;
+    Some((batch, body_end))
+}
+
+/// Replay every intact record into `store`, stopping at the first short or
+/// checksum-failing one, and count the intact records stranded past it.
+fn replay(file: &mut File, store: &mut Store) -> Result<Replayed> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
 
     let mut pos = 0usize;
-    let mut valid = 0u64;
-    while pos + 8 <= bytes.len() {
-        let len = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
-        let crc = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap());
-        let body_start = pos + 8;
-        let Some(body_end) = body_start.checked_add(len) else {
-            break;
-        };
-        if body_end > bytes.len() {
-            break;
-        }
-        let body = &bytes[body_start..body_end];
-        if crc32(body) != crc {
-            break;
-        }
-        let Ok(batch) = postcard::from_bytes::<WalBatch>(body) else {
-            break;
-        };
+    while let Some((batch, end)) = record_at(&bytes, pos) {
         for op in batch.ops {
             let entry = op.value.map_or(Op::Del, Op::Put);
             store.mem_bytes += 1 + op.key.len() + 8 + entry.value_len();
@@ -1528,10 +1574,32 @@ fn replay(file: &mut File, store: &mut Store) -> Result<u64> {
                 .insert((op.table, op.key, Reverse(batch.seq)), entry);
         }
         store.committed_seq = store.committed_seq.max(batch.seq);
-        pos = body_end;
-        valid = body_end as u64;
+        pos = end;
     }
-    Ok(valid)
+    Ok(Replayed {
+        valid: pos as u64,
+        stranded: stranded_after(&bytes, pos, store.committed_seq),
+    })
+}
+
+/// How many intact records follow the damage at `from`: the first later offset
+/// where a record newer than `after` decodes, then the chain behind it. Every
+/// commit is fsynced before the next is written, so a crash tears only the last
+/// record and leaves nothing intact behind it; a count above zero is damage.
+fn stranded_after(bytes: &[u8], from: usize, after: u64) -> usize {
+    for start in from + 1..bytes.len() {
+        if let Some((batch, mut end)) = record_at(bytes, start)
+            && batch.seq > after
+        {
+            let mut count = 1;
+            while let Some((_, next)) = record_at(bytes, end) {
+                count += 1;
+                end = next;
+            }
+            return count;
+        }
+    }
+    0
 }
 
 /// The CRC-32 table for the IEEE 802.3 polynomial, reflected — built at

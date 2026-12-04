@@ -264,8 +264,19 @@ follow from that ordering:
   subscriber cannot wedge `set_wal_observer`); ordering is still strict
   commit order because every commit path holds the write gate for the whole
   of `durable_commit`.
-- **Torn tail.** Replay stops at the first short or checksum-failing record
-  and truncates the WAL there; every earlier commit is intact.
+- **Torn tail, and damage before it.** Replay stops at the first short or
+  checksum-failing record; every earlier commit is intact. A crash can tear
+  only the last record, since each commit is fsynced before the next is
+  written, so replay then scans past the bad record for an intact chain of
+  later commits. Finding none, it is a torn tail and the WAL is truncated
+  there silently. Finding some, it is damage — a crash cannot leave intact
+  commits behind a bad record — and what the open does is
+  `WalRecovery`'s choice: `Truncate` (the default, `Database::open`) keeps
+  what precedes the damage, discards the stranded commits and logs a
+  `tracing::warn!` naming the offset and their count; `RefuseIntact`
+  (`Database::open_with`, the CLI's global `--refuse-intact`) fails the open
+  with `Error::Corrupt` and truncates nothing, so the file can be copied
+  aside first. A torn tail opens under either.
 - **Flush I/O runs outside the store write lock.** A commit publishes under
   the write lock and releases it; the flush then writes and fsyncs the SST
   under the store *read* lock, so readers are served throughout. That is
@@ -325,11 +336,32 @@ Rules readers honour for either version:
   Nth mutating op or the commit, proving graph ops propagate a backend error
   rather than half-applying, and that a failed commit is atomic (prior
   committed state exactly intact). Plus reopen tests: closing and reopening
-  the redb file restores every layer — records, external keys, adjacency, the
-  HNSW index (rebuilt from the KV), the catalog, plane properties — matched
-  by a proptest of random batches with a reopen between each. An OS-level
-  SIGKILL test was considered and deferred (CI-flaky) in favour of the
-  deterministic approach.
+  the database (native by default, redb in CI's redb job) restores every
+  layer — records, external keys, adjacency, the HNSW index (rebuilt from
+  the KV), the catalog, plane properties — matched by a proptest of random
+  batches with a reopen between each.
+- **Crash recovery on the native engine** (native-only):
+  - *Power loss* — `tests/crash.rs`: the WAL cut at every byte of its last
+    three records reopens, under `RefuseIntact`, to exactly the whole
+    commits before the cut and accepts the next commit; a byte flipped
+    anywhere in any record but the last is refused under `RefuseIntact`
+    with the file untouched, and truncated to the commits before it by
+    `Truncate`.
+  - *A crash inside maintenance* — `engine_tests.rs`: the store's real files
+    captured at each point of a flush (half-written `.tmp`, run renamed
+    with the WAL uncut, WAL cut) and of a compaction (merged run beside all
+    old runs, then each newest-first unlink) all reopen to every commit, a
+    tombstone over an older run's put holding throughout.
+  - *A process crash* — `tests/crash_kill.rs` (unix): the test binary runs
+    itself again as a writer that prints each acknowledged commit, and is
+    killed with SIGKILL at a random point. Each reopen must hold every
+    acknowledged commit and at most the one in flight, each whole (a node
+    and its edge, or neither), with the vector and keyword indexes rebuilt
+    without the sidecars a killed process never writes. A second test
+    carries 128 KiB a node so the kills land across flushes and a
+    compaction. The seed is printed and `DRSG_CRASH_SEED` repeats it;
+    `DRSG_CRASH_ROUNDS` lengthens the run. Its own binary because a forked
+    child holds the parent's lock files until it execs.
 - **Benchmarks (M5 — `benches/graph.rs`, criterion):** insert / point-lookup /
   1-&-2-hop expand (in-memory vs whichever on-disk backend is compiled in) and
   vector search (brute force vs HNSW) —

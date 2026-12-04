@@ -23,8 +23,15 @@ use ahash::AHashMap;
 
 use dr_strange_core::json as jsonio;
 
-/// Opens (creating if needed) the database at `path`, with the configured
-/// history retention applied (`None` keeps every version).
+/// Opens (creating if needed) the database at `path` as the config says:
+/// its history retention, and `--refuse-intact`.
+pub fn open(path: &Path, cfg: &crate::config::Config) -> Result<Database> {
+    open_store(path, cfg.refuse_intact, crate::config::retain_commits(cfg))
+}
+
+/// Opens (creating if needed) the database at `path`, refusing a WAL damaged
+/// before its end when `refuse_intact` is set, with `retain_commits` as its
+/// history retention (`None` keeps every version).
 ///
 /// Retention is a property of the opened handle, not of the file, so every
 /// command that writes has to set it — `serve` alone doing so meant a
@@ -32,13 +39,29 @@ use dr_strange_core::json as jsonio;
 /// every version ever written and compacted all of them, forever. The value
 /// comes from the same `[server] retain_commits` (and the same default) the
 /// server uses, so one store sees one policy however it is reached.
-pub fn open(path: &Path, retain_commits: Option<u64>) -> Result<Database> {
-    let db =
-        Database::open(path).with_context(|| format!("opening database at {}", path.display()))?;
+pub fn open_store(
+    path: &Path,
+    refuse_intact: bool,
+    retain_commits: Option<u64>,
+) -> Result<Database> {
     #[cfg(feature = "native-backend")]
-    db.set_retention(retain_commits);
+    let db = {
+        let recovery = if refuse_intact {
+            dr_strange_core::WalRecovery::RefuseIntact
+        } else {
+            dr_strange_core::WalRecovery::Truncate
+        };
+        let db = Database::open_with(path, recovery)
+            .with_context(|| format!("opening database at {}", path.display()))?;
+        db.set_retention(retain_commits);
+        db
+    };
+    // The other engines keep no WAL to recover and no versions to bound.
     #[cfg(not(feature = "native-backend"))]
-    let _ = retain_commits; // the other engines keep no versions to bound
+    let db = {
+        let _ = (refuse_intact, retain_commits);
+        Database::open(path).with_context(|| format!("opening database at {}", path.display()))?
+    };
     Ok(db)
 }
 
@@ -103,7 +126,7 @@ fn pin(p: PlaneHandle<'_>, at: Option<dr_strange_parser::AsOfSpec>) -> Result<Pl
 pub fn init(path: &Path, out: &mut dyn Write) -> Result<()> {
     // Created and closed again: retention belongs to the handle that writes,
     // and this one writes nothing.
-    open(path, None)?;
+    open_store(path, false, None)?;
     writeln!(out, "initialized dr-strange database at {}", path.display())?;
     Ok(())
 }
@@ -171,6 +194,8 @@ pub struct InitArgs<'a> {
     pub tracked_only: bool,
     /// Forwarded likewise (issue #38).
     pub code_only: bool,
+    /// `--refuse-intact`, for this command's own open and the watcher's.
+    pub refuse_intact: bool,
 }
 
 /// Bootstraps `dir` for agent MCP access: ensures `.gitignore` covers the
@@ -218,6 +243,7 @@ pub fn init_bootstrap(
         ignore_files,
         tracked_only,
         code_only,
+        refuse_intact,
     } = args;
     let db_path = if db_path.is_absolute() {
         db_path.to_path_buf()
@@ -283,7 +309,7 @@ pub fn init_bootstrap(
 
     // Created and closed again: retention belongs to the handle that writes,
     // and the `serve watch` spawned below sets its own.
-    open(&db_path, None)?;
+    open_store(&db_path, refuse_intact, None)?;
 
     let Endpoint {
         addr,
@@ -304,6 +330,7 @@ pub fn init_bootstrap(
         ignore_files: ignore_files.as_deref(),
         tracked_only,
         code_only,
+        refuse_intact,
     };
     let (pid, addr) = spawn_watcher(&watch, addr, picked, out)?;
 
@@ -417,6 +444,8 @@ struct Watch<'a> {
     tracked_only: bool,
     /// Likewise (issue #38).
     code_only: bool,
+    /// Passed on as `--refuse-intact`.
+    refuse_intact: bool,
 }
 
 /// A directory to read, and the rules deciding what in it counts as source.
@@ -929,6 +958,38 @@ fn spawn_serve_watch(
     watch: &Watch<'_>,
     addr: std::net::SocketAddr,
 ) -> Result<std::process::Child> {
+    let mut cmd = serve_watch_command(exe, watch, addr);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid()` is async-signal-safe and touches only the
+        // child's own process state; this runs in the forked child before
+        // exec, per `pre_exec`'s contract.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    cmd.spawn().with_context(|| {
+        format!(
+            "spawning `{} serve watch` for {}",
+            exe.display(),
+            watch.dir.display()
+        )
+    })
+}
+
+/// The `drsg serve watch` invocation `watch` describes, on `addr`.
+#[cfg(feature = "digest")]
+fn serve_watch_command(
+    exe: &Path,
+    watch: &Watch<'_>,
+    addr: std::net::SocketAddr,
+) -> std::process::Command {
     let Watch {
         dir,
         db_path,
@@ -938,6 +999,7 @@ fn spawn_serve_watch(
         ignore_files,
         tracked_only,
         code_only,
+        refuse_intact,
     } = *watch;
     let mut cmd = std::process::Command::new(exe);
     cmd.current_dir(dir)
@@ -969,28 +1031,10 @@ fn spawn_serve_watch(
     if code_only {
         cmd.arg("--code-only");
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: `setsid()` is async-signal-safe and touches only the
-        // child's own process state; this runs in the forked child before
-        // exec, per `pre_exec`'s contract.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+    if refuse_intact {
+        cmd.arg("--refuse-intact");
     }
-    cmd.spawn().with_context(|| {
-        format!(
-            "spawning `{} serve watch` for {}",
-            exe.display(),
-            dir.display()
-        )
-    })
+    cmd
 }
 
 /// How a wait for the spawned server ended.
@@ -5287,6 +5331,33 @@ pub fn restore(db: &Database, in_path: &Path, out: &mut dyn Write) -> Result<()>
 mod tests {
     use super::*;
 
+    /// The watcher `init` spawns opens the database as `init` was told to:
+    /// `--refuse-intact` is passed on, and absent when not asked for.
+    #[cfg(feature = "digest")]
+    #[test]
+    fn the_watcher_is_passed_refuse_intact_only_when_init_was() {
+        let args = |refuse_intact| {
+            let watch = Watch {
+                dir: Path::new("/repo"),
+                db_path: Path::new("/repo/graph.drsg"),
+                plane: "repo",
+                token: "t",
+                force: false,
+                ignore_files: None,
+                tracked_only: false,
+                code_only: false,
+                refuse_intact,
+            };
+            let addr = "127.0.0.1:7700".parse().unwrap();
+            serve_watch_command(Path::new("drsg"), &watch, addr)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(args(true).contains(&"--refuse-intact".to_string()));
+        assert!(!args(false).contains(&"--refuse-intact".to_string()));
+    }
+
     /// A report over a tree where one rule withheld most of it.
     #[cfg(feature = "digest")]
     fn withheld_report() -> dr_strange_llm::WalkReport {
@@ -6873,7 +6944,7 @@ mod tests {
     fn open_applies_the_configured_retention() {
         let dir = unique_path("open-retain");
         remove_db(&dir);
-        let db = open(&dir, Some(1)).unwrap();
+        let db = open_store(&dir, false, Some(1)).unwrap();
         let plane = db.create_plane("p", Properties::new()).unwrap();
         let first = db.commit_seq().unwrap();
         for i in 0..3 {
@@ -6889,7 +6960,7 @@ mod tests {
         drop(db);
         // `None` is unbounded: the same store, reopened without a bound,
         // reaches its first commit again (nothing was compacted away yet).
-        let db = open(&dir, None).unwrap();
+        let db = open_store(&dir, false, None).unwrap();
         let plane = db.plane("p").unwrap();
         assert!(plane.as_of(dr_strange_core::AsOf::Seq(first)).is_ok());
         drop(db);

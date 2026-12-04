@@ -125,6 +125,88 @@ fn a_torn_wal_tail_is_ignored_and_earlier_commits_survive() {
     assert_eq!(get(&e, b"c"), Some(b"3".to_vec()));
 }
 
+/// The byte offset where each WAL record of `bytes` starts.
+fn record_starts(bytes: &[u8]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut pos = 0;
+    while let Some((_, end)) = record_at(bytes, pos) {
+        starts.push(pos);
+        pos = end;
+    }
+    starts
+}
+
+/// Replay the WAL at `dir` into a fresh store, without opening the engine.
+fn replay_of(dir: &Path) -> Replayed {
+    let mut file = File::open(dir.join("wal")).unwrap();
+    replay(&mut file, &mut Store::default()).unwrap()
+}
+
+/// A store of four one-key commits, its WAL's bytes, and where each record starts.
+fn four_commits(name: &str) -> (Dir, PathBuf, Vec<u8>, Vec<usize>) {
+    let dir = Dir::new(name);
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        for key in [b"a", b"b", b"c", b"d"] {
+            commit(&e, key, b"v");
+        }
+    }
+    let wal = dir.0.join("wal");
+    let intact = std::fs::read(&wal).unwrap();
+    let starts = record_starts(&intact);
+    assert_eq!(starts.len(), 4);
+    (dir, wal, intact, starts)
+}
+
+#[test]
+fn a_torn_tail_strands_nothing_and_damage_before_the_end_counts_what_it_strands() {
+    let (dir, wal, intact, starts) = four_commits("stranded");
+
+    // Torn: the last record cut short, as a crash mid-append leaves it.
+    std::fs::write(&wal, &intact[..intact.len() - 3]).unwrap();
+    let torn = replay_of(&dir.0);
+    assert_eq!((torn.valid, torn.stranded), (starts[3] as u64, 0));
+
+    // Damaged: one byte flipped in the second record's body.
+    let mut damaged = intact.clone();
+    damaged[starts[1] + 10] ^= 0xff;
+    std::fs::write(&wal, &damaged).unwrap();
+    let replayed = replay_of(&dir.0);
+    assert_eq!(
+        (replayed.valid, replayed.stranded),
+        (starts[1] as u64, 2),
+        "the third and fourth records are intact behind the damage"
+    );
+
+    // The default truncates there: the stranded commits are gone.
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(e.committed_seq(), 1);
+    assert_eq!(get(&e, b"d"), None);
+}
+
+#[test]
+fn a_refusing_open_keeps_stranded_commits_and_still_accepts_a_torn_tail() {
+    let (dir, wal, intact, starts) = four_commits("refuse");
+    let mut damaged = intact.clone();
+    damaged[starts[1] + 10] ^= 0xff;
+    std::fs::write(&wal, &damaged).unwrap();
+
+    // Refusing leaves the WAL exactly as found, stranded commits and all.
+    let err = NativeEngine::open_with(&dir.0, WalRecovery::RefuseIntact)
+        .err()
+        .expect("intact commits follow the damage");
+    assert!(
+        matches!(&err, Error::Corrupt(m) if m.contains("2 intact commit(s)")),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&wal).unwrap(), damaged);
+
+    // A torn tail is not refused: a crash leaves exactly that.
+    std::fs::write(&wal, &intact[..intact.len() - 3]).unwrap();
+    let e = NativeEngine::open_with(&dir.0, WalRecovery::RefuseIntact).unwrap();
+    assert_eq!(e.committed_seq(), 3);
+}
+
 #[test]
 fn wal_record_len_rejects_a_body_the_prefix_cannot_describe() {
     assert_eq!(wal_record_len(0).unwrap(), 0);
@@ -431,5 +513,152 @@ fn crc32_matches_the_bitwise_reference() {
             "the two disagree on {} bytes",
             bytes.len()
         );
+    }
+}
+
+/// Every file of the store at `dir` but its lock, by name.
+fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name() != "LOCK")
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, std::fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+/// A fresh store directory holding exactly `files`.
+fn store_of(name: &str, files: &BTreeMap<String, Vec<u8>>) -> Dir {
+    let dir = Dir::new(name);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    for (file, bytes) in files {
+        std::fs::write(dir.0.join(file), bytes).unwrap();
+    }
+    dir
+}
+
+/// Commit `key` on another thread and hold the flush it triggers right after
+/// its run is renamed into place; `files_of` the store at that instant, then
+/// let the commit finish.
+fn files_mid_flush(e: &Arc<NativeEngine>, key: &'static [u8]) -> BTreeMap<String, Vec<u8>> {
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    let parked = e.flush_pause.arm(gate.clone());
+    let writer = {
+        let e = e.clone();
+        std::thread::spawn(move || commit(&e, key, b"v"))
+    };
+    let held = parked.recv_timeout(Duration::from_secs(5));
+    let files = held.is_ok().then(|| files_of(&e.dir));
+    gate.wait();
+    writer.join().unwrap();
+    files.expect("the commit reached its flush")
+}
+
+#[test]
+fn a_crash_anywhere_in_a_flush_reopens_to_every_commit() {
+    let dir = Dir::new("flush-windows");
+    {
+        let e = NativeEngine::open_with_threshold(&dir.0, usize::MAX).unwrap();
+        for key in [b"a", b"b", b"c"] {
+            commit(&e, key, b"v");
+        }
+    }
+    let e = Arc::new(NativeEngine::open_with_threshold(&dir.0, 1).unwrap());
+    let renamed = files_mid_flush(&e, b"d");
+    drop(e);
+    let cut = files_of(&dir.0);
+
+    // Mid-write: half the run in its temp file, the WAL still whole.
+    let run = renamed
+        .keys()
+        .find(|f| f.starts_with("sst-"))
+        .unwrap()
+        .clone();
+    let mut writing = renamed.clone();
+    let bytes = writing.remove(&run).unwrap();
+    writing.insert(format!("{run}.tmp"), bytes[..bytes.len() / 2].to_vec());
+
+    for (window, files) in [("writing", &writing), ("renamed", &renamed), ("cut", &cut)] {
+        let store = store_of(&format!("flush-{window}"), files);
+        {
+            let e = NativeEngine::open_with_threshold(&store.0, 1).unwrap();
+            assert_eq!(e.committed_seq(), 4, "{window}");
+            for key in [b"a", b"b", b"c", b"d"] {
+                assert_eq!(get(&e, key), Some(b"v".to_vec()), "{window}");
+            }
+            // The next flush claims the number the crash left unclaimed.
+            commit(&e, b"e", b"v");
+        }
+        let e = NativeEngine::open(&store.0).unwrap();
+        assert_eq!(get(&e, b"e"), Some(b"v".to_vec()), "{window}");
+        assert!(
+            !files_of(&store.0).keys().any(|f| f.ends_with(".tmp")),
+            "{window}: a temp file outlived the flush that reused its name"
+        );
+    }
+}
+
+#[test]
+fn a_crash_anywhere_in_a_compaction_reopens_to_every_commit() {
+    let dir = Dir::new("compact-windows");
+    let e = Arc::new(NativeEngine::open_with_threshold(&dir.0, 1).unwrap());
+    commit(&e, b"k1", b"v");
+    commit(&e, b"k2", b"v");
+    {
+        // A tombstone in a newer run over a put in an older one: the shape
+        // the newest-first unlink order exists to protect.
+        let mut w = e.begin_write().unwrap();
+        w.delete(TableId::Nodes, b"k1").unwrap();
+        w.commit().unwrap();
+    }
+    commit(&e, b"k3", b"v");
+    // The fifth run trips the compaction; hold the flush that writes it.
+    let flushed = files_mid_flush(&e, b"k4");
+    drop(e);
+    let merged = files_of(&dir.0);
+    let merged_run = merged
+        .keys()
+        .find(|f| f.starts_with("sst-"))
+        .unwrap()
+        .clone();
+    assert_eq!(merged.keys().filter(|f| f.starts_with("sst-")).count(), 1);
+
+    // The merged run written beside all five, then the five unlinked newest
+    // first, each step a state a crash can leave.
+    let old: Vec<&String> = flushed.keys().filter(|f| f.starts_with("sst-")).collect();
+    assert_eq!(old.len(), 5);
+    let mut windows = vec![("flushed".to_string(), flushed.clone())];
+    for kept in (0..=old.len()).rev() {
+        let mut files: BTreeMap<String, Vec<u8>> = old[..kept]
+            .iter()
+            .map(|f| ((*f).clone(), flushed[*f].clone()))
+            .collect();
+        files.insert(merged_run.clone(), merged[&merged_run].clone());
+        files.insert("wal".into(), merged["wal"].clone());
+        windows.push((format!("{kept}-old-runs-left"), files));
+    }
+
+    for (window, files) in &windows {
+        let store = store_of(&format!("compact-{window}"), files);
+        {
+            let e = NativeEngine::open_with_threshold(&store.0, 1).unwrap();
+            assert_eq!(e.committed_seq(), 5, "{window}");
+            assert_eq!(get(&e, b"k1"), None, "{window}: the delete holds");
+            for key in [b"k2", b"k3", b"k4"] {
+                assert_eq!(get(&e, key), Some(b"v".to_vec()), "{window}");
+            }
+            let before_delete = e.begin_read_at(2).unwrap();
+            assert_eq!(
+                before_delete.get(TableId::Nodes, b"k1").unwrap(),
+                Some(b"v".to_vec()),
+                "{window}: history below the delete"
+            );
+            commit(&e, b"k5", b"v");
+        }
+        let e = NativeEngine::open(&store.0).unwrap();
+        assert_eq!(get(&e, b"k1"), None, "{window}, reopened");
+        assert_eq!(get(&e, b"k5"), Some(b"v".to_vec()), "{window}, reopened");
     }
 }

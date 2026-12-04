@@ -1,7 +1,7 @@
 //! Durability / crash-recovery, part 2: committed state survives closing and
-//! reopening the redb file (arch/01 §7). redb guarantees the file is
-//! consistent to the last successful commit; these tests assert that *our*
-//! layers — records, external keys, the vector index (rebuilt from the KV),
+//! reopening the on-disk database (arch/01 §7) — the native engine by
+//! default, redb in CI's redb job. The backend keeps its files consistent to
+//! the last successful commit; these tests assert that *our* layers — records, external keys, the vector index (rebuilt from the KV),
 //! the catalog, plane properties — all come back intact across a reopen.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -177,7 +177,7 @@ fn all_keys(db: &Database) -> BTreeMap<String, u64> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 20, ..ProptestConfig::default() })]
 
-    /// Apply random batches of create/delete, reopening the redb file between
+    /// Apply random batches of create/delete, reopening the database between
     /// each. After the final reopen, the live-key set must match the model.
     #[test]
     fn model_survives_reopens_between_batches(

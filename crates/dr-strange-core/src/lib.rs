@@ -52,6 +52,10 @@ pub use compute::{
 pub use error::{Error, Result};
 pub use instance::{Instance, Mount, Mounted, Mounting, Served, Serving, Unmounted};
 pub use storage::graph::{BulkEdge, BulkEdgeById, BulkNode, BulkStats, OnConflict};
+/// What an open does with a WAL damaged before its end — native-only, as is
+/// the WAL it describes.
+#[cfg(feature = "native-backend")]
+pub use storage::native::WalRecovery;
 pub use storage::vector::{IndexWidth, Metric};
 /// Replication wire types (`serve --follow`, arch/01 §9) — ship regardless of
 /// backend feature; only [`Database::apply_replicated`]/[`Database::on_wal_commit`]
