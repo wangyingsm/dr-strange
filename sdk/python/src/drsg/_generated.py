@@ -418,6 +418,24 @@ class Drsg(_Client):
             _p["on_conflict"] = on_conflict
         return self._call("digest.write", _p)
 
+    def ops_deploys(self, plane, format, export, environment=None, project=None, workload=None, apply=None) -> Any:
+        """Import a rollout export into `<plane>_ops`, as `drsg ops deploys` does: one `DeployEvent` per rollout, joined to its workload, its images and the rollout it replaced. A dry run unless `apply`; importing the same export twice writes nothing new, and a rollout already recorded takes the status its source changed. Write-gated; creates the ops plane when the tree declared none.
+
+        Access: write."""
+        _p: dict = {}
+        _p["plane"] = plane
+        _p["format"] = format
+        _p["export"] = export
+        if environment is not None:
+            _p["environment"] = environment
+        if project is not None:
+            _p["project"] = project
+        if workload is not None:
+            _p["workload"] = workload
+        if apply is not None:
+            _p["apply"] = apply
+        return self._call("ops.deploys", _p)
+
     def node_create(self, plane, key=None, labels=None, properties=None) -> Any:
         """Add a node with an optional stable external key and labels.
 

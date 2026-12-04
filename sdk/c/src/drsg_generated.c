@@ -415,6 +415,24 @@ struct json_object *drsg_digest_write(drsg_client *c, const char *plane, struct 
     return rc == 0 ? result : NULL;
 }
 
+/* Import a rollout export into `<plane>_ops`, as `drsg ops deploys` does: one `DeployEvent` per rollout, joined to its workload, its images and the rollout it replaced. A dry run unless `apply`; importing the same export twice writes nothing new, and a rollout already recorded takes the status its source changed. Write-gated; creates the ops plane when the tree declared none. (access: write) */
+struct json_object *drsg_ops_deploys(drsg_client *c, const char *plane, const char *format, const char *export, const drsg_ops_deploys_opts *opts, drsg_error *err) {
+    struct json_object *p = json_object_new_object();
+    json_object_object_add(p, "plane", json_object_new_string(plane));
+    json_object_object_add(p, "format", json_object_new_string(format));
+    json_object_object_add(p, "export", json_object_new_string(export));
+    if (opts) {
+        if (opts->environment) json_object_object_add(p, "environment", json_object_new_string(opts->environment));
+        if (opts->project) json_object_object_add(p, "project", json_object_new_string(opts->project));
+        if (opts->workload) json_object_object_add(p, "workload", json_object_new_string(opts->workload));
+        if (opts->apply) json_object_object_add(p, "apply", json_object_new_boolean(*opts->apply));
+    }
+    struct json_object *result = NULL;
+    int rc = drsg_call(c, "ops.deploys", p, &result, err);
+    if (p) json_object_put(p);
+    return rc == 0 ? result : NULL;
+}
+
 /* Add a node with an optional stable external key and labels. (access: write) */
 struct json_object *drsg_node_create(drsg_client *c, const char *plane, const drsg_node_create_opts *opts, drsg_error *err) {
     struct json_object *p = json_object_new_object();

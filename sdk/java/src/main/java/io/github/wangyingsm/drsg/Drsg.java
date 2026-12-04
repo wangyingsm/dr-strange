@@ -782,6 +782,44 @@ public class Drsg extends Client {
         }
     }
 
+    public record OpsDeploysResult(
+            String plane,
+            Map<String, Object> read,
+            Map<String, Object> folded,
+            String written,
+            String text) {
+    }
+
+    public record OpsDeploysParams(
+            String plane,
+            String format,
+            String export,
+            String environment,
+            String project,
+            String workload,
+            Boolean apply) {
+
+        public static OpsDeploysParams of(String plane, String format, String export) {
+            return new OpsDeploysParams(plane, format, export, null, null, null, null);
+        }
+
+        public OpsDeploysParams withEnvironment(String environment) {
+            return new OpsDeploysParams(plane, format, export, environment, project, workload, apply);
+        }
+
+        public OpsDeploysParams withProject(String project) {
+            return new OpsDeploysParams(plane, format, export, environment, project, workload, apply);
+        }
+
+        public OpsDeploysParams withWorkload(String workload) {
+            return new OpsDeploysParams(plane, format, export, environment, project, workload, apply);
+        }
+
+        public OpsDeploysParams withApply(Boolean apply) {
+            return new OpsDeploysParams(plane, format, export, environment, project, workload, apply);
+        }
+    }
+
     public record NodeCreateParams(
             String plane,
             String key,
@@ -1128,6 +1166,11 @@ public class Drsg extends Client {
     /** Write a previously-computed proposal into the plane via the bulk path (no LLM call). A proposed key the plane already owns is skipped by default, since a distillation proposes every entity as new. (access: write) */
     public DigestWriteResult digestWrite(DigestWriteParams params) throws DrsgException {
         return call("digest.write", params, new TypeReference<DigestWriteResult>() {});
+    }
+
+    /** Import a rollout export into `<plane>_ops`, as `drsg ops deploys` does: one `DeployEvent` per rollout, joined to its workload, its images and the rollout it replaced. A dry run unless `apply`; importing the same export twice writes nothing new, and a rollout already recorded takes the status its source changed. Write-gated; creates the ops plane when the tree declared none. (access: write) */
+    public OpsDeploysResult opsDeploys(OpsDeploysParams params) throws DrsgException {
+        return call("ops.deploys", params, new TypeReference<OpsDeploysResult>() {});
     }
 
     /** Add a node with an optional stable external key and labels. (access: write) */

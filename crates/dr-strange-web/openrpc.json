@@ -1640,6 +1640,101 @@
       }
     },
     {
+      "name": "ops.deploys",
+      "summary": "Import a rollout export into `<plane>_ops`, as `drsg ops deploys` does: one `DeployEvent` per rollout, joined to its workload, its images and the rollout it replaced. A dry run unless `apply`; importing the same export twice writes nothing new, and a rollout already recorded takes the status its source changed. Write-gated; creates the ops plane when the tree declared none.",
+      "x-access": "write",
+      "params": [
+        {
+          "name": "plane",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "The code plane; the rollouts land in the ops plane beside it."
+        },
+        {
+          "name": "format",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "k8s",
+              "github",
+              "gitlab"
+            ]
+          },
+          "description": "Whose record the export is: `kubectl get rs,controllerrevisions -A -o json`, GitHub deployments (GraphQL or REST), or GitLab deployments."
+        },
+        {
+          "name": "export",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "The export's text."
+        },
+        {
+          "name": "environment",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "`k8s` only, and required there: the environment the export was taken in."
+        },
+        {
+          "name": "project",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "`gitlab` only, and required there: the project path, `group/name`."
+        },
+        {
+          "name": "workload",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "`github`/`gitlab` only: the workload these deployments rolled out, as its key `<ns>/<kind>/<name>`."
+        },
+        {
+          "name": "apply",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "default": false
+          },
+          "description": "Write the result; a dry run otherwise."
+        }
+      ],
+      "result": {
+        "name": "imported",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "plane": {
+              "type": "string"
+            },
+            "read": {
+              "type": "object"
+            },
+            "folded": {
+              "type": "object"
+            },
+            "written": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
       "name": "node.create",
       "summary": "Add a node with an optional stable external key and labels.",
       "x-access": "write",

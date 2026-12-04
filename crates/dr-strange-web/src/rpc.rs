@@ -236,6 +236,7 @@ const METHODS: &[&str] = &[
     "graph.expand",
     "digest.run",
     "digest.write",
+    "ops.deploys",
     "node.create",
     "node.update",
     "node.delete",
@@ -327,6 +328,9 @@ fn dispatch_method(
         // credentials (the LLM + embedding calls), so it's a privileged op.
         "digest.run" => guarded!(Access::Write, methods::digest_run(ctx, params)),
         "digest.write" => guarded!(Access::Write, methods::digest_write(ctx, params)),
+        // A rollout import writes the ops plane, and creates it when the tree
+        // declared nothing yet — the same tier `ops deploys --apply` needs.
+        "ops.deploys" => guarded!(Access::Write, methods::ops_deploys(ctx, params)),
         // Granular mutations (arch/09 §3).
         "node.create" => guarded!(Access::Write, methods::node_create(ctx, params)),
         "node.update" => guarded!(Access::Write, methods::node_update(ctx, params)),
@@ -2019,6 +2023,66 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resp["error"]["code"], -32602, "{resp}");
+    }
+
+    /// One ReplicaSet of `shop/Deployment/api`, as `kubectl get rs -o json` lists it.
+    const ROLLOUT: &str = r#"{"kind": "List", "items": [{"kind": "ReplicaSet",
+        "metadata": {"name": "api-a", "namespace": "shop",
+          "annotations": {"deployment.kubernetes.io/revision": "1"},
+          "labels": {"pod-template-hash": "a"},
+          "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": true}]},
+        "spec": {"replicas": 1, "template": {"spec": {"containers": [{"image": "ghcr.io/acme/api:sha-1a1b1c1"}]}}},
+        "status": {"readyReplicas": 1}}]}"#;
+
+    fn deploys(db: &Database, params: Value) -> Value {
+        let body = serde_json::json!({"jsonrpc": "2.0", "method": "ops.deploys", "params": params, "id": 1});
+        call(db, &body.to_string()).unwrap()
+    }
+
+    /// The method a deploy job calls: a dry run, a write, and a second write
+    /// that changes nothing — the import `drsg ops deploys` runs, over the wire.
+    #[test]
+    fn ops_deploys_imports_an_export_into_the_plane_beside_the_code() {
+        let db = Database::in_memory().unwrap();
+        let mut params = serde_json::json!({
+            "plane": "shop", "format": "k8s", "export": ROLLOUT, "environment": "prod",
+        });
+
+        let dry = deploys(&db, params.clone());
+        assert!(dry["error"].is_null(), "{dry}");
+        assert_eq!(dry["result"]["read"]["events"], 1);
+        assert!(dry["result"]["written"].is_null(), "{dry}");
+        assert!(dry["result"]["text"].as_str().unwrap().contains("dry run"));
+        assert!(db.plane("shop_ops").is_err(), "a dry run created the plane");
+
+        params["apply"] = Value::Bool(true);
+        let wrote = deploys(&db, params.clone());
+        assert!(wrote["error"].is_null(), "{wrote}");
+        assert_eq!(wrote["result"]["plane"], "shop_ops");
+        assert_eq!(wrote["result"]["written"]["nodes"], 2, "{wrote}");
+
+        let again = deploys(&db, params);
+        assert_eq!(again["result"]["written"]["nodes"], 0, "{again}");
+        assert_eq!(
+            again["result"]["written"]["rollouts_recorded"], 1,
+            "{again}"
+        );
+    }
+
+    /// What the caller left out, or got wrong, is the caller's: `-32602`.
+    #[test]
+    fn ops_deploys_refuses_what_the_request_got_wrong() {
+        let db = Database::in_memory().unwrap();
+        let cases = [
+            serde_json::json!({"plane": "shop", "format": "k8s", "export": ROLLOUT}),
+            serde_json::json!({"plane": "shop", "format": "k8s", "export": "not json", "environment": "prod"}),
+            serde_json::json!({"plane": "shop", "format": "helm", "export": ROLLOUT}),
+            serde_json::json!({"plane": "shop", "format": "k8s", "export": ROLLOUT, "env": "prod"}),
+        ];
+        for params in cases {
+            let resp = deploys(&db, params.clone());
+            assert_eq!(resp["error"]["code"], -32602, "{params} → {resp}");
+        }
     }
 
     // ---- auth gate --------------------------------------------------------
