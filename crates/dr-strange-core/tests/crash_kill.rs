@@ -16,7 +16,7 @@
 
 #![cfg(all(feature = "native-backend", unix))]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use dr_strange_core::{Database, Language, Metric, PropDesc, PropValue, Properties, WalRecovery};
@@ -123,8 +123,8 @@ struct Kills {
 }
 
 /// Run the writer over a fresh database `kills.rounds` times, killing it each
-/// time, and check the store after every kill.
-fn kill_rounds(root: &Path, kills: &Kills) {
+/// time, and check the store after every kill. Returns the database's path.
+fn kill_rounds(root: &Path, kills: &Kills) -> PathBuf {
     use std::io::BufRead;
     let path = root.join("db");
     {
@@ -200,6 +200,7 @@ fn kill_rounds(root: &Path, kills: &Kills) {
 
         from = check_after_kill(&path, last, from, round);
     }
+    path
 }
 
 /// The store at `path` after a kill: every commit acknowledged up to `last`,
@@ -259,5 +260,33 @@ fn a_writer_killed_at_any_point_loses_no_acknowledged_commit() {
             acks: (1, 40),
             pad: 0,
         },
+    );
+}
+
+#[test]
+fn a_writer_killed_across_flushes_and_compactions_loses_no_acknowledged_commit() {
+    let root = tempfile::tempdir().unwrap();
+    // 128 KiB a commit crosses the 4 MiB flush threshold every 32 commits:
+    // two rounds of at least 90 write the five runs that trip a compaction,
+    // and a kill lands in whichever flush or compaction is running. The
+    // volume, not the count, is what costs time in a debug build.
+    let path = kill_rounds(
+        root.path(),
+        &Kills {
+            rounds: 2,
+            acks: (90, 110),
+            pad: 128 * 1024,
+        },
+    );
+    let newest_run = std::fs::read_dir(&path)
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            name.strip_prefix("sst-")?.parse::<u64>().ok()
+        })
+        .max();
+    assert!(
+        newest_run >= Some(5),
+        "the rounds never reached a compaction (newest run {newest_run:?})"
     );
 }
