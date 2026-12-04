@@ -701,6 +701,9 @@ fn router(
         // POST: the query text is the body; kept off /rpc (and thus the OpenRPC
         // schema / SDKs) as a web-only surface, like /export.
         .route("/cypher", post(cypher_http))
+        // POST: the export is the body, for a deploy job's `curl`; the same
+        // import `ops.deploys` runs, so the SDKs need nothing new for it.
+        .route("/ops/deploys", post(deploys_http))
         .route("/cypher/complete", post(complete_http))
         // GET and POST alike. GET is the shape a script or a curl reaches
         // for; POST is the only one the browser UI can authorize itself
@@ -1330,6 +1333,72 @@ async fn cypher_http(
             (StatusCode::INTERNAL_SERVER_ERROR, "cypher task failed").into_response()
         }
     }
+}
+
+/// `POST /ops/deploys`'s query string: `ops.deploys`'s params, less the export.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct DeploysQuery {
+    plane: String,
+    format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    environment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workload: Option<String>,
+    #[serde(default)]
+    apply: bool,
+}
+
+/// `POST /ops/deploys?plane=…&format=…` — the export as the body, so a deploy
+/// job sends `kubectl` or `gh api` output with `curl --data-binary @-` and no
+/// JSON around it. It *is* `ops.deploys`: the request is handed to the same
+/// dispatch, so the gate, the mount a plane lives on and every refusal are
+/// that method's. Answers its `result`, or its error as text with a status.
+async fn deploys_http(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    query: Result<Query<DeploysQuery>, axum::extract::rejection::QueryRejection>,
+    body: Bytes,
+) -> Response {
+    let Query(q) = match query {
+        Ok(q) => q,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.body_text()).into_response(),
+    };
+    let creds = match resolve_credentials(&state, &headers, None) {
+        Ok(c) => c,
+        Err(resp) => return *resp,
+    };
+    let Ok(export) = String::from_utf8(body.to_vec()) else {
+        return (StatusCode::BAD_REQUEST, "the export must be UTF-8").into_response();
+    };
+    let mut params = json!(q);
+    params["export"] = serde_json::Value::String(export);
+    let request = json!({"jsonrpc": "2.0", "method": "ops.deploys", "params": params, "id": 1});
+    let out = tokio::task::spawn_blocking(move || {
+        let auth = Auth::new(state.authorizer.as_ref(), creds);
+        rpc::handle(&state.ctx(), &auth, request.to_string().as_bytes())
+    })
+    .await;
+    let Ok(Some(mut answer)) = out else {
+        tracing::error!("ops.deploys task failed");
+        return (StatusCode::INTERNAL_SERVER_ERROR, "import task failed").into_response();
+    };
+    if answer["error"].is_null() {
+        return Json(answer["result"].take()).into_response();
+    }
+    let status = match answer["error"]["code"].as_i64() {
+        Some(-32001) => StatusCode::UNAUTHORIZED,
+        Some(-32602) => StatusCode::BAD_REQUEST,
+        Some(-32000) => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let message = answer["error"]["message"]
+        .as_str()
+        .unwrap_or("import failed")
+        .to_string();
+    (status, message).into_response()
 }
 
 #[derive(serde::Deserialize)]

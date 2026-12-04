@@ -1001,3 +1001,66 @@ async fn export_and_snapshot_stream_the_same_bytes_as_before() {
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].external_key.as_deref(), Some("alice"));
 }
+
+/// `POST /ops/deploys` takes the export raw, as a deploy job's `curl
+/// --data-binary` sends it, and answers what `ops.deploys` answers.
+#[tokio::test]
+async fn ops_deploys_takes_a_raw_export_and_answers_the_import() {
+    const ROLLOUT: &str = r#"{"kind": "List", "items": [{"kind": "ReplicaSet",
+        "metadata": {"name": "api-a", "namespace": "shop",
+          "annotations": {"deployment.kubernetes.io/revision": "1"},
+          "labels": {"pod-template-hash": "a"},
+          "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": true}]},
+        "spec": {"replicas": 1, "template": {"spec": {"containers": [{"image": "ghcr.io/acme/api:sha-1a1b1c1"}]}}},
+        "status": {"readyReplicas": 1}}]}"#;
+    let addr = spawn_server();
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let post = |query: &str| {
+        client
+            .post(format!("{base}/ops/deploys?{query}"))
+            .header("origin", &base)
+            .body(ROLLOUT)
+            .send()
+    };
+
+    let dry = post("plane=startup&format=k8s&environment=prod")
+        .await
+        .unwrap();
+    assert!(dry.status().is_success());
+    let dry: Value = dry.json().await.unwrap();
+    assert_eq!(dry["read"]["events"], 1, "{dry}");
+    assert!(dry["written"].is_null(), "{dry}");
+
+    let q = "plane=startup&format=k8s&environment=prod&apply=true";
+    let wrote: Value = post(q).await.unwrap().json().await.unwrap();
+    assert_eq!(wrote["plane"], "startup_ops", "{wrote}");
+    assert_eq!(wrote["written"]["nodes"], 2, "{wrote}");
+    let again: Value = post(q).await.unwrap().json().await.unwrap();
+    assert_eq!(again["written"]["nodes"], 0, "{again}");
+
+    // What the import refuses is a 400 with its reason; so is a misspelt parameter.
+    let refused = post("plane=startup&format=k8s").await.unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        refused
+            .text()
+            .await
+            .unwrap()
+            .contains("give the environment")
+    );
+    let typo = post("plane=startup&format=k8s&enviroment=prod")
+        .await
+        .unwrap();
+    assert_eq!(typo.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // No origin and no token is refused before anything is read.
+    let anon = client
+        .post(format!("{base}/ops/deploys?{q}"))
+        .body(ROLLOUT)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status(), reqwest::StatusCode::UNAUTHORIZED);
+}
