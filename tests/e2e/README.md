@@ -3,19 +3,24 @@
 `just e2e` — or either script directly, with `DRSG_BIN` pointing at a built
 binary.
 
-Two scripts against the real binary, 85 checks in all.
+Two scripts against the real binary, 106 checks in all.
 
-## `run.sh` — code intelligence
+## `run.sh` — code intelligence and rollouts
 
-50 checks against the real wasm parsers and a real git repository. It covers
+71 checks against the real wasm parsers and real git repositories. It covers
 the three code-intelligence features of the 2027-Q1 plan, in the order a
-change meets them:
+change meets them, then the rollouts that ship the change:
 
 | Section | What it pins |
 |---|---|
 | cross-layer edges | Spring MVC routes reach their handlers; a Dubbo provider and consumer are matched on one address; a MyBatis mapper method is implemented by the XML statement beside it, which reads a table and its columns; `trace` crosses all three in one answer |
 | `affected` | the tests a change reaches, by `CALLS` and at two hops; what `--safe` widens to; `--seeds` as a loop's input; a clean tree; `--vs` as CI reads a committed change; the staleness warning, present when the plane is behind and absent when it is not |
 | `--report` | the section headings, the fold, the per-test reason, the honesty note as a block quote; the radius table; the route table; and the empty-output contract, four times over |
+| rollouts | `ops deploys` reads a ReplicaSet export as one rollout each, onto the workload the `k8s` plugin declared, with the commit taken from the image tag; the dry run writes nothing; `deployed` lists a workload's chain newest first with each range — forward, rollback, and the unstated oldest; a revision names the rollout that first carried it and whether the newest still does; a rollout key answers alone; and a second import of the same export writes nothing at all |
+
+The rollouts section builds a repository of its own — three commits and one
+manifest — so it needs the `k8s` and `git` plugins as well, and its own plane
+(`rollout`) beside `e2e`.
 
 ## `store.sh` — what the store says about itself
 

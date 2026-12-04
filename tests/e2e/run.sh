@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end checks for the three 2027-Q1 code-intelligence features, run
-# against the real binary, the real wasm parsers and a real git repository:
+# End-to-end checks for the 2027-Q1 code-intelligence and ops features, run
+# against the real binary, the real wasm parsers and real git repositories:
 #
 #   1. cross-layer edges  — Spring MVC routes to handlers, a Dubbo provider
 #                           and consumer matched across a boundary, a MyBatis
@@ -10,6 +10,9 @@
 #   3. --report           — the Markdown the CI templates paste into a pull
 #                           request, including the empty-output contract they
 #                           switch sections on
+#   4. rollouts           — a Kubernetes export imported onto the workload a
+#                           manifest declares, and `deployed` answering by
+#                           workload, revision and rollout key
 #
 # Nothing here is mocked. The fixture is digested by whatever plugins the
 # store holds, so a plugin release that drops an edge fails this script —
@@ -265,6 +268,111 @@ want "a changed Java method is the seed" '^com\.acme\.OrderServiceImpl\.find$' j
 want "and the type it sits in is asked about too" '^com\.acme\.OrderServiceImpl$' java-routed.txt
 want "so the Dubbo service reaches the report after all" '^\| DUBBO \| `com\.acme\.OrderService:orders:1\.0\.0`' java-routes.f
 want "with the provider and the consumer either side of it" '\| `com\.acme\.OrderServiceImpl` \| `com\.acme\.Checkout` \|' java-routes.f
+
+# ---------------------------------------------------------------------------
+say "4. rollouts — which commit each deploy shipped"
+
+# A repository of its own: three commits and the manifest that declares the
+# workload, so the code, history and ops planes are all real.
+deploy=$work/deploy
+mkdir -p "$deploy/k8s"
+cd "$deploy"
+cat > k8s/api.yaml <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: shop
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/acme/api:latest
+YAML
+echo 'fn main() {}' > main.rs
+git init -q -b main
+commit "one"
+echo '// two' >> main.rs
+commit "two"
+echo '// three' >> main.rs
+commit "three"
+c1=$(git rev-parse --short=7 HEAD~2)
+c2=$(git rev-parse --short=7 HEAD~1)
+c3=$(git rev-parse --short=7 HEAD)
+
+"$drsg" --db "$db" digest . --apply --code-only --no-embed --plane rollout \
+    > "$out/rollout-digest.log" 2>&1 ||
+    { echo "e2e: the history digest failed"; sed -n '1,40p' "$out/rollout-digest.log"; exit 1; }
+"$drsg" --db "$db" digest k8s --handler k8s --apply --no-embed --no-git --plane rollout \
+    > "$out/rollout-ops.log" 2>&1 ||
+    { echo "e2e: the manifest digest failed"; sed -n '1,40p' "$out/rollout-ops.log"; exit 1; }
+
+# `kubectl get rs -o json`, as one Deployment leaves it after four rollouts:
+# three forward, then back to the second commit. The tag carries the commit.
+rs() { # rs <hash> <revision> <sha> <replicas>
+    printf '{"kind":"ReplicaSet","metadata":{"name":"api-%s","namespace":"shop",' "$1"
+    printf '"annotations":{"deployment.kubernetes.io/revision":"%s"},' "$2"
+    printf '"labels":{"pod-template-hash":"%s"},' "$1"
+    printf '"ownerReferences":[{"kind":"Deployment","name":"api","controller":true}]},'
+    printf '"spec":{"replicas":%s,"template":{"spec":{"containers":[{"image":"ghcr.io/acme/api:sha-%s"}]}}},' "$4" "$3"
+    printf '"status":{"readyReplicas":%s}}' "$4"
+}
+{
+    printf '{"kind":"List","items":['
+    rs a 1 "$c1" 0; printf ','; rs b 2 "$c2" 0; printf ','; rs c 3 "$c3" 0; printf ','; rs d 4 "$c2" 1
+    printf ']}'
+} > "$work/rollouts.json"
+
+# The plane is not e2e here, so `verb` does not fit.
+dep() { # dep <file> <args…>
+    local file=$1
+    shift
+    if ! "$drsg" --db "$db" "$@" --plane rollout > "$out/$file" 2> "$out/$file.err"; then
+        no "\`$*\` exited non-zero" "see stderr" "$file.err"
+    fi
+}
+import=(ops deploys --from "$work/rollouts.json" --format k8s --env prod)
+
+dep dry.txt "${import[@]}"
+want "an export is read as one rollout per ReplicaSet" '4 rollout\(s\) in 4 object\(s\)' dry.txt
+want "each onto the workload the manifest declares" '4 onto a workload this tree declares' dry.txt
+want "the commit comes from the image tag" '0 stated by the source, 4 from an image tag' dry.txt
+want "and each rollout supersedes the one before it" '3 SUPERSEDES edge\(s\)' dry.txt
+want "without --apply nothing is written" '^dry run' dry.txt
+
+dep applied.txt "${import[@]}" --apply
+want "--apply writes the rollouts and their images" 'wrote 7 node\(s\), 11 edge\(s\)' applied.txt
+
+dep workload.txt deployed shop/Deployment/api
+want "a workload lists its rollouts by chain" '^    k8s/prod/shop/Deployment/api$' workload.txt
+order "newest first" '#4 +succeeded' '#3 ' workload.txt
+want "a rollout back to an older commit is a rollback" 'rollback: 1 commit\(s\) of #3 undone' workload.txt
+want "a forward one counts what it added" '\+1 commit\(s\) since #2' workload.txt
+want "the oldest one seen ships what is unstated" 'supersedes nothing this plane recorded' workload.txt
+want "and the chain says it is a lower bound" 'the chain is a lower bound' workload.txt
+
+dep undone.txt deployed "$c3"
+want "a revision names the rollout that first carried it" 'k8s/prod/shop/Deployment/api +#3' undone.txt
+want "and says when the newest no longer does" 'not carried by the newest, #4: rolled back' undone.txt
+
+dep kept.txt deployed "$c1"
+want "a revision under the rollback is still carried" 'still carried by the newest, #4' kept.txt
+
+dep one.txt deployed deploy/k8s/prod/shop/Deployment/api/3-c
+want "a rollout key answers as that rollout" '^DeployEvent deploy/k8s/prod/shop/Deployment/api/3-c$' one.txt
+want "with what replaced it" 'superseded by #4' one.txt
+want "and its image, once" "^  images: ghcr\.io/acme/api:sha-$c3\$" one.txt
+
+dep again.txt "${import[@]}" --apply
+want "the same export imported twice writes nothing" 'wrote 0 node\(s\), 0 edge\(s\)' again.txt
+want "and says why" '11 edge\(s\) already recorded' again.txt
+dep after.txt deployed shop/Deployment/api
+if [ "$(grep -c '#4 ' "$out/after.txt")" -eq 1 ]; then
+    ok "so a rollout is listed once after it"
+else
+    no "so a rollout is listed once after it" "#4 appears $(grep -c '#4 ' "$out/after.txt") times" after.txt
+fi
 
 # ---------------------------------------------------------------------------
 printf '\n%d check(s), %d failed\n' "$checks" "$failed"
