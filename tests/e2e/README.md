@@ -3,11 +3,11 @@
 `just e2e` — or either script directly, with `DRSG_BIN` pointing at a built
 binary.
 
-Two scripts against the real binary, 114 checks in all.
+Two scripts against the real binary, 118 checks in all.
 
 ## `run.sh` — code intelligence and rollouts
 
-79 checks against the real wasm parsers and real git repositories. It covers
+83 checks against the real wasm parsers and real git repositories. It covers
 the three code-intelligence features of the 2027-Q1 plan, in the order a
 change meets them, then the rollouts that ship the change:
 
@@ -17,7 +17,7 @@ change meets them, then the rollouts that ship the change:
 | `affected` | the tests a change reaches, by `CALLS` and at two hops; what `--safe` widens to; `--seeds` as a loop's input; a clean tree; `--vs` as CI reads a committed change; the staleness warning, present when the plane is behind and absent when it is not |
 | `--report` | the section headings, the fold, the per-test reason, the honesty note as a block quote; the radius table; the route table; and the empty-output contract, four times over |
 | rollouts | `ops deploys` reads a ReplicaSet export as one rollout each, onto the workload the `k8s` plugin declared, with the commit taken from the image tag; the dry run writes nothing; `deployed` lists a workload's chain newest first with each range — forward, rollback, and the unstated oldest; a revision names the rollout that first carried it and whether the newest still does; a rollout key answers alone; and a second import of the same export writes nothing at all |
-| a served graph | the same import into the database a running `drsg serve` holds: `ops deploys --server` writes only the rollout the server had not seen; the raw `POST /ops/deploys` a deploy job's curl sends takes the export and, sent again, writes nothing; a wrong token is a 401 and a code plane the database lacks a 422 naming it; and after the server stops, `deployed` reads what it wrote |
+| a served graph | the same import into the database a running `drsg serve` holds: `ops deploys --server` writes only the rollout the server had not seen; the raw `POST /ops/deploys` a deploy job's curl sends takes the export and, sent again, writes nothing; a wrong token is a 401 and a code plane the database lacks a 422 naming it; a `generic` record for a VM no manifest declares mints the workload it reports; and after the server stops, `deployed` reads what it wrote, by the declared workload and by the reported one |
 
 The rollouts section builds a repository of its own — three commits and one
 manifest — so it needs the `k8s` and `git` plugins as well, and its own plane

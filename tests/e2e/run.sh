@@ -14,8 +14,9 @@
 #                           manifest declares, and `deployed` answering by
 #                           workload, revision and rollout key
 #   5. a served graph     — the same import into a database `drsg serve`
-#                           holds: `ops deploys --server`, and the raw
-#                           `POST /ops/deploys` a deploy job's curl sends
+#                           holds: `ops deploys --server`, the raw
+#                           `POST /ops/deploys` a deploy job's curl sends,
+#                           and a generic record for a VM nothing declares
 #
 # Nothing here is mocked. The fixture is digested by whatever plugins the
 # store holds, so a plugin release that drops an edge fails this script —
@@ -429,11 +430,22 @@ status=$(post ghost.txt "$token" "plane=ghost&$k8s")
 if [ "$status" = 422 ]; then ok "a code plane the database lacks is a 422"; else no "a code plane the database lacks is a 422" "HTTP $status" ghost.txt; fi
 want "naming the plane" 'ghost' ghost.txt
 
+# A VM no manifest declares, reported by the pipeline's own record.
+printf '{"id": 7, "workload": "vm/billing", "environment": "prod", "commit": "%s", "status": "success"}\n' \
+    "$c3" > "$work/vm.json"
+status=$(curl -s -o "$out/generic.json" -w '%{http_code}' -H "Authorization: Bearer $token" \
+    --data-binary @"$work/vm.json" "$url/ops/deploys?plane=rollout&format=generic&apply=true")
+if [ "$status" = 200 ]; then ok "a generic record is taken"; else no "a generic record is taken" "HTTP $status" generic.json; fi
+want "and mints the workload it reports" '1 workload\(s\) no manifest declares, minted' generic.json
+
 kill "$served"
 wait "$served" 2>/dev/null || true
 served=
 dep served-after.txt deployed shop/Deployment/api
 want "what the server wrote is in the database it held" '#5 +succeeded' served-after.txt
+dep vm.txt deployed vm/billing
+want "a reported workload lists its rollouts" '^    generic/prod/vm/billing$' vm.txt
+want "with the commit its record named" "#7 +succeeded" vm.txt
 
 # ---------------------------------------------------------------------------
 printf '\n%d check(s), %d failed\n' "$checks" "$failed"
