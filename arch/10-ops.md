@@ -136,7 +136,7 @@ called `Deployment`, which is a workload kind here and would collide:
 
 | Label | Key | What it is |
 |---|---|---|
-| `DeployEvent` | `deploy/<source>/<id>` | One rollout as the system that performed it recorded it. `<id>` is that system's own stable identity — `k8s/<env>/<ns>/<kind>/<name>/<revision>-<hash>` (the workload's own key, then its rollout), `github/<owner>/<repo>/<id>`, `gitlab/<project>/<id>` — so importing the same export twice writes the same keys. Carries `at` where the source states it, `environment`, `source`, `status` (`succeeded`, `failed`, `in_progress`, `canceled`, `unknown`), `revision` and `matched_by` (§6), `config_revision`, `change_cause` |
+| `DeployEvent` | `deploy/<source>/<id>` | One rollout as the system that performed it recorded it. `<id>` is that system's own stable identity — `k8s/<env>/<ns>/<kind>/<name>/<revision>-<hash>` (the workload's own key, then its rollout), `github/<owner>/<repo>/<id>`, `gitlab/<project>/<iid>` — so importing the same export twice writes the same keys. Carries `source`, `status` (`succeeded`, `failed`, `in_progress`, `canceled`, `unknown`), `chain` (the `SUPERSEDES` chain: `<source>/<environment>/<workload>`, each part where known), and where the source states them `environment`, `workload` (the key, kept whether or not this tree declares it), `images` (every reference the rollout ran), `sequence` (its place in the chain: a revision number, a deployment id), `at` and `at_ts`, `revision` and `matched_by` (§6), `config_revision`, `change_cause` |
 
 Reserved, so that later work does not rename these:
 
@@ -194,7 +194,7 @@ A deploy import draws three:
 |---|---|---|
 | `DEPLOYED` | `DeployEvent` → `Workload` | `matched_by` (`owner`, `stated`) — see §6 |
 | `USES_IMAGE` | `DeployEvent` → `Image` | the same edge and the same `Image` key the manifest readers mint, so an event's image reaches a revision by §5 with no second parse |
-| `SUPERSEDES` | `DeployEvent` → `DeployEvent` | the rollout this one replaced, for the same workload — or, where no workload is known, the same source and environment. The chain is the rolling-release history |
+| `SUPERSEDES` | `DeployEvent` → `DeployEvent` | the rollout this one replaced in the same chain — the same source, environment and workload, so one cluster's revision numbers are never ordered against another's. Drawn by `sequence`, never by time; an event with none, or one older than what an earlier import already chained, is counted and left out. The chain is the rolling-release history |
 
 Reserved: `SCHEDULED_ON` (Pod → Node) · `CAUSED_BY` (Incident → DeployEvent).
 
@@ -390,6 +390,17 @@ lower bound where it begins at the oldest ReplicaSet an export still held.
 template was first rolled out — the rollback's own time is not in the
 export, so it is not recorded.
 
+**What `deployed` reads from it.** Three questions, all reads of the two
+planes. A workload lists its rollouts per chain, newest first, each with the
+range it shipped and the word for its direction — forward, rollback,
+diverged, or the same commit (a restart or a configuration change). A
+revision names, per chain, the first rollout whose commit is that revision or
+descends from it, and whether the chain's newest rollout still carries it; a
+failed or canceled rollout shipped nothing and counts as neither. A rollout's
+own key answers for that rollout alone: its workload, its range, its images
+and what superseded it. A walk that reaches its cap says so, since its counts
+may then be wrong.
+
 Sources, in the order they are built: Kubernetes ReplicaSets and
 ControllerRevisions (`kubectl get rs,controllerrevisions -o json`), GitHub
 deployments, GitLab deployments; then Argo CD application history, Helm
@@ -443,7 +454,8 @@ The model is shaped so these extend rather than rewrite it:
   plus a host step to re-point its edges onto declared keys — three copies for
   the single gain of `digest` noticing a file that §1 says does not belong in
   the tree anyway.
-- **Q1 — deploy events**: **designed** (§3, §4, §6). `DeployEvent` nodes
+- **Q1 — deploy events**: **built** (§3, §4, §6) for Kubernetes, GitHub and
+  GitLab; Argo CD, Helm and registry labels follow. `DeployEvent` nodes
   imported by `drsg ops deploys`, joined to a commit by the source's own sha,
   the image tag, or a registry label, and chained by `SUPERSEDES` so a
   rollout reads as the commit range it shipped. This is where the
