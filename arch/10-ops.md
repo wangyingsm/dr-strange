@@ -332,11 +332,17 @@ run; it does not say when that became true, what ran before it, or whether
 the rollout finished. The system that performed the rollout does say so, and
 `drsg ops deploys` records it.
 
-**Pulled, not pushed.** Events reach the plane only when the CLI imports
-them — `drsg ops deploys --from <export> --apply`, `-` for standard input.
+**Pulled, not pushed.** Events reach the plane only when an export is
+imported — `drsg ops deploys --from <export> --apply`, `-` for standard input.
 drsg watches no cluster and listens for no webhook: either would hold a
 credential to the cluster or the forge in a long-lived process, which is the
-runtime coupling §1 keeps out. The command is meant to run unattended — a
+runtime coupling §1 keeps out. A database `drsg serve` holds is locked to
+the CLI, so the same import is also a server call — `ops.deploys`, `POST
+/ops/deploys` with the export as the raw body, or `drsg ops deploys --server
+<url>` — and one import serves all three, so they cannot disagree. That is
+still a pull: the deploy job reads the record with the credential it already
+holds and sends the text; the server holds no credential to anything, and
+receives an export as it would a file. The command is meant to run unattended — a
 step after the deploy job, or a schedule — and it can, because it is
 **idempotent**: an event's key is the source's own identity (§3), so an
 export imported twice writes the same nodes, and only a property the source
@@ -471,7 +477,10 @@ The model is shaped so these extend rather than rewrite it:
   image-to-commit join stops being only a query of what a manifest declares
   and starts recording what was rolled out — the resolution itself stays a
   read, for the reason §6 gives. `deployed` answers it: a workload's rollout
-  history, and the first rollout that shipped a revision.
+  history, and the first rollout that shipped a revision. A served graph
+  takes the import over the wire (§6), so a pipeline reports a rollout with
+  one `curl` — `ci/README.md` has the step for Kubernetes, GitHub, GitLab and
+  any CI that can run a shell.
 - **Q2 — incidents**: `Incident`, `CAUSED_BY`, and the time-travel queries
   that read the topology as it was at the moment of a failure.
 
