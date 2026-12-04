@@ -224,6 +224,11 @@ export class Drsg extends Client {
     return this._call("digest.write", params) as Promise<{ nodes_written?: number; edges_written?: number; nodes_skipped?: number; skipped_keys?: Array<string>; nodes_updated?: number; updated_keys?: Array<string> }>;
   }
 
+  /** Import a rollout export into `<plane>_ops`, as `drsg ops deploys` does: one `DeployEvent` per rollout, joined to its workload, its images and the rollout it replaced. A dry run unless `apply`; importing the same export twice writes nothing new, and a rollout already recorded takes the status its source changed. Write-gated; creates the ops plane when the tree declared none. (access: write) */
+  opsDeploys(params: { plane: string; format: "k8s" | "github" | "gitlab" | "generic"; export: string; environment?: string; project?: string; workload?: string; apply?: boolean }): Promise<{ plane?: string; read?: Record<string, unknown>; folded?: Record<string, unknown>; written?: unknown | null; text?: string }> {
+    return this._call("ops.deploys", params) as Promise<{ plane?: string; read?: Record<string, unknown>; folded?: Record<string, unknown>; written?: unknown | null; text?: string }>;
+  }
+
   /** Add a node with an optional stable external key and labels. (access: write) */
   nodeCreate(params: { plane: string; key?: string; labels?: Array<string>; properties?: Properties }): Promise<NodeRecord> {
     return this._call("node.create", params) as Promise<NodeRecord>;

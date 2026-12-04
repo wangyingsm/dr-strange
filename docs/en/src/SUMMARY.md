@@ -16,3 +16,4 @@
 - [Appendix A: JSON-RPC API List](./appendix-a.md)
 - [Appendix B: Query-Language Grammar](./appendix-b.md)
 - [Appendix C: LLM Included or Not](./appendix-c.md)
+- [Appendix D: HTTP Endpoints](./appendix-d.md)

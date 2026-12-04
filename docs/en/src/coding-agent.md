@@ -224,6 +224,24 @@ becomes a query. Spans whose parent fell outside what was read are counted
 and said, so the dependency set is a stated lower bound rather than a claim
 of completeness.
 
+Nor can the manifests say when something was rolled out, or what ran before
+it. `ops deploys` imports that record from the system that performed the
+rollout — a Kubernetes export of ReplicaSets and ControllerRevisions, or the
+deployments a GitHub or GitLab project lists — as one `DeployEvent` per
+rollout, chained newest to oldest per environment and workload. It is pulled,
+never pushed: drsg holds no credential to a cluster or a forge, and the
+import is idempotent, so it can run after every deploy job; a later import
+updates the status of a rollout already recorded. A rollout's
+revision is the one its source stated, else the one its image tag carries,
+and never one inferred from time. `deployed` then reads the record in both
+directions. A workload lists its rollouts with the commits each shipped —
+the range from the commit of the rollout it replaced, marked as a rollback
+or a divergence where it went backwards or sideways. A revision names the
+first rollout in each environment that carried it, and whether the newest
+still does, which is *"is this fix in production"* as one call. A Kubernetes
+export holds the last few ReplicaSets only, so a chain that begins where an
+export did is said to be a lower bound.
+
 ## Routes: where the graph stops being one repository
 
 A call edge needs a callee the parser can see. An HTTP request has none: a page

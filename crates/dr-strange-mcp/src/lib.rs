@@ -1550,8 +1550,8 @@ struct DeployedReq {
     /// in mind.
     #[serde(default = "default_plane")]
     plane: String,
-    /// A workload, container, resource or image key, or a revision. Omitted,
-    /// the answer is every image the ops plane holds.
+    /// A workload, container, resource, image or rollout (`deploy/…`) key, or
+    /// a revision. Omitted, the answer is every image the ops plane holds.
     #[serde(default)]
     target: Option<String>,
     /// The ops plane, when it is not the one the convention names.
@@ -1669,13 +1669,12 @@ fn dir_worth_entering(filter: Option<&str>, rel: &str) -> bool {
 /// the symbol it falls in — the key `context`/`snippet` take next, which is
 /// what turns a text hit into a graph question instead of a `sed`.
 struct SymbolIndex {
-    by_file: std::collections::HashMap<String, Vec<(usize, String)>>,
+    by_file: ahash::AHashMap<String, Vec<(usize, String)>>,
 }
 
 impl SymbolIndex {
     fn from_plane(plane: &dr_strange_core::PlaneHandle<'_>) -> anyhow::Result<Self> {
-        let mut by_file: std::collections::HashMap<String, Vec<(usize, String)>> =
-            std::collections::HashMap::new();
+        let mut by_file: ahash::AHashMap<String, Vec<(usize, String)>> = ahash::AHashMap::new();
         for n in plane.query().scan_all().nodes()? {
             let Some(key) = n.external_key.as_deref() else {
                 continue;
@@ -3972,9 +3971,13 @@ impl DrStrange {
         what did not. The thread is the image tag, so the join holds exactly \
         where a pipeline wrote a revision into it: a floating tag, a \
         digest-only reference and a revision this history does not hold are \
-        each said in those words rather than answered with nothing. Declared \
-        state from manifests, never a live cluster, and every answer names the \
-        two planes it read.")]
+        each said in those words rather than answered with nothing. Where \
+        `drsg ops deploys` imported rollouts, a workload also lists them newest \
+        first with the commits each shipped (forward, rollback or diverged), a \
+        revision names the first rollout per environment that carried it and \
+        whether the newest still does, and a rollout key (`deploy/…`) answers \
+        as that rollout. Manifests and imported history, never a live cluster, \
+        and every answer names the two planes it read.")]
     async fn deployed(
         &self,
         Parameters(req): Parameters<DeployedReq>,

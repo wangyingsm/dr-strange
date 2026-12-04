@@ -1,0 +1,16 @@
+[package]
+name = "dr-strange-image"
+description = "How dr-strange reads a container image reference: registry, repository, tag, digest, and the git revision a tag names"
+version.workspace = true
+edition.workspace = true
+# Not the workspace's 1.95: the plugin SDK (`dr-strange-ext`, built for
+# wasm32-wasip2 in the extensions repository) depends on this crate and
+# declares 1.85. Nothing here needs newer.
+rust-version = "1.85"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true

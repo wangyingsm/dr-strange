@@ -302,3 +302,52 @@ fn an_observed_node_beside_a_declared_one_is_not_a_second_candidate() {
 fn no_plane_declares_nothing() {
     assert!(declared(None).unwrap().is_empty());
 }
+
+/// A `CALLS` edge's properties for `calls` spans between two epoch seconds.
+fn calls_between(calls: usize, first_s: i64, last_s: i64) -> Properties {
+    call_props(&Pair {
+        calls,
+        errors: 0,
+        first_ms: Some(first_s * 1000),
+        last_ms: Some(last_s * 1000),
+    })
+}
+
+fn int(p: &Properties, key: &str) -> i64 {
+    match p[key].value {
+        PropValue::Int(n) => n,
+        ref v => panic!("{key} is {v:?}"),
+    }
+}
+
+#[test]
+fn a_later_window_sets_the_counts_and_widens_the_window() {
+    let held = calls_between(5, 1_000, 2_000);
+    let merged = merge_calls(&held, &calls_between(3, 3_000, 4_000));
+    assert_eq!(
+        int(&merged, "calls"),
+        3,
+        "the latest sample's count, not a sum"
+    );
+    assert_eq!(merged["first_seen"], held["first_seen"]);
+    assert_eq!(int(&merged, "last_seen_ts"), 4_000);
+}
+
+#[test]
+fn an_earlier_window_keeps_the_later_end() {
+    let held = calls_between(5, 3_000, 4_000);
+    let merged = merge_calls(&held, &calls_between(3, 1_000, 2_000));
+    assert_eq!(int(&merged, "calls"), 3);
+    assert_eq!(int(&merged, "last_seen_ts"), 4_000);
+    assert_eq!(merged["last_seen"], held["last_seen"]);
+    assert_eq!(
+        merged["first_seen"],
+        calls_between(0, 1_000, 0)["first_seen"]
+    );
+}
+
+#[test]
+fn the_same_read_twice_changes_nothing() {
+    let read = calls_between(2, 1_000, 2_000);
+    assert_eq!(merge_calls(&read, &read), read);
+}

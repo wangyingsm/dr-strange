@@ -9,7 +9,8 @@
 //! that carries embeddings — the plane answers similarity queries the
 //! moment it returns.
 
-use std::collections::{BTreeSet, HashMap};
+use ahash::AHashMap;
+use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
 use dr_strange_core::{Database, Metric, NodeId, PropDesc, PropValue};
@@ -129,7 +130,7 @@ fn embed_batch(
     // call's worth, which is the price of not holding the plane.
     let mut unique: Vec<String> = Vec::new();
     let mut index: Vec<usize> = Vec::with_capacity(work.len());
-    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut seen: AHashMap<&str, usize> = AHashMap::new();
     for (_, text, _) in work.iter() {
         match seen.get(text.as_str()) {
             Some(&i) => index.push(i),

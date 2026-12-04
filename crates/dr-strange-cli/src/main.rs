@@ -485,7 +485,8 @@ enum Command {
     /// What commit a running thing was built from, and what runs a commit.
     /// Joins the `_ops` plane — the workloads, images and infrastructure a
     /// digest of manifests records — to the `_git` plane beside it, through
-    /// the revision an image's tag carries.
+    /// the revision an image's tag carries. Rollouts `ops deploys` imported
+    /// add the commits each shipped, and where a commit was rolled out.
     Deployed(DeployedArgs),
     /// Code as it was at a git revision: a file, a range, a directory or a
     /// symbol read at `--at`; a search of that tree (`--pattern`); or what
@@ -924,6 +925,70 @@ enum OpsCmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Import rollouts into `<plane>_ops`: a `DeployEvent` per rollout, joined
+    /// to the workload it rolled out, the images it ran and the rollout it
+    /// replaced, with the commit its source or its image tag names.
+    ///
+    /// Pulled, never pushed: run it after a deploy job or on a schedule.
+    /// Importing the same export twice writes the same facts. Dry-run by default.
+    Deploys {
+        /// The export to read; `-` for standard input.
+        #[arg(long)]
+        from: String,
+        /// Whose record it is.
+        #[arg(long, value_enum)]
+        format: DeployFormatArg,
+        /// `k8s` only, and required there: the environment the export was
+        /// taken in, which a Kubernetes export does not name.
+        #[arg(long)]
+        env: Option<String>,
+        /// `gitlab` only, and required there: the project path, `group/name`.
+        #[arg(long)]
+        project: Option<String>,
+        /// `github`/`gitlab` only: the workload these deployments rolled out,
+        /// as its key — `<ns>/<kind>/<name>`. A deployment names none.
+        #[arg(long)]
+        workload: Option<String>,
+        /// The code plane whose ops plane to write. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Write the result (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+        /// Import through this running drsg, as `http://host:port`, rather
+        /// than into `--db`, which a running server holds locked. The token is
+        /// `DRSG_TOKEN`.
+        #[arg(long)]
+        server: Option<String>,
+    },
+}
+
+/// Whose rollout record `ops deploys` reads.
+#[derive(Copy, Clone, ValueEnum)]
+#[cfg(feature = "digest")]
+enum DeployFormatArg {
+    /// `kubectl get rs,controllerrevisions -A -o json`.
+    K8s,
+    /// The GraphQL answer to the documented query, or `gh api repos/O/R/deployments`.
+    Github,
+    /// `glab api --paginate projects/GROUP%2FNAME/deployments`.
+    Gitlab,
+    /// Records a pipeline writes itself: `{id, workload, environment, commit, status, at}`.
+    Generic,
+}
+
+#[cfg(feature = "digest")]
+impl From<DeployFormatArg> for commands::DeployFormat {
+    fn from(f: DeployFormatArg) -> Self {
+        match f {
+            DeployFormatArg::K8s => commands::DeployFormat::Kubernetes,
+            DeployFormatArg::Github => commands::DeployFormat::GitHub,
+            DeployFormatArg::Gitlab => commands::DeployFormat::GitLab,
+            DeployFormatArg::Generic => commands::DeployFormat::Generic,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1185,7 +1250,8 @@ struct HistoryArgs {
 /// `drsg deployed`'s arguments: what to ask about, and where to look.
 #[derive(clap::Args)]
 struct DeployedArgs {
-    /// A workload, container, resource or image key, or a revision.
+    /// A workload, container, resource, image or rollout (`deploy/…`) key, or
+    /// a revision.
     /// **Omitted**: every image, with what joined and what did not.
     target: Option<String>,
     /// The code plane, or the ops plane beside it — naming `myrepo` finds
@@ -2084,7 +2150,7 @@ fn run_plugin(cmd: PluginCmd, cfg: &config::Config, out: &mut dyn Write) -> Resu
 /// Operations facts a collector observed, which no file in the tree declares.
 #[cfg(feature = "digest")]
 fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Write) -> Result<()> {
-    let db = commands::open(db_path, config::retain_commits(cfg))?;
+    let open = || commands::open(db_path, config::retain_commits(cfg));
     match cmd {
         OpsCmd::Traces {
             from,
@@ -2097,6 +2163,7 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
             plane,
             apply,
         } => {
+            let db = open()?;
             let source = match (from, url) {
                 (Some(path), _) => commands::TraceSource::File(path),
                 (None, Some(url)) => commands::TraceSource::OpenObserve {
@@ -2108,6 +2175,34 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
                 (None, None) => unreachable!("--from or --url"),
             };
             commands::ops_traces(&db, source, &plane, apply, out)
+        }
+        OpsCmd::Deploys {
+            from,
+            format,
+            env,
+            project,
+            workload,
+            plane,
+            apply,
+            server,
+        } => {
+            let import = commands::DeployImport {
+                from,
+                format: format.into(),
+                environment: env,
+                project,
+                workload,
+            };
+            let Some(url) = server else {
+                return commands::ops_deploys(&open()?, &import, &plane, apply, out);
+            };
+            let token = std::env::var("DRSG_TOKEN").ok().filter(|t| !t.is_empty());
+            let server = commands::DeployServer {
+                url: &url,
+                token: token.as_deref(),
+                net: &config::network(cfg)?,
+            };
+            commands::ops_deploys_on(&server, &import, &plane, apply, out)
         }
     }
 }
@@ -2658,6 +2753,51 @@ mod tests {
         Ok(String::from_utf8(out).expect("verbs print UTF-8"))
     }
 
+    /// `ops deploys --server` hands the export to the server and never opens
+    /// `--db`, which a running server would hold locked.
+    #[cfg(feature = "digest")]
+    #[test]
+    fn ops_deploys_with_a_server_dispatches_to_it_and_leaves_the_db_alone() {
+        let printed = "deploys: 1 rollout record(s)\n";
+        let reply = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"text": printed}});
+        let (url, served) = commands::one_call_server(reply.to_string());
+        let record = unique_db("record").with_extension("json");
+        std::fs::write(
+            &record,
+            r#"{"id": 7, "workload": "vm/billing", "environment": "prod"}"#,
+        )
+        .unwrap();
+        let db = unique_db("never-opened").join("graph.drsg");
+
+        let out = drsg(
+            &db,
+            &[
+                "ops",
+                "deploys",
+                "--from",
+                &record.display().to_string(),
+                "--format",
+                "generic",
+                "--plane",
+                "shop",
+                "--server",
+                &url,
+                "--apply",
+            ],
+        )
+        .expect("the import through the server");
+
+        assert_eq!(out, printed);
+        let request = served.join().unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
+        assert_eq!(body["method"], "ops.deploys");
+        assert_eq!(body["params"]["format"], "generic");
+        assert_eq!(body["params"]["plane"], "shop");
+        assert!(!db.exists(), "--server opened the local database");
+        let _ = std::fs::remove_file(&record);
+    }
+
     /// A session over one database: the read verbs, in the order a reader
     /// would reach for them, each against what the one before it wrote.
     ///
@@ -3105,6 +3245,28 @@ mod tests {
         Cli::command().debug_assert();
     }
 
+    /// `--server` names the drsg to import through, in place of `--db`.
+    #[cfg(feature = "digest")]
+    #[test]
+    fn ops_deploys_takes_the_server_to_import_through() {
+        let cli = Cli::try_parse_from([
+            "drsg",
+            "ops",
+            "deploys",
+            "--from",
+            "-",
+            "--format",
+            "github",
+            "--server",
+            "http://127.0.0.1:7700",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Ops(OpsCmd::Deploys { server: Some(url), .. }) if url == "http://127.0.0.1:7700"
+        ));
+    }
+
     /// Every verb parses from the shortest invocation a reader would type, and
     /// lands on the variant that dispatch expects.
     ///
@@ -3172,6 +3334,13 @@ mod tests {
             (vec!["ops", "traces", "--from", "t.json"], |c| {
                 matches!(c, Command::Ops(_))
             }),
+            #[cfg(feature = "digest")]
+            (
+                vec![
+                    "ops", "deploys", "--from", "-", "--format", "k8s", "--env", "prod",
+                ],
+                |c| matches!(c, Command::Ops(OpsCmd::Deploys { .. })),
+            ),
             (vec!["algo", "pagerank"], |c| matches!(c, Command::Algo(_))),
             (vec!["index", "keyword", "body"], |c| {
                 matches!(c, Command::Index(_))

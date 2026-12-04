@@ -408,8 +408,8 @@ impl PyDatabase {
         })
     }
 
-    /// What commit a running thing was built from, and what runs a commit —
-    /// the ops plane joined to the history beside it.
+    /// What commit a running thing was built from, what runs a commit, and
+    /// the rollouts that shipped it — the ops plane joined to the history beside it.
     #[pyo3(signature = (plane, target = None))]
     fn deployed<'py>(
         &self,

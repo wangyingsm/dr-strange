@@ -3,8 +3,9 @@
 **Status**: begun 2026-10-17 as design. Shipped since: the `<name>_ops` plane
 (§2), the Compose, Kubernetes, Terraform and Prometheus readers, the image
 join and the `deployed` verb over it (§5, §9), and the observed `CALLS` edge
-traces fold into, from a file or from OpenObserve (§4, §6). Still design:
-cluster runtime (`Pod`, `Node`), deploy events and incidents (§8).
+traces fold into, from a file or from OpenObserve (§4, §6). Designed, not yet
+shipped: deploy events (§3, §4, §6). Still design: cluster runtime (`Pod`,
+`Node`) and incidents (§8).
 
 The year's thesis is that a code commit and a production incident are two
 ends of one graph. This doc fixes the half that does not exist yet: what an
@@ -130,11 +131,16 @@ where nothing does:
 |---|---|---|
 | `Service` | `observed/<service.name>` | A service seen in traces that no file in this tree declares. `origin: observed` on the node says which it is, and the prefix is a namespace: a name the topology does not hold cannot collide with one it does. Asking the plane for these is asking *what is running here that nothing declares* |
 
+A deploy import adds one label, reserved here before it was designed — *not*
+called `Deployment`, which is a workload kind here and would collide:
+
+| Label | Key | What it is |
+|---|---|---|
+| `DeployEvent` | `deploy/<source>/<id>` | One rollout as the system that performed it recorded it. `<id>` is that system's own stable identity — `k8s/<env>/<ns>/<kind>/<name>/<revision>-<hash>` (the workload's own key, then its rollout), `github/<owner>/<repo>/<id>`, `gitlab/<project>/<iid>`, and for a record a pipeline wrote itself `generic/<env>/<workload>/<id>` — so importing the same export twice writes the same keys. Carries `source`, `status` (`succeeded`, `failed`, `in_progress`, `canceled`, `unknown`), `chain` (the `SUPERSEDES` chain: `<source>/<environment>/<workload>`, each part where known), and where the source states them `environment`, `workload` (the key, kept whether or not this tree declares it), `images` (every reference the rollout ran), `sequence` (its place in the chain: a revision number, a deployment id), `at` and `at_ts`, `revision` and `matched_by` (§6), `config_revision`, `change_cause` |
+
 Reserved, so that later work does not rename these:
 
-`Pod`, `Node` (cluster runtime, Q1) · `DeployEvent` (a rollout, Q1 — *not*
-called `Deployment`, which is a workload kind here and would collide) ·
-`Incident` (Q2).
+`Pod`, `Node` (cluster runtime) · `Incident` (Q2).
 
 ## 4. Edges
 
@@ -182,8 +188,15 @@ declared:
 |---|---|---|
 | `CALLS` | `Service` → `Service` | `origin: observed`, `calls` and `errors` (the spans behind it, a count of the sample and not of the traffic), `first_seen` / `last_seen` / `last_seen_ts` — see §6 |
 
-Reserved: `SCHEDULED_ON` (Pod → Node) · `DEPLOYED` (DeployEvent → Workload) ·
-`CAUSED_BY` (Incident → DeployEvent).
+A deploy import draws three:
+
+| Edge | From → to | Carries |
+|---|---|---|
+| `DEPLOYED` | `DeployEvent` → `Workload` | `matched_by` (`owner`, `stated`, `reported`) — see §6 |
+| `USES_IMAGE` | `DeployEvent` → `Image` | the same edge and the same `Image` key the manifest readers mint, so an event's image reaches a revision by §5 with no second parse |
+| `SUPERSEDES` | `DeployEvent` → `DeployEvent` | the rollout this one replaced in the same chain — the same source, environment and workload, so one cluster's revision numbers are never ordered against another's. Drawn by `sequence`, never by time; an event with none, or one older than what an earlier import already chained, is counted and left out. The chain is the rolling-release history |
+
+Reserved: `SCHEDULED_ON` (Pod → Node) · `CAUSED_BY` (Incident → DeployEvent).
 
 `SELECTS` is the one edge with real work behind it. A k8s Service names pods
 by label selector, and the pods come from a workload's pod template — so the
@@ -226,7 +239,8 @@ like.
   that wants a commit gets nothing rather than a guess.
 - **A digest-only reference is exact but silent.** `api@sha256:…` pins the
   bytes and omits the provenance. Resolving it needs a registry call —
-  outside what a parser does, and a candidate for Q1's deploy-event work.
+  outside what a parser does; the deploy import's opt-in `oci-label` rule
+  below is where it is made.
 - **A third-party image never joins, correctly.** `postgres:17` is not built
   from this repository, and nothing should connect it to a commit here.
 - **The repository may not be the one that built the image.** A monorepo of
@@ -294,6 +308,11 @@ of the input forces:
   routinely in a line, a file or a window this read does not hold. Those spans
   are counted and the edge set is stated as a lower bound by exactly that many
   — the same note `affected` carries, for the same reason.
+- **A dependency read again is one edge, set by the latest read.** No span
+  carries an identity a second read could be matched on, so a re-read file and
+  the next window of a schedule cannot be told apart. Summing would count the
+  first twice; so `calls` and `errors` are the latest sample's, and
+  `first_seen` / `last_seen` widen to cover every read.
 
 Where it comes from is the host's business, not a parser's: §1 keeps runtime
 state out of a plugin because it needs credentials and is stale when read. Two
@@ -305,6 +324,117 @@ stronger claim, so the interval is reported and a pull that fills its row
 ceiling says the window held more than was folded. The credential is read
 from the environment and never taken as an argument, since an argument is
 visible to every process on the machine.
+
+### A rollout, and the commits it shipped
+
+The fourth case is the one §5 was built for. A manifest says what *should*
+run; it does not say when that became true, what ran before it, or whether
+the rollout finished. The system that performed the rollout does say so, and
+`drsg ops deploys` records it.
+
+**Pulled, not pushed.** Events reach the plane only when an export is
+imported — `drsg ops deploys --from <export> --apply`, `-` for standard input.
+drsg watches no cluster and listens for no webhook: either would hold a
+credential to the cluster or the forge in a long-lived process, which is the
+runtime coupling §1 keeps out. A database `drsg serve` holds is locked to
+the CLI, so the same import is also a server call — `ops.deploys`, `POST
+/ops/deploys` with the export as the raw body, or `drsg ops deploys --server
+<url>` — and one import serves all three, so they cannot disagree. That is
+still a pull: the deploy job reads the record with the credential it already
+holds and sends the text; the server holds no credential to anything, and
+receives an export as it would a file. The command is meant to run unattended — a
+step after the deploy job, or a schedule — and it can, because it is
+**idempotent**: an event's key is the source's own identity (§3), so an
+export imported twice writes the same nodes, and only a property the source
+changed (`in_progress` to `succeeded`) differs. A rollout the plane already
+holds is updated in place with what changed, and no edge is drawn twice. One
+exception keeps a weaker record from undoing a stronger one: `unknown` never
+replaces a status already known, since GitHub's REST list carries none and
+would otherwise reset every rollout a GraphQL import recorded.
+
+**Revision rules.** An event's `revision` is what the source stated, and
+`matched_by` says how it was obtained. In order of preference:
+
+| `matched_by` | Where the revision comes from | Strength |
+|---|---|---|
+| `source` | The source names the commit it deployed — a GitHub or GitLab deployment's `sha`, a Flux revision | exact |
+| `tag` | The event's image tag carries a revision, parsed as §5 parses it | exact by construction |
+| `oci-label` | The image is pinned by digest, and the registry's image config carries `org.opencontainers.image.revision`. Opt-in (`--resolve-digests`), the credential read from the environment | exact, as far as the build wrote the label |
+
+An event none of these resolves records no `revision`, and the reason is
+stated in the words `Provenance` already uses: a floating tag, a digest with
+no label, no reference at all. **A revision is never inferred from time.**
+"The newest commit before the rollout" is a guess about what a pipeline
+built, and a graph that writes guesses beside facts makes both unreadable.
+
+The revision is resolved against `<name>_git` **when it is read**, not when
+it is imported, exactly as an `Image`'s is: a history plane resynced after
+the import should turn an unresolved revision into a commit, not leave the
+import's answer frozen. `Elsewhere` and `Candidates` keep their meaning.
+
+**`config_revision` is not `revision`.** Argo CD records the commit of the
+*manifests* repository it synced, and Helm a chart version. Both describe
+the configuration, not the code the image was built from, so they are kept
+under their own name and never answer the commit question.
+
+**Workload rules.** A ReplicaSet or ControllerRevision names its owner, and
+the owner's namespace, kind and name are the `Workload` key exactly — that
+edge is `matched_by: owner`. A forge deployment names an environment and a
+commit, never a workload, so its `DEPLOYED` edge is drawn only where the
+import is told which workload it was (`--workload <key>`, `matched_by:
+stated`) — the caller of a deploy step knows, and nothing else does. An
+event whose workload this tree does not declare keeps the name as a property
+and draws no edge; no `observed/` node is minted, because a rollout is not
+evidence that a workload exists the way a span is.
+
+One source is the exception, and it is so by construction. A `generic`
+record (`--format generic`) is what a pipeline writes about its own deploy,
+for the targets no other reader covers — a VM a script copies a binary to, a
+service a job restarts — and it names its workload itself (`matched_by:
+reported`). For those targets nothing in the tree can ever declare the
+workload, so refusing to mint it would leave `deployed <workload>` empty for
+exactly the case the format exists for. Such a workload is minted under the
+key the record gave, marked `origin: reported`, and the import report counts
+it as it counts a minted image. The other sources still mint nothing: a
+Kubernetes owner a manifest does not declare is a manifest that was not
+digested, and a `--workload` the caller mistyped should not become a node.
+A minted workload a manifest later declares keeps its node, since the digest
+does not rewrite a key the plane holds; the `origin` says where it came from.
+
+**What a rolling release shipped is a range.** For a rollout B that
+supersedes A, the commits it shipped are those reachable from B's revision
+and not from A's — `B ^A` over `<name>_git`'s `PARENT` edges, computed at
+read time. Where B's revision is an ancestor of A's, the rollout is a
+**rollback** and is said to be; where neither is an ancestor of the other —
+a hotfix branch — both sides of the divergence are counted. Either revision
+missing leaves the range unstated, with the reason.
+
+**A Kubernetes export is a window, not a history.** A Deployment keeps
+`revisionHistoryLimit` ReplicaSets (ten by default), and a rollback reuses
+an old ReplicaSet under a new revision number. So one export holds the last
+few rollouts, and the plane holds every rollout some import saw: history is
+as complete as imports were frequent, and the answer says the chain is a
+lower bound where it begins at the oldest ReplicaSet an export still held.
+`at` is the ReplicaSet's creation, which for a rolled-back one is when its
+template was first rolled out — the rollback's own time is not in the
+export, so it is not recorded.
+
+**What `deployed` reads from it.** Three questions, all reads of the two
+planes. A workload lists its rollouts per chain, newest first, each with the
+range it shipped and the word for its direction — forward, rollback,
+diverged, or the same commit (a restart or a configuration change). A
+revision names, per chain, the first rollout whose commit is that revision or
+descends from it, and whether the chain's newest rollout still carries it; a
+failed or canceled rollout shipped nothing and counts as neither. A rollout's
+own key answers for that rollout alone: its workload, its range, its images
+and what superseded it. A walk that reaches its cap says so, since its counts
+may then be wrong.
+
+Sources, in the order they are built: Kubernetes ReplicaSets and
+ControllerRevisions (`kubectl get rs,controllerrevisions -o json`), GitHub
+deployments, GitLab deployments; then Argo CD application history, Helm
+release history and registry digest resolution. A live `--url` pull, as
+`ops traces` has, comes after all of them.
 
 ## 7. Config and secrets
 
@@ -353,9 +483,18 @@ The model is shaped so these extend rather than rewrite it:
   plus a host step to re-point its edges onto declared keys — three copies for
   the single gain of `digest` noticing a file that §1 says does not belong in
   the tree anyway.
-- **Q1 — deploy events**: `DeployEvent` nodes joined to the image digest and
-  so, through §5, to a commit. This is where the image-to-commit join stops
-  being a query and starts being recorded.
+- **Q1 — deploy events**: **built** (§3, §4, §6) for Kubernetes, GitHub and
+  GitLab, and a `generic` record for any pipeline whose target keeps none; Argo CD, Helm and registry labels follow. `DeployEvent` nodes
+  imported by `drsg ops deploys`, joined to a commit by the source's own sha,
+  the image tag, or a registry label, and chained by `SUPERSEDES` so a
+  rollout reads as the commit range it shipped. This is where the
+  image-to-commit join stops being only a query of what a manifest declares
+  and starts recording what was rolled out — the resolution itself stays a
+  read, for the reason §6 gives. `deployed` answers it: a workload's rollout
+  history, and the first rollout that shipped a revision. A served graph
+  takes the import over the wire (§6), so a pipeline reports a rollout with
+  one `curl` — `ci/README.md` has the step for Kubernetes, GitHub, GitLab and
+  any CI that can run a shell.
 - **Q2 — incidents**: `Incident`, `CAUSED_BY`, and the time-travel queries
   that read the topology as it was at the moment of a failure.
 

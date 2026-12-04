@@ -3,24 +3,32 @@
 `just e2e` — or either script directly, with `DRSG_BIN` pointing at a built
 binary.
 
-Two scripts against the real binary, 85 checks in all.
+Two scripts against the real binary, 154 checks in all.
 
-## `run.sh` — code intelligence
+## `run.sh` — code intelligence and rollouts
 
-50 checks against the real wasm parsers and a real git repository. It covers
+83 checks against the real wasm parsers and real git repositories. It covers
 the three code-intelligence features of the 2027-Q1 plan, in the order a
-change meets them:
+change meets them, then the rollouts that ship the change:
 
 | Section | What it pins |
 |---|---|
 | cross-layer edges | Spring MVC routes reach their handlers; a Dubbo provider and consumer are matched on one address; a MyBatis mapper method is implemented by the XML statement beside it, which reads a table and its columns; `trace` crosses all three in one answer |
 | `affected` | the tests a change reaches, by `CALLS` and at two hops; what `--safe` widens to; `--seeds` as a loop's input; a clean tree; `--vs` as CI reads a committed change; the staleness warning, present when the plane is behind and absent when it is not |
 | `--report` | the section headings, the fold, the per-test reason, the honesty note as a block quote; the radius table; the route table; and the empty-output contract, four times over |
+| rollouts | `ops deploys` reads a ReplicaSet export as one rollout each, onto the workload the `k8s` plugin declared, with the commit taken from the image tag; the dry run writes nothing; `deployed` lists a workload's chain newest first with each range — forward, rollback, and the unstated oldest; a revision names the rollout that first carried it and whether the newest still does; a rollout key answers alone; and a second import of the same export writes nothing at all |
+| a served graph | the same import into the database a running `drsg serve` holds: `ops deploys --server` writes only the rollout the server had not seen; the raw `POST /ops/deploys` a deploy job's curl sends takes the export and, sent again, writes nothing; a wrong token is a 401 and a code plane the database lacks a 422 naming it; a `generic` record for a VM no manifest declares mints the workload it reports; and after the server stops, `deployed` reads what it wrote, by the declared workload and by the reported one |
+
+The rollouts section builds a repository of its own — three commits and one
+manifest — so it needs the `k8s` and `git` plugins as well, and its own plane
+(`rollout`) beside `e2e`. The served-graph section starts `drsg serve` on
+that database, with a throwaway token on a random high port, and kills it by
+pid when it is done or when the script exits.
 
 ## `store.sh` — what the store says about itself
 
-35 checks over HTTP against a real `drsg serve`, for the three reports that
-became 2.33.0 (#112, #113, #114). No plugins and no git: it writes nodes and
+71 checks over HTTP against a real `drsg serve`, for the five reports that
+became 2.33.0 (#112, #113, #114) and 2.34.0 (#123, #124). No plugins and no git: it writes nodes and
 asks questions.
 
 | Section | What it pins |
@@ -28,6 +36,8 @@ asks questions.
 | #112 | `plane.indexes` reports an index's width as `dim`; a query that width contradicts is refused with `-32602` naming both widths and the pair; a search on an *undeclared* property is **not** refused, because there the width is unknown; a bare 16-number array under a declared index is promoted and answers its own query; a two-number array under the same index stays a list |
 | #113 | a misspelled parameter is refused by name and writes nothing; the five methods that flatten the time-travel params still ignore the unknown, as documented; `digest.write` takes `labels`, `label` + `extra_labels`, and neither, landing each node under the right labels rather than `Entity` |
 | #114 | an expired entry is gone from `node.get`, from a scan, and from Cypher; a search for **one** neighbour answers the live entry when the expired one is nearest; rewriting the expired key lands on the same row and makes it findable again |
+| #123 | a stray write whose width the index contradicts is refused with `-32602` naming both widths, writes nothing, and leaves the index unmixed; a mixed-width batch is refused whole; a width declared up front is echoed back, enforced from the very first write, reported apart from the width held, and cannot be re-declared, nor declared against vectors already there |
+| #124 | an omitted metric scores on the declared one's scale (`l2`: an exact match is 0), a named one is still honoured, an unknown one is refused by name; `min_score` returns nothing when nothing is near enough, and keeps the near entry beside a far one |
 
 It needs a token, and that is the server's own rule rather than a workaround:
 with no token set, a loopback bind trusts only its same-origin browser UI, so

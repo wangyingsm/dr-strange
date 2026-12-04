@@ -340,6 +340,24 @@ type DigestWriteParams struct {
 	OnConflict *string                      `json:"on_conflict,omitempty"`
 }
 
+type OpsDeploysResult struct {
+	Folded  map[string]any `json:"folded,omitempty"`
+	Plane   *string        `json:"plane,omitempty"`
+	Read    map[string]any `json:"read,omitempty"`
+	Text    *string        `json:"text,omitempty"`
+	Written any            `json:"written,omitempty"`
+}
+
+type OpsDeploysParams struct {
+	Plane       string  `json:"plane"`
+	Format      string  `json:"format"`
+	Export      string  `json:"export"`
+	Environment *string `json:"environment,omitempty"`
+	Project     *string `json:"project,omitempty"`
+	Workload    *string `json:"workload,omitempty"`
+	Apply       *bool   `json:"apply,omitempty"`
+}
+
 type NodeCreateParams struct {
 	Plane      string     `json:"plane"`
 	Key        *string    `json:"key,omitempty"`
@@ -619,6 +637,13 @@ func (c *Client) DigestRun(ctx context.Context, p DigestRunParams) (map[string]a
 func (c *Client) DigestWrite(ctx context.Context, p DigestWriteParams) (*DigestWriteResult, error) {
 	var out *DigestWriteResult
 	err := c.call(ctx, "digest.write", p, &out)
+	return out, err
+}
+
+// OpsDeploys Import a rollout export into `<plane>_ops`, as `drsg ops deploys` does: one `DeployEvent` per rollout, joined to its workload, its images and the rollout it replaced. A dry run unless `apply`; importing the same export twice writes nothing new, and a rollout already recorded takes the status its source changed. Write-gated; creates the ops plane when the tree declared none. (access: write)
+func (c *Client) OpsDeploys(ctx context.Context, p OpsDeploysParams) (*OpsDeploysResult, error) {
+	var out *OpsDeploysResult
+	err := c.call(ctx, "ops.deploys", p, &out)
 	return out, err
 }
 

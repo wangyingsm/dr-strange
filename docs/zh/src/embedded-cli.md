@@ -26,6 +26,7 @@
 | `ask <问题> --plane` | 自然语言查询 |
 | `digest <文件\|目录\|url> --plane [--mode]` | 导入一篇文档、一个代码仓库，或一个页面及其链接 |
 | `ops traces --from <导出文件> \| --url <实例> --plane [--apply]` | 把 OpenTelemetry 的 span 折叠成它们所见证的服务依赖：写入 `<plane>_ops` 中的 `CALLS`，并标注 `origin: observed`。`--from` 读一份 OTLP/JSON 导出，`--url` 从 OpenObserve 拉取一个时间窗（`--org`、`--stream`、`--since 1h`、`--limit`，凭据由 `--token-env` 指定的环境变量提供，默认 `DRSG_OTEL_TOKEN`）。与 `digest` 一样，默认只做预演 |
+| `ops deploys --from <导出文件\|-> --format k8s\|github\|gitlab\|generic --plane [--env] [--project] [--workload] [--apply]` | 把发布记录导入 `<plane>_ops`：每次发布一个 `DeployEvent`，以 `DEPLOYED` 连到其工作负载，以 `USES_IMAGE` 连到它发布的镜像，以 `SUPERSEDES` 连到被它取代的那次发布。`k8s` 读取 `kubectl get rs,controllerrevisions -o json`，并需要 `--env`；`github` 读取 `gh api`（REST，或文档给出的 GraphQL 查询）；`gitlab` 读取 `glab api`，并需要 `--project`；代码托管平台的部署不指名工作负载，因此由 `--workload` 说明是哪一个。`generic` 读取流水线自行写出的记录——`{id, workload, environment, commit, status, at}`，可以是单个对象、数组或每行一个——用于自身不保留发布记录的目标；当没有清单声明其指名的工作负载时，会创建该工作负载（`origin: reported`）。导入是幂等的，默认只做预演。`--server <url>` 经由正在运行的 `drsg serve` 导入，而不写 `--db`——该数据库已被服务器锁定；令牌取自 `DRSG_TOKEN` |
 | `search <查询> --plane` | 语义查找：嵌入查询文本，返回最近的节点 |
 | `context \| describe \| trace \| impact \| fathom <名称> --plane` | 已图化代码平面上的智能体动词 |
 | `impact <名称> --plane [--depth] [--across [attached\|all]] [--report]` | `--across` 把半径扩到本仓库之外：本平面所附着的那些平面，或本实例持有的每一个平面。`--report` 渲染为可直接贴进合并请求的 Markdown；没有任何东西到达该符号时，什么都不输出 |
@@ -33,7 +34,7 @@
 | `grep <模式> --plane [--regex] [--path] [--all-files]` | 在该树上做文本检索，被 ignore 的文件除非指定 `--all-files` 否则不在范围内；每个命中都标出所在的符号 |
 | `traverse <键> --plane [--edge-type]` | 一跳（或数跳）之外的邻居 |
 | `history [<名称>] --plane [--exact] [--limit]` | 平面背后的代码仓库：HEAD、分支与标签指向、变基、最新的提交。给出符号、路径或目录时，则是改动过它所辖范围的那些提交——通过每次提交所记录的路径，把代码平面连到它旁边的历史平面。加上 `--exact`，则在这些提交各自的修订版本及其第一父提交处读取声明：给出符号时，说明这次提交动的是符号本身还是只动了它周围的文件；给出路径时，则列出该文件中有哪些声明发生了变动；给出目录时，则统计其下共有多少声明发生变动，并按每个文件一行列出这些声明 |
-| `deployed [<目标>] --plane [--ops] [--history]` | 某个运行中的东西是由哪次提交构建的，以及哪些东西在跑某次提交：通过镜像标签所携带的修订号，把运维平面连到它旁边的历史平面 |
+| `deployed [<目标>] --plane [--ops] [--history]` | 某个运行中的东西是由哪次提交构建的，以及哪些东西在跑某次提交：通过镜像标签所携带的修订号，把运维平面连到它旁边的历史平面。导入发布记录后，工作负载会列出各次发布及每次带上线的提交，修订号会指出每个环境中第一次带上它的发布，而一个 `deploy/…` 键则作为那一次发布来回答 |
 | `recall <名称> --at <修订> --plane [--vs <修订>] [--pattern]` | 某个修订版本时的代码：文件、行区间、目录或符号；在那棵树上检索；或相对更早修订版本的差异 |
 | `affected --plane [--vs <修订>] [--safe] [--depth] [--report\|--seeds]` | 一次改动所波及的测试，按所在文件分组：默认是工作区中尚未提交的改动，给出 `--vs` 则是 `<修订>..HEAD`。这是一个下界——加上 `--safe`，会把改动所触及的包之下的每一个测试都纳入。`--report` 输出可贴进合并请求的 Markdown，`--seeds` 只输出改动所触及的声明键名（见 [`ci/`](https://github.com/wangyingsm/dr-strange/tree/master/ci)） |
 | `wire <路径 \| 名称> --plane [--verb] [--report]` | 什么在提供某个 HTTP 路径、什么在请求它；跨平面内的每种语言，也跨它所附着的平面。`--report` 渲染为 Markdown；该名称不声明任何路由时，什么都不输出 |

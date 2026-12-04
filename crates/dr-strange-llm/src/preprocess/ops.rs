@@ -13,10 +13,10 @@
 
 use std::collections::BTreeSet;
 
-use dr_strange_core::{PlaneHandle, PropValue, Properties, Result};
+use dr_strange_core::{Dir, EdgeId, PlaneHandle, PropValue, Properties, Result};
 
 use super::Preprocessed;
-use crate::digest::DigestResult;
+use crate::digest::{DigestEdge, DigestResult};
 
 /// The readers whose facts are the ops graph (`arch/10-ops.md` §1).
 ///
@@ -108,6 +108,16 @@ pub fn drop_dangling(ops: &mut DigestResult, plane: &PlaneHandle<'_>) -> Result<
     }
     ops.edges = keep;
     Ok(before - ops.edges.len())
+}
+
+/// The edge `plane` already holds with `e`'s source, type and target — the
+/// one a re-import must not draw again.
+pub fn recorded_edge(plane: &PlaneHandle<'_>, e: &DigestEdge) -> Result<Option<EdgeId>> {
+    let (Some(src), Some(dst)) = (plane.node_by_key(&e.src)?, plane.node_by_key(&e.dst)?) else {
+        return Ok(None);
+    };
+    let out = plane.neighbors(src.id, Dir::Out, Some(&e.ty))?;
+    Ok(out.iter().find(|n| n.node == dst.id).map(|n| n.edge))
 }
 
 /// The same split over a fold's routed facts, which carry prose and a report

@@ -24,6 +24,10 @@ use crate::error::Result;
 use crate::rev::{CommitRef, RevAnswer, resolve_rev};
 use crate::types::{Dir, NodeRecord};
 
+mod rollouts;
+
+pub use rollouts::{Carried, CarriedBy, Rollout, Shipped, Stop, carried, rollout, rollouts};
+
 /// Hex digits of a digest shown before it is cut short.
 const DIGEST_SHOWN: usize = 12;
 /// Images listed before a plane-wide answer says how many it left out.
@@ -38,6 +42,8 @@ const USES_IMAGE: &str = "USES_IMAGE";
 const RUNS: &str = "RUNS";
 /// The edge from anything to the namespace it is in.
 const IN_NAMESPACE: &str = "IN_NAMESPACE";
+/// The label of a rollout, which names the images it shipped but does not run them.
+const DEPLOY_EVENT: &str = "DeployEvent";
 
 /// What an `Image` node turned out to say about where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +142,11 @@ pub fn provenance(image: &NodeRecord, history: Option<&PlaneHandle<'_>>) -> Resu
             (None, None) => Provenance::Untagged,
         });
     };
+    resolved(revision, history)
+}
+
+/// What a revision names in `history`, or that there is no history to ask.
+fn resolved(revision: &str, history: Option<&PlaneHandle<'_>>) -> Result<Provenance> {
     let Some(history) = history else {
         return Ok(Provenance::NoHistory {
             revision: revision.to_string(),
@@ -218,6 +229,8 @@ pub struct Running {
     pub kind: String,
     /// One row per image it runs, in key order.
     pub images: Vec<Runs>,
+    /// Its rollouts, grouped by chain and newest first; empty when none was imported.
+    pub rollouts: Vec<Rollout>,
 }
 
 /// What one thing runs and what built each image — the forward direction.
@@ -239,9 +252,11 @@ pub fn running(
         return Ok(None);
     };
     let mut images = Vec::new();
+    let mut deploys = Vec::new();
     if node.labels.iter().any(|l| l == IMAGE) {
         images.push(runs_row(&node, None, history)?);
     } else {
+        deploys = rollouts(ops, history, &node)?;
         for image in step(ops, &node, Dir::Out, USES_IMAGE)? {
             images.push(runs_row(&image, None, history)?);
         }
@@ -257,6 +272,7 @@ pub fn running(
         thing: key_of(&node),
         kind: kind_of(&node),
         images,
+        rollouts: deploys,
     }))
 }
 
@@ -297,6 +313,9 @@ pub fn images(
 fn users_of(ops: &PlaneHandle<'_>, image: &NodeRecord) -> Result<Vec<Use>> {
     let mut out = Vec::new();
     for user in step(ops, image, Dir::In, USES_IMAGE)? {
+        if user.labels.iter().any(|l| l == DEPLOY_EVENT) {
+            continue;
+        }
         let owners = step(ops, &user, Dir::In, RUNS)?;
         if owners.is_empty() {
             out.push(use_row(ops, &user, None)?);
@@ -426,9 +445,14 @@ pub fn deployed(
 ) -> Result<String> {
     let mut out = match target {
         None => plane_wide(ops, history)?,
-        Some(target) => match running(ops, history, target)? {
-            Some(run) => forward(&run),
-            None => reverse(ops, history, target)?,
+        Some(target) => match ops.node_by_key(target)? {
+            Some(node) if node.labels.iter().any(|l| l == DEPLOY_EVENT) => {
+                rollouts::render_one(ops, history, &node)?
+            }
+            _ => match running(ops, history, target)? {
+                Some(run) => forward(&run),
+                None => reverse(ops, history, target)?,
+            },
         },
     };
     out.push_str(&planes_read(ops, history)?);
@@ -448,6 +472,7 @@ fn forward(run: &Running) -> String {
         };
         out.push_str(&format!("  {}\n", joined(&named, &image.provenance)));
     }
+    out.push_str(&rollouts::render(&run.rollouts));
     out
 }
 
@@ -494,6 +519,7 @@ fn reverse(
             ));
         }
     }
+    out.push_str(&rollouts::render_carried(&carried(ops, history, &commit)?));
     Ok(out)
 }
 
@@ -814,6 +840,32 @@ mod tests {
             found[0].used_by[0].through.as_deref(),
             Some("prod/Deployment/api/main")
         );
+    }
+
+    #[test]
+    fn a_rollout_that_shipped_an_image_is_not_one_of_its_users() {
+        let db = fixture();
+        let ops = db.plane("acme_ops").unwrap();
+        let image = ops
+            .node_by_key("ghcr.io/acme/api:sha-abc1234")
+            .unwrap()
+            .unwrap()
+            .id;
+        let mut txn = ops.write().unwrap();
+        let rollout = txn
+            .create_node_with_key(
+                "deploy/k8s/prod/prod/Deployment/api/3-h3",
+                &["DeployEvent"],
+                Properties::new(),
+            )
+            .unwrap();
+        txn.create_edge(rollout, image, "USES_IMAGE", Properties::new())
+            .unwrap();
+        txn.commit().unwrap();
+
+        let found = rows(&db, Some(SOLO));
+        let users: Vec<&str> = found[0].used_by.iter().map(|u| u.thing.as_str()).collect();
+        assert_eq!(users, ["prod/Deployment/api", "staging/Deployment/api"]);
     }
 
     /// The tag carries seven characters and the history plane holds forty, so

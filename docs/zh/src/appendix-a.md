@@ -3,6 +3,7 @@
 本附录是 `drsg serve` 所暴露 JSON-RPC 2.0 方法的参考。位于
 `crates/dr-strange-web/openrpc.json` 的 `OpenRPC` schema 是权威来源：服务端会从
 `rpc.discover` 返回它，各 SDK 也由它生成。
+服务器应答的其他路由——原始上传、流式输出、下载与 WebSocket 等——见[附录 D](./appendix-d.md)。
 
 每一条目都列出方法名、**访问**层级（`read` / `write` / `admin`；在单一共享令牌下，
 三者用的是同一个令牌）、一行摘要及其参数。参数写作 `name` 类型，类型一律是 JSON
@@ -74,6 +75,7 @@
 - **`digest.run`** · write —— 经由 LLM 从文本抽取节点/边方案（dry-run）。参数：`plane` string!, `text` string!, `chat` string, `embed` string, `model` string, `embed_model` string, `source` string, `no_embed` boolean, `link` boolean, `concurrency` integer, `chunk_chars` integer, `mode` string（`coarse` \| `fine` \| `super`，默认 `fine`——见[第 3 章](./ai-native.md#抽取精度)；`super` 的输入 token 用量约为 15 倍）。
 - **`digest.write`** · write —— 写入一个先前算得的方案（不调用 LLM）。方案中已被本平面占用的键默认跳过——蒸馏把每个实体都当作新的提出，因此提到已知的东西是常态。参数：`plane` string!, `nodes` array!, `edges` array, `on_conflict` string（`error` / `skip` / `update`，默认 `skip`）。每个节点形如 `{key string!, label string, labels array, extra_labels array, properties Properties}` —— **三种标签写法都接受，并取并集**，因此从 `digest.run` 评审而来的方案能保留它原有的标签；一个没有指明任何标签的节点落在 `Entity` 下。每条边形如 `{src string!, dst string!, type string!, properties Properties}`。
 - **`plane.vectorize`** · write —— 为平面中的每个节点生成向量嵌入（文本未变的节点会跳过），并按标签确保 `embedding` 上的向量索引。提供方密钥来自服务端环境。参数：`plane` string!, `embed` string, `embed_model` string, `metric` string。
+- **`ops.deploys`** · write —— 把一份发布记录导出导入 `<plane>_ops`，与 `drsg ops deploys` 的做法相同，使部署任务能够向一个正在服务的图报告。除非给出 `apply`，否则为 dry-run；同一份导出导入两次不会写入任何新内容，已记录的发布会更新为其来源所改变的状态。若该树尚未声明任何运维事实，则创建该运维平面。参数：`plane` string!（代码平面）, `format` string!（`k8s` \| `github` \| `gitlab` \| `generic`——流水线自行写出的记录，`{id, workload, environment, commit, status, at}`）, `export` string!（导出的文本）, `environment` string（仅 `k8s`，且为必需）, `project` string（仅 `gitlab`，且为必需）, `workload` string（仅 `github`/`gitlab`）, `apply` boolean。返回 `{plane, read, folded, written, text}`，其中 dry-run 时 `written` 为 null，`text` 即 CLI 所打印的内容。数据库中不存在的代码平面会以 `-32000` 拒绝，而不会为其创建 `_ops` 平面。同一导入也在 `POST /ops/deploys` 上提供，供流水线以 `curl` 调用：导出内容即原始请求体，其余参数放在查询字符串中；应答为上述 `result`，出错时以文本返回错误信息，状态码为 400（`-32602`）、401（`-32001`）或 422（`-32000`）——参见 `ci/README.md`。
 
 ## 插件
 

@@ -13,7 +13,8 @@ pub mod otlp;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dr_strange_core::{
-    PlaneHandle, PropDesc, PropValue, Properties, Result, time::epoch_ms_to_rfc3339,
+    PlaneHandle, PropDesc, PropValue, Properties, Result,
+    time::{epoch_ms_to_rfc3339, rfc3339_to_epoch_ms},
 };
 
 use crate::digest::{DigestEdge, DigestNode};
@@ -309,6 +310,35 @@ fn seen_props(props: &mut Properties, totals: &Pair) {
             PropDesc::new(PropValue::Int(last.div_euclid(1000))),
         );
     }
+}
+
+/// The properties a `CALLS` edge the plane already `held` takes when an import
+/// folds the same dependency again as `fresh`.
+///
+/// The counts are the latest sample's: no span carries an identity a second
+/// read could be matched on, so summing would count a re-read file twice. The
+/// window widens to cover both reads.
+pub fn merge_calls(held: &Properties, fresh: &Properties) -> Properties {
+    let mut merged = fresh.clone();
+    let first = |p: &Properties| match p.get("first_seen").map(|d| &d.value) {
+        Some(PropValue::Str(s)) => rfc3339_to_epoch_ms(s),
+        _ => None,
+    };
+    let last = |p: &Properties| match p.get("last_seen_ts").map(|d| &d.value) {
+        Some(PropValue::Int(ts)) => Some(*ts),
+        _ => None,
+    };
+    if first(held).is_some_and(|h| first(fresh).is_none_or(|f| h < f)) {
+        merged.insert("first_seen".into(), held["first_seen"].clone());
+    }
+    if last(held).is_some_and(|h| last(fresh).is_none_or(|f| h > f)) {
+        for key in ["last_seen", "last_seen_ts"] {
+            if let Some(d) = held.get(key) {
+                merged.insert(key.into(), d.clone());
+            }
+        }
+    }
+    merged
 }
 
 /// The provenance stamp, in the shape `_generated_by` already has.

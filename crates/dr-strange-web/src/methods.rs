@@ -5,7 +5,7 @@
 //! wire shape. Most methods are reads; `digest.run`/`digest.write` power the
 //! digest page (arch/07), the latter writing through the bulk path.
 
-use std::collections::HashSet;
+use ahash::AHashSet;
 use std::path::Path;
 
 use dr_strange_core::{
@@ -3069,6 +3069,65 @@ fn props_of(v: &Value) -> Result<Properties, RpcError> {
     }
 }
 
+/// `ops.deploys` params: an export's text, whose it is, and what it does not say.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpsDeploys {
+    /// The code plane; the rollouts land in `<plane>_ops` beside it.
+    plane: String,
+    format: dr_strange_llm::DeployFormat,
+    /// The export itself — `kubectl get rs -o json`, or a forge's deployments.
+    export: String,
+    #[serde(default)]
+    environment: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    workload: Option<String>,
+    /// Write the result; a dry run by default, as the CLI is.
+    #[serde(default)]
+    apply: bool,
+}
+
+/// `ops.deploys` — import a rollout export into the ops plane beside `plane`,
+/// as `drsg ops deploys` does, so a deploy job can report to a served graph.
+pub fn ops_deploys(ctx: &Ctx<'_>, p: Value) -> Result<Value, RpcError> {
+    let req: OpsDeploys = params(p)?;
+    let what = dr_strange_llm::DeployImport {
+        format: req.format,
+        environment: req.environment,
+        project: req.project,
+        workload: req.workload,
+    };
+    import_rollouts(ctx, &req.plane, &what, &req.export, req.apply)
+}
+
+/// Runs a rollout import and answers its report, with the CLI's text beside
+/// the counts — what `ops.deploys` and `POST /ops/deploys` both return.
+pub fn import_rollouts(
+    ctx: &Ctx<'_>,
+    plane: &str,
+    what: &dr_strange_llm::DeployImport,
+    export: &str,
+    apply: bool,
+) -> Result<Value, RpcError> {
+    let imported =
+        dr_strange_llm::import_deploys(ctx.db, plane, what, export, apply).map_err(import_err)?;
+    let mut answer =
+        serde_json::to_value(&imported).map_err(|e| RpcError::server(e.to_string()))?;
+    answer["text"] = Value::String(imported.render());
+    Ok(answer)
+}
+
+/// A storage fault is the server's, as [`core_err`] has it; anything else an
+/// import refuses — an unreadable export, a missing environment — is the request's.
+fn import_err(e: anyhow::Error) -> RpcError {
+    match e.downcast::<dr_strange_core::Error>() {
+        Ok(core) => core_err(core),
+        Err(e) => RpcError::invalid_params(format!("{e:#}")),
+    }
+}
+
 /// `digest.write` — write a previously-computed proposal into the plane via the
 /// bulk path. No LLM call: it re-materializes the nodes/edges `digest.run`
 /// returned (embeddings included), so the review-then-write flow costs one LLM
@@ -3090,7 +3149,7 @@ pub fn digest_write(ctx: &Ctx<'_>, p: Value) -> Result<Value, RpcError> {
     // refuses a batch that names one key twice whatever its policy for the
     // plane — rightly, since there is no existing node to defer to — but a
     // distillation naming the same entity twice is ordinary, not malformed.
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: AHashSet<&str> = AHashSet::new();
     let mut fresh: Vec<&WriteNode> = Vec::with_capacity(req.nodes.len());
     let mut skipped: Vec<&str> = Vec::new();
     for n in &req.nodes {

@@ -1064,7 +1064,7 @@ fn tail_recent_log(dir: &Path) -> Option<String> {
 fn ensure_gitignore_patterns(dir: &Path) -> Result<()> {
     let path = dir.join(".gitignore");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let have: std::collections::HashSet<&str> = existing.lines().map(str::trim).collect();
+    let have: ahash::AHashSet<&str> = existing.lines().map(str::trim).collect();
     let missing: Vec<&str> = GITIGNORE_PATTERNS
         .iter()
         .copied()
@@ -4585,12 +4585,185 @@ pub fn ops_traces(
         writeln!(out, "dry run — pass --apply to write plane '{name}'")?;
         return Ok(());
     }
+    let mut edges = folded.edges;
+    let merged = merge_recorded(&mut edges, plane.as_ref())?;
+    if merged > 0 {
+        writeln!(
+            out,
+            "  {merged} CALLS edge(s) already recorded, updated to this read"
+        )?;
+    }
     let mut result = dr_strange_llm::DigestResult {
         nodes: folded.nodes,
-        edges: folded.edges,
+        edges,
         ..Default::default()
     };
     apply_ops(db, code_plane, &mut result, out)
+}
+
+/// Folds each edge `plane` already holds into the one there — the latest
+/// read's counts, the window widened — and drops it from `edges`.
+#[cfg(feature = "digest")]
+fn merge_recorded(
+    edges: &mut Vec<dr_strange_llm::DigestEdge>,
+    plane: Option<&dr_strange_core::PlaneHandle<'_>>,
+) -> Result<usize> {
+    let Some(plane) = plane else { return Ok(0) };
+    let mut kept = Vec::with_capacity(edges.len());
+    let mut updates = Vec::new();
+    for e in edges.drain(..) {
+        let Some(id) = dr_strange_llm::recorded_ops_edge(plane, &e)? else {
+            kept.push(e);
+            continue;
+        };
+        let held = plane.edge(id)?.map(|r| r.properties).unwrap_or_default();
+        let changed: Vec<_> = dr_strange_llm::merge_calls(&held, &e.props)
+            .into_iter()
+            .filter(|(key, prop)| held.get(key) != Some(prop))
+            .collect();
+        updates.push((id, changed));
+    }
+    *edges = kept;
+    if updates.iter().any(|(_, changed)| !changed.is_empty()) {
+        let mut txn = plane.write()?;
+        for (id, changed) in &updates {
+            for (key, prop) in changed {
+                txn.set_edge_prop(*id, key, prop.clone())?;
+            }
+        }
+        txn.commit()?;
+    }
+    Ok(updates.len())
+}
+
+/// Whose rollout record `ops deploys` reads.
+#[cfg(feature = "digest")]
+pub use dr_strange_llm::DeployFormat;
+
+/// What a deploy import reads, and what it is told that the record does not say.
+#[cfg(feature = "digest")]
+#[derive(Debug, Clone)]
+pub struct DeployImport {
+    /// The export to read; `-` for standard input.
+    pub from: String,
+    /// Whose record it is.
+    pub format: DeployFormat,
+    /// The environment a Kubernetes export was taken in, which it does not name.
+    pub environment: Option<String>,
+    /// The GitLab project the deployments belong to, which they do not name.
+    pub project: Option<String>,
+    /// The workload a forge deployment rolled out, which it does not name.
+    pub workload: Option<String>,
+}
+
+/// Import rollouts into the ops plane beside the code one (`arch/10-ops.md` §6).
+///
+/// Pulled, never pushed: this reads an export someone took, and is safe to run
+/// on a schedule because every event's key is its source's own identity.
+#[cfg(feature = "digest")]
+pub fn ops_deploys(
+    db: &Database,
+    import: &DeployImport,
+    code_plane: &str,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let text = read_export(&import.from)?;
+    let what = dr_strange_llm::DeployImport {
+        format: import.format,
+        environment: import.environment.clone(),
+        project: import.project.clone(),
+        workload: import.workload.clone(),
+    };
+    let imported = dr_strange_llm::import_deploys(db, code_plane, &what, &text, apply)?;
+    out.write_all(imported.render().as_bytes())?;
+    Ok(())
+}
+
+/// The export `--from` names, or standard input for `-`.
+#[cfg(feature = "digest")]
+fn read_export(from: &str) -> Result<String> {
+    if from == "-" {
+        std::io::read_to_string(std::io::stdin()).context("reading standard input")
+    } else {
+        std::fs::read_to_string(from).with_context(|| format!("reading {from}"))
+    }
+}
+
+/// The running drsg `ops deploys --server` hands its import to.
+#[cfg(feature = "digest")]
+pub struct DeployServer<'a> {
+    /// Where it is, as `http://host:port`.
+    pub url: &'a str,
+    /// The token it is called with.
+    pub token: Option<&'a str>,
+    /// How the call is routed: the proxy and address guard the config names.
+    pub net: &'a dr_strange_web::fetch::Network,
+}
+
+/// [`ops_deploys`] run by a server through `ops.deploys`, for the database a
+/// running drsg holds and the CLI cannot open; prints what the server read.
+#[cfg(feature = "digest")]
+pub fn ops_deploys_on(
+    server: &DeployServer<'_>,
+    import: &DeployImport,
+    code_plane: &str,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let params = json!({
+        "plane": code_plane,
+        "format": import.format,
+        "export": read_export(&import.from)?,
+        "environment": import.environment,
+        "project": import.project,
+        "workload": import.workload,
+        "apply": apply,
+    });
+    let answer =
+        dr_strange_web::attach::call(server.net, server.url, server.token, "ops.deploys", params)
+            .map_err(|e| anyhow!("{e}"))?;
+    let text = answer["text"]
+        .as_str()
+        .ok_or_else(|| anyhow!("{} answered ops.deploys without its text", server.url))?;
+    out.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+/// A loopback drsg that answers one call with `reply`, keeping the request
+/// as it arrived — head and body — for the test to read.
+#[cfg(all(test, feature = "digest"))]
+pub(crate) fn one_call_server(reply: String) -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{BufReader, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let (mut request, mut len) = (String::new(), 0usize);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            request.push_str(&line);
+        }
+        let mut body = vec![0u8; len];
+        reader.read_exact(&mut body).unwrap();
+        request.push_str(&String::from_utf8(body).unwrap());
+        let mut stream = &stream;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        request
+    });
+    (url, served)
 }
 
 /// The ops readers' facts, into the plane beside the code one.
@@ -5327,6 +5500,264 @@ mod tests {
             .collect();
         assert!(keys.contains(&"prod/Service/gateway".to_string()));
         assert!(keys.contains(&"observed/checkout".to_string()));
+
+        let edges = edge_count(&db);
+        let again = cap(|o| {
+            ops_traces(
+                &db,
+                TraceSource::File(export.display().to_string()),
+                "code",
+                true,
+                o,
+            )
+        });
+        assert!(
+            again.contains("1 CALLS edge(s) already recorded, updated to this read"),
+            "{again}"
+        );
+        assert!(again.contains("wrote 0 node(s), 0 edge(s)"), "{again}");
+        assert_eq!(
+            edge_count(&db),
+            edges,
+            "a dependency read twice is one edge"
+        );
+        let _ = std::fs::remove_file(&export);
+    }
+
+    /// A Kubernetes export: two rollouts of one Deployment.
+    #[cfg(feature = "digest")]
+    const ROLLOUTS: &str = r#"{"kind": "List", "items": [
+      {"kind": "ReplicaSet",
+       "metadata": {"name": "api-b", "namespace": "shop",
+         "annotations": {"deployment.kubernetes.io/revision": "2"},
+         "labels": {"pod-template-hash": "b"},
+         "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": true}]},
+       "spec": {"replicas": 1, "template": {"spec": {"containers": [{"image": "ghcr.io/acme/api:sha-2a2b2c2"}]}}},
+       "status": {"readyReplicas": 1}},
+      {"kind": "ReplicaSet",
+       "metadata": {"name": "api-a", "namespace": "shop",
+         "annotations": {"deployment.kubernetes.io/revision": "1"},
+         "labels": {"pod-template-hash": "a"},
+         "ownerReferences": [{"kind": "Deployment", "name": "api", "controller": true}]},
+       "spec": {"replicas": 0, "template": {"spec": {"containers": [{"image": "ghcr.io/acme/api:sha-1a1b1c1"}]}}}}
+    ]}"#;
+
+    /// An ops plane declaring `shop/Deployment/api`.
+    #[cfg(feature = "digest")]
+    fn declaring_api() -> Database {
+        let db = Database::in_memory().unwrap();
+        db.create_plane("code", Properties::new()).unwrap();
+        db.create_plane("code_ops", Properties::new()).unwrap();
+        let plane = db.plane("code_ops").unwrap();
+        let mut txn = plane.write().unwrap();
+        txn.create_node_with_key("shop/Deployment/api", &["Workload"], Properties::new())
+            .unwrap();
+        txn.commit().unwrap();
+        db
+    }
+
+    #[cfg(feature = "digest")]
+    fn deploy_import(from: &std::path::Path, format: DeployFormat) -> DeployImport {
+        DeployImport {
+            from: from.display().to_string(),
+            format,
+            environment: None,
+            project: None,
+            workload: None,
+        }
+    }
+
+    #[cfg(feature = "digest")]
+    fn count(db: &Database, label: &str) -> usize {
+        let plane = db.plane("code_ops").unwrap();
+        plane.query().scan_label(label).nodes().unwrap().len()
+    }
+
+    #[cfg(feature = "digest")]
+    fn edge_count(db: &Database) -> usize {
+        let plane = db.plane("code_ops").unwrap();
+        let nodes = plane.query().nodes().unwrap();
+        nodes
+            .iter()
+            .map(|n| plane.neighbors(n.id, Dir::Out, None).unwrap().len())
+            .sum()
+    }
+
+    #[test]
+    #[cfg(feature = "digest")]
+    fn ops_deploys_imports_a_kubernetes_export_and_a_second_import_changes_nothing() {
+        let db = declaring_api();
+        let export = temp_file("rollouts", ROLLOUTS);
+        let k8s = DeployImport {
+            environment: Some("prod".into()),
+            ..deploy_import(&export, DeployFormat::Kubernetes)
+        };
+
+        let dry = cap(|o| ops_deploys(&db, &k8s, "code", false, o));
+        assert!(
+            dry.contains("2 rollout(s) in 2 object(s); 0 of another kind, 0 with no owner"),
+            "{dry}"
+        );
+        assert!(
+            dry.contains("2 rollout event(s) — 2 onto a workload this tree declares"),
+            "{dry}"
+        );
+        assert!(
+            dry.contains("0 stated by the source, 2 from an image tag, 0 none"),
+            "{dry}"
+        );
+        assert!(
+            dry.contains("1 SUPERSEDES edge(s), 2 image(s) no manifest declares"),
+            "{dry}"
+        );
+        assert!(dry.contains("dry run"), "{dry}");
+        assert_eq!(count(&db, "DeployEvent"), 0, "a dry run wrote to the plane");
+
+        let applied = cap(|o| ops_deploys(&db, &k8s, "code", true, o));
+        assert!(applied.contains("wrote 4 node(s), 5 edge(s)"), "{applied}");
+        assert_eq!((count(&db, "DeployEvent"), count(&db, "Image")), (2, 2));
+
+        let edges = edge_count(&db);
+        let again = cap(|o| ops_deploys(&db, &k8s, "code", true, o));
+        assert!(again.contains("0 image(s) no manifest declares"), "{again}");
+        assert!(again.contains("5 edge(s) already recorded"), "{again}");
+        assert!(
+            again.contains("2 rollout(s) already recorded, 0 changed since and updated"),
+            "{again}"
+        );
+        assert!(again.contains("ops: no new node or edge"), "{again}");
+        assert_eq!(
+            (
+                count(&db, "DeployEvent"),
+                count(&db, "Image"),
+                edge_count(&db)
+            ),
+            (2, 2, edges),
+            "the same export imported twice writes the same facts"
+        );
+        let _ = std::fs::remove_file(&export);
+    }
+
+    #[test]
+    #[cfg(feature = "digest")]
+    fn ops_deploys_joins_a_forge_deployment_to_the_workload_it_is_told() {
+        let db = declaring_api();
+        let rest = r#"[{"id": 7, "url": "https://api.github.com/repos/acme/shop/deployments/7",
+            "sha": "c89b898c288e42dbd2a4c6250807b3b2b7044c3c", "environment": "production"}]"#;
+        let export = temp_file("github", rest);
+        let github = DeployImport {
+            workload: Some("shop/Deployment/api".into()),
+            ..deploy_import(&export, DeployFormat::GitHub)
+        };
+
+        let out = cap(|o| ops_deploys(&db, &github, "code", true, o));
+        assert!(out.contains("1 GitHub deployment(s)"), "{out}");
+        assert!(out.contains("the REST list carries no status"), "{out}");
+        assert!(
+            out.contains("1 onto a workload this tree declares"),
+            "{out}"
+        );
+        assert!(out.contains("1 stated by the source"), "{out}");
+        let _ = std::fs::remove_file(&export);
+    }
+
+    #[cfg(feature = "digest")]
+    #[test]
+    fn ops_deploys_on_a_server_sends_the_export_and_prints_what_it_read() {
+        let printed = "deploys: 2 rollout(s) in 2 object(s)\nops: wrote 4 node(s), 5 edge(s)\n";
+        let reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"text": printed}});
+        let (url, served) = one_call_server(reply.to_string());
+        let export = temp_file("remote-rollouts", ROLLOUTS);
+        let k8s = DeployImport {
+            environment: Some("prod".into()),
+            ..deploy_import(&export, DeployFormat::Kubernetes)
+        };
+        let net = dr_strange_web::fetch::Network::direct();
+        let server = DeployServer {
+            url: &url,
+            token: Some("t0ken"),
+            net: &net,
+        };
+
+        let out = cap(|o| ops_deploys_on(&server, &k8s, "code", true, o));
+        assert_eq!(out, printed);
+        let request = served.join().unwrap();
+        assert!(request.starts_with("POST /rpc "), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer t0ken"),
+            "{request}"
+        );
+        let body: Value = serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
+        assert_eq!(body["method"], "ops.deploys");
+        let params = &body["params"];
+        assert_eq!(
+            (
+                &params["plane"],
+                &params["format"],
+                &params["environment"],
+                &params["apply"]
+            ),
+            (&json!("code"), &json!("k8s"), &json!("prod"), &json!(true))
+        );
+        assert_eq!(params["export"], ROLLOUTS, "the export is sent as read");
+        let _ = std::fs::remove_file(&export);
+    }
+
+    #[cfg(feature = "digest")]
+    #[test]
+    fn ops_deploys_on_a_server_reports_its_refusal() {
+        let reply = json!({"jsonrpc": "2.0", "id": 1,
+            "error": {"code": -32000, "message": "no plane named 'code'"}});
+        let (url, served) = one_call_server(reply.to_string());
+        let export = temp_file("remote-refused", ROLLOUTS);
+        let k8s = DeployImport {
+            environment: Some("prod".into()),
+            ..deploy_import(&export, DeployFormat::Kubernetes)
+        };
+        let net = dr_strange_web::fetch::Network::direct();
+        let server = DeployServer {
+            url: &url,
+            token: None,
+            net: &net,
+        };
+
+        let err = cap_err(|o| ops_deploys_on(&server, &k8s, "code", true, o));
+        assert!(err.contains("no plane named 'code'"), "{err}");
+        assert!(
+            !served
+                .join()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("authorization:"),
+            "no token, no header"
+        );
+        let _ = std::fs::remove_file(&export);
+    }
+
+    #[test]
+    #[cfg(feature = "digest")]
+    fn ops_deploys_asks_for_what_an_export_does_not_say() {
+        let db = declaring_api();
+        let export = temp_file("rollouts-refused", ROLLOUTS);
+        let refused = |i: DeployImport| {
+            let mut sink = Vec::new();
+            format!(
+                "{:#}",
+                ops_deploys(&db, &i, "code", false, &mut sink).unwrap_err()
+            )
+        };
+
+        let k8s = deploy_import(&export, DeployFormat::Kubernetes);
+        assert!(refused(k8s.clone()).contains("give the environment"));
+        let told = DeployImport {
+            environment: Some("prod".into()),
+            workload: Some("shop/Deployment/api".into()),
+            ..k8s
+        };
+        assert!(refused(told).contains("names its own workload"));
+        assert!(refused(deploy_import(&export, DeployFormat::GitLab)).contains("give the project"));
         let _ = std::fs::remove_file(&export);
     }
 

@@ -226,6 +226,16 @@ typedef struct {
 struct json_object *drsg_digest_write(drsg_client *c, const char *plane, struct json_object *nodes, const drsg_digest_write_opts *opts, drsg_error *err);
 
 typedef struct {
+    const char *environment;
+    const char *project;
+    const char *workload;
+    const int *apply;
+} drsg_ops_deploys_opts;
+
+/* Import a rollout export into `<plane>_ops`, as `drsg ops deploys` does: one `DeployEvent` per rollout, joined to its workload, its images and the rollout it replaced. A dry run unless `apply`; importing the same export twice writes nothing new, and a rollout already recorded takes the status its source changed. Write-gated; creates the ops plane when the tree declared none. (access: write) */
+struct json_object *drsg_ops_deploys(drsg_client *c, const char *plane, const char *format, const char *export, const drsg_ops_deploys_opts *opts, drsg_error *err);
+
+typedef struct {
     const char *key;
     struct json_object *labels;
     struct json_object *properties;

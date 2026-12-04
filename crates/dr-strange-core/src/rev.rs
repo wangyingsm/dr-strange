@@ -5,7 +5,8 @@ use crate::api::PlaneHandle;
 use crate::compact::{day, prop_bool, prop_int, prop_str};
 use crate::error::Result;
 use crate::time::{date_end_of_day, rfc3339_to_epoch_ms};
-use crate::types::{Dir, NodeRecord, PropValue};
+use crate::types::{Dir, NodeId, NodeRecord, PropValue};
+use ahash::{AHashMap, AHashSet};
 
 /// Shortest hex prefix accepted as an abbreviated sha, git's own minimum.
 const MIN_PREFIX: usize = 4;
@@ -381,6 +382,35 @@ impl Walker<'_, '_> {
         Ok(Found::One(node))
     }
 
+    /// `start` and every commit it reaches along `PARENT` in `dir` — `Out` for ancestors, `In`
+    /// for descendants — up to `cap`; `true` when the cap stopped it.
+    fn reach(
+        &self,
+        start: NodeRecord,
+        dir: Dir,
+        cap: usize,
+    ) -> Result<(AHashMap<NodeId, NodeRecord>, bool)> {
+        let mut seen = AHashMap::new();
+        let mut queue = vec![start];
+        while let Some(node) = queue.pop() {
+            if seen.contains_key(&node.id) {
+                continue;
+            }
+            if seen.len() == cap {
+                return Ok((seen, true));
+            }
+            for nb in self.plane.neighbors(node.id, dir, Some("PARENT"))? {
+                if !seen.contains_key(&nb.node)
+                    && let Some(next) = self.plane.node(nb.node)?
+                {
+                    queue.push(next);
+                }
+            }
+            seen.insert(node.id, node);
+        }
+        Ok((seen, false))
+    }
+
     /// `node`'s parent number `order`, counting from 1, when the plane holds it.
     fn parent(&self, node: &NodeRecord, order: u32) -> Result<Option<NodeRecord>> {
         for nb in self.plane.neighbors(node.id, Dir::Out, Some("PARENT"))? {
@@ -391,6 +421,137 @@ impl Walker<'_, '_> {
         }
         Ok(None)
     }
+}
+
+/// How a later commit stands to an earlier one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// They are the same commit.
+    Same,
+    /// The later descends from the earlier: a step forward.
+    Forward,
+    /// The earlier descends from the later: a step back.
+    Rollback,
+    /// Neither descends from the other.
+    Diverged,
+}
+
+/// The commits that separate two commits of one history, newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Between {
+    /// Reachable from the later commit and not from the earlier.
+    pub ahead: Vec<CommitRef>,
+    /// Reachable from the earlier commit and not from the later.
+    pub behind: Vec<CommitRef>,
+    /// A walk stopped at its cap, so both lists may overstate.
+    pub capped: bool,
+}
+
+impl Between {
+    /// How the later commit stands to the earlier one.
+    pub fn direction(&self) -> Direction {
+        match (self.ahead.is_empty(), self.behind.is_empty()) {
+            (true, true) => Direction::Same,
+            (false, true) => Direction::Forward,
+            (true, false) => Direction::Rollback,
+            (false, false) => Direction::Diverged,
+        }
+    }
+}
+
+/// How measuring the commits between two shas ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BetweenAnswer {
+    /// Both commits are in the plane.
+    Found(Between),
+    /// One is not; the text says which.
+    None(String),
+}
+
+/// The commits `later ^earlier` and `earlier ^later` over a history plane's `PARENT` edges.
+pub fn between(history: &PlaneHandle<'_>, earlier: &Sha, later: &Sha) -> Result<BetweenAnswer> {
+    between_capped(history, earlier, later, WALK_CAP)
+}
+
+/// [`between`], with each ancestor walk stopped after `cap` commits.
+fn between_capped(
+    history: &PlaneHandle<'_>,
+    earlier: &Sha,
+    later: &Sha,
+    cap: usize,
+) -> Result<BetweenAnswer> {
+    let walker = Walker {
+        plane: history,
+        head_hint: None,
+    };
+    let (from, to) = match (
+        walker.commit(earlier.as_str())?,
+        walker.commit(later.as_str())?,
+    ) {
+        (Found::One(from), Found::One(to)) => (from, to),
+        (Found::None(why), _) | (_, Found::None(why)) => return Ok(BetweenAnswer::None(why)),
+        _ => unreachable!("a full sha names at most one commit"),
+    };
+    let (old, old_capped) = walker.reach(from, Dir::Out, cap)?;
+    let (new, new_capped) = walker.reach(to, Dir::Out, cap)?;
+    let only = |a: &AHashMap<NodeId, NodeRecord>, b: &AHashMap<NodeId, NodeRecord>| {
+        let mut out: Vec<&NodeRecord> = a
+            .iter()
+            .filter(|(id, _)| !b.contains_key(id))
+            .map(|(_, n)| n)
+            .collect();
+        out.sort_by_key(|n| std::cmp::Reverse(prop_int(&n.properties, "committed_ts")));
+        out.into_iter().map(commit_ref).collect()
+    };
+    Ok(BetweenAnswer::Found(Between {
+        ahead: only(&new, &old),
+        behind: only(&old, &new),
+        capped: old_capped || new_capped,
+    }))
+}
+
+/// The commits that descend from one commit, itself included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Descendants {
+    /// Their full shas.
+    pub shas: AHashSet<String>,
+    /// The walk stopped at its cap, so a commit missing here may still descend.
+    pub capped: bool,
+}
+
+impl Descendants {
+    /// Whether `sha` descends from the commit, or is it.
+    pub fn contains(&self, sha: &Sha) -> bool {
+        self.shas.contains(sha.as_str())
+    }
+}
+
+/// Every commit `sha` is an ancestor of, over `PARENT` edges; `None` when the plane lacks `sha`.
+pub fn descendants(history: &PlaneHandle<'_>, sha: &Sha) -> Result<Option<Descendants>> {
+    descendants_capped(history, sha, WALK_CAP)
+}
+
+/// [`descendants`], with the walk stopped after `cap` commits.
+fn descendants_capped(
+    history: &PlaneHandle<'_>,
+    sha: &Sha,
+    cap: usize,
+) -> Result<Option<Descendants>> {
+    let walker = Walker {
+        plane: history,
+        head_hint: None,
+    };
+    let Found::One(start) = walker.commit(sha.as_str())? else {
+        return Ok(None);
+    };
+    let (seen, capped) = walker.reach(start, Dir::In, cap)?;
+    Ok(Some(Descendants {
+        shas: seen
+            .values()
+            .filter_map(|n| prop_str(&n.properties, "sha").map(str::to_string))
+            .collect(),
+        capped,
+    }))
 }
 
 fn commit_ref(node: &NodeRecord) -> CommitRef {
@@ -640,6 +801,71 @@ mod tests {
         assert!(why_not(&db, "1970-01-01T00:10:00Z").contains("begins at 111111111111"));
     }
 
+    fn between_of(db: &Database, earlier: &str, later: &str, cap: usize) -> BetweenAnswer {
+        let plane = db.plane("repo_git").unwrap();
+        let sha = |s: &str| Sha::parse(s).unwrap();
+        between_capped(&plane, &sha(earlier), &sha(later), cap).unwrap()
+    }
+
+    fn shas(commits: &[CommitRef]) -> Vec<&str> {
+        commits.iter().map(|c| c.sha.as_str()).collect()
+    }
+
+    fn found(answer: BetweenAnswer) -> Between {
+        match answer {
+            BetweenAnswer::Found(b) => b,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn between_names_the_commits_a_step_forward_brings_in_through_every_parent() {
+        let db = repo(true);
+        let b = found(between_of(&db, MID, MERGE, WALK_CAP));
+        assert_eq!(
+            shas(&b.ahead),
+            [MERGE, TOP, SIDE],
+            "newest first, the merged side included"
+        );
+        assert!(b.behind.is_empty());
+        assert!(!b.capped);
+        assert_eq!(b.direction(), Direction::Forward);
+    }
+
+    #[test]
+    fn between_reads_a_step_back_as_a_rollback() {
+        let db = repo(true);
+        let b = found(between_of(&db, MERGE, MID, WALK_CAP));
+        assert!(b.ahead.is_empty());
+        assert_eq!(shas(&b.behind), [MERGE, TOP, SIDE]);
+        assert_eq!(b.direction(), Direction::Rollback);
+    }
+
+    #[test]
+    fn between_counts_both_sides_of_a_divergence() {
+        let db = repo(true);
+        let b = found(between_of(&db, TOP, LOST, WALK_CAP));
+        assert_eq!(shas(&b.ahead), [LOST]);
+        assert_eq!(shas(&b.behind), [TOP, MID]);
+        assert_eq!(b.direction(), Direction::Diverged);
+        assert_eq!(
+            found(between_of(&db, TOP, TOP, WALK_CAP)).direction(),
+            Direction::Same
+        );
+    }
+
+    #[test]
+    fn between_says_which_commit_the_plane_lacks_and_when_a_walk_was_cut_short() {
+        let db = repo(true);
+        let absent = "0".repeat(40);
+        match between_of(&db, MID, &absent, WALK_CAP) {
+            BetweenAnswer::None(why) => assert!(why.contains("not in this history plane"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let b = found(between_of(&db, ROOT, MERGE, 2));
+        assert!(b.capped);
+    }
+
     #[test]
     fn the_header_names_the_commit_and_what_led_to_it() {
         let db = repo(true);
@@ -663,5 +889,38 @@ mod tests {
         assert!(commit_header(&dated, "1970-01-01").contains(utc));
         assert!(commit_header(&dated, "origin/main@{1970-01-01}~1").contains(utc));
         assert!(!commit_header(&dated, "1970-01-01T00:58:20Z").contains("UTC"));
+    }
+
+    #[test]
+    fn descendants_reach_every_line_that_carries_a_commit() {
+        let db = repo(true);
+        let plane = db.plane("repo_git").unwrap();
+        let d = descendants(&plane, &Sha::parse(MID).unwrap())
+            .unwrap()
+            .unwrap();
+        let mut got: Vec<&str> = d.shas.iter().map(String::as_str).collect();
+        got.sort_unstable();
+        let mut want = vec![MID, TOP, SIDE, MERGE];
+        want.sort_unstable();
+        assert_eq!(
+            got, want,
+            "the merged side included, the rewritten-away line not"
+        );
+        assert!(!d.capped);
+        assert!(d.contains(&Sha::parse(MERGE).unwrap()));
+        assert!(!d.contains(&Sha::parse(ROOT).unwrap()));
+    }
+
+    #[test]
+    fn descendants_say_when_the_cap_stopped_them_and_when_the_commit_is_absent() {
+        let db = repo(true);
+        let plane = db.plane("repo_git").unwrap();
+        let capped = descendants_capped(&plane, &Sha::parse(ROOT).unwrap(), 2)
+            .unwrap()
+            .unwrap();
+        assert!(capped.capped);
+        assert_eq!(capped.shas.len(), 2);
+        let absent = Sha::parse(&"0".repeat(40)).unwrap();
+        assert_eq!(descendants(&plane, &absent).unwrap(), None);
     }
 }

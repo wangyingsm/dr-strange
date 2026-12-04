@@ -372,6 +372,8 @@ pub trait IdFilter {
     fn contains(&self, id: u64) -> bool;
 }
 
+/// The tests' filter. Production builds none yet; the first that does implements this for `AHashSet<u64>`.
+#[cfg(test)]
 impl IdFilter for std::collections::HashSet<u64> {
     fn contains(&self, id: u64) -> bool {
         std::collections::HashSet::contains(self, &id)

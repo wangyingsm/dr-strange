@@ -49,7 +49,19 @@ pub use preprocess::{
 };
 /// Folding traced spans into service dependencies — see [`preprocess::traces`].
 pub use preprocess::{
-    DeclaredAs, Span, TracedServices, declared_services, fold_traces, openobserve, otlp,
+    DeclaredAs, Span, TracedServices, declared_services, fold_traces, merge_calls, openobserve,
+    otlp,
+};
+/// Folding rollouts into `DeployEvent` nodes — see [`preprocess::deploys`].
+pub use preprocess::{
+    DeclaredForDeploys, DeployEvent, DeployEventId, DeployReport, DeploySource, DeployStatus,
+    FoldedDeploys, WorkloadMatch, WorkloadRef, declared_for_deploys, fold_deploys,
+    github_deployments, gitlab_deployments, k8s_rollouts, merge_deploy_event,
+    update_recorded_deploys,
+};
+/// Importing a rollout export, from its text to the ops plane — see [`preprocess::deploys::import`].
+pub use preprocess::{
+    DeployFormat, DeployImport, DeployRead, DeployWritten, ImportedDeploys, import_deploys,
 };
 #[cfg(feature = "plugins")]
 pub use preprocess::{
@@ -58,8 +70,8 @@ pub use preprocess::{
 };
 /// Writing a tree's ops facts beside its code — see [`preprocess::ops`].
 pub use preprocess::{
-    OPS_PLANE_SUFFIX, OPS_PLUGINS, drop_dangling_ops, ops_facts, ops_plane_name, take_ops,
-    take_ops_facts,
+    OPS_PLANE_SUFFIX, OPS_PLUGINS, drop_dangling_ops, ops_facts, ops_plane_name, recorded_ops_edge,
+    take_ops, take_ops_facts,
 };
 /// Reading a repository's history beside its code — see [`preprocess::repo`].
 pub use preprocess::{PLANE_SUFFIX as GIT_PLANE_SUFFIX, REPO_PLUGIN, plane_name as git_plane_name};

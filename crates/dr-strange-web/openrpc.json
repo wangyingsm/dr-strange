@@ -2,7 +2,7 @@
   "openrpc": "1.2.6",
   "info": {
     "title": "dr-strange JSON-RPC",
-    "version": "2.34.0",
+    "version": "2.35.0",
     "description": "The wire protocol served by `drsg serve` (arch/08). Every method maps 1:1 to the core API. This document is the source of truth for the language SDKs and doubles as the RPC reference; the server returns it verbatim from `rpc.discover`.\n\nAuth: the whole surface is authenticated. Send the shared token as `Authorization: Bearer <DRSG_TOKEN>` over HTTP (or `?token=` on the WebSocket). With no token configured on the server, only the same-origin browser UI may call it. An unauthenticated call fails with error code -32001.\n\nEach method carries an `x-access` tag (read | write | admin): the tier a scoped key would need. Under the single shared token all three tiers require the same token.\n\nA write may fail with -32002 when it waited out `[server] write_timeout_secs` for the single writer slot, which one long import or digest can hold. It is the one error worth retrying unchanged: nothing was attempted and the request was not wrong.",
     "x-error-codes": {
       "-32700": "parse error",
@@ -1634,6 +1634,102 @@
               "items": {
                 "type": "string"
               }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "ops.deploys",
+      "summary": "Import a rollout export into `<plane>_ops`, as `drsg ops deploys` does: one `DeployEvent` per rollout, joined to its workload, its images and the rollout it replaced. A dry run unless `apply`; importing the same export twice writes nothing new, and a rollout already recorded takes the status its source changed. Write-gated; creates the ops plane when the tree declared none.",
+      "x-access": "write",
+      "params": [
+        {
+          "name": "plane",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "The code plane; the rollouts land in the ops plane beside it."
+        },
+        {
+          "name": "format",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "k8s",
+              "github",
+              "gitlab",
+              "generic"
+            ]
+          },
+          "description": "Whose record the export is: `kubectl get rs,controllerrevisions -A -o json`, GitHub deployments (GraphQL or REST), GitLab deployments, or `generic` — records a pipeline writes itself, `{id, workload, environment, commit?, status?, at?, images?, sequence?, cause?}`, one object, an array, or one per line."
+        },
+        {
+          "name": "export",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "The export's text."
+        },
+        {
+          "name": "environment",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "`k8s` only, and required there: the environment the export was taken in."
+        },
+        {
+          "name": "project",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "`gitlab` only, and required there: the project path, `group/name`."
+        },
+        {
+          "name": "workload",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "`github`/`gitlab` only: the workload these deployments rolled out, as its key `<ns>/<kind>/<name>`."
+        },
+        {
+          "name": "apply",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "default": false
+          },
+          "description": "Write the result; a dry run otherwise."
+        }
+      ],
+      "result": {
+        "name": "imported",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "plane": {
+              "type": "string"
+            },
+            "read": {
+              "type": "object"
+            },
+            "folded": {
+              "type": "object"
+            },
+            "written": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
             }
           }
         }
