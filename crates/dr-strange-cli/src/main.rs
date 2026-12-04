@@ -2753,6 +2753,51 @@ mod tests {
         Ok(String::from_utf8(out).expect("verbs print UTF-8"))
     }
 
+    /// `ops deploys --server` hands the export to the server and never opens
+    /// `--db`, which a running server would hold locked.
+    #[cfg(feature = "digest")]
+    #[test]
+    fn ops_deploys_with_a_server_dispatches_to_it_and_leaves_the_db_alone() {
+        let printed = "deploys: 1 rollout record(s)\n";
+        let reply = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"text": printed}});
+        let (url, served) = commands::one_call_server(reply.to_string());
+        let record = unique_db("record").with_extension("json");
+        std::fs::write(
+            &record,
+            r#"{"id": 7, "workload": "vm/billing", "environment": "prod"}"#,
+        )
+        .unwrap();
+        let db = unique_db("never-opened").join("graph.drsg");
+
+        let out = drsg(
+            &db,
+            &[
+                "ops",
+                "deploys",
+                "--from",
+                &record.display().to_string(),
+                "--format",
+                "generic",
+                "--plane",
+                "shop",
+                "--server",
+                &url,
+                "--apply",
+            ],
+        )
+        .expect("the import through the server");
+
+        assert_eq!(out, printed);
+        let request = served.join().unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
+        assert_eq!(body["method"], "ops.deploys");
+        assert_eq!(body["params"]["format"], "generic");
+        assert_eq!(body["params"]["plane"], "shop");
+        assert!(!db.exists(), "--server opened the local database");
+        let _ = std::fs::remove_file(&record);
+    }
+
     /// A session over one database: the read verbs, in the order a reader
     /// would reach for them, each against what the one before it wrote.
     ///

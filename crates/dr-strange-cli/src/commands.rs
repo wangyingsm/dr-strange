@@ -4730,6 +4730,42 @@ pub fn ops_deploys_on(
     Ok(())
 }
 
+/// A loopback drsg that answers one call with `reply`, keeping the request
+/// as it arrived — head and body — for the test to read.
+#[cfg(all(test, feature = "digest"))]
+pub(crate) fn one_call_server(reply: String) -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{BufReader, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let (mut request, mut len) = (String::new(), 0usize);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            request.push_str(&line);
+        }
+        let mut body = vec![0u8; len];
+        reader.read_exact(&mut body).unwrap();
+        request.push_str(&String::from_utf8(body).unwrap());
+        let mut stream = &stream;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        request
+    });
+    (url, served)
+}
+
 /// The ops readers' facts, into the plane beside the code one.
 ///
 /// Nothing asked for this plane, so it is created only when there is something
@@ -5623,42 +5659,6 @@ mod tests {
         );
         assert!(out.contains("1 stated by the source"), "{out}");
         let _ = std::fs::remove_file(&export);
-    }
-
-    /// A loopback drsg that answers one call with `reply`, keeping the request
-    /// as it arrived — head and body — for the test to read.
-    #[cfg(feature = "digest")]
-    fn one_call_server(reply: String) -> (String, std::thread::JoinHandle<String>) {
-        use std::io::{BufReader, Read};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let served = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&stream);
-            let (mut request, mut len) = (String::new(), 0usize);
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    len = v.trim().parse().unwrap();
-                }
-                request.push_str(&line);
-            }
-            let mut body = vec![0u8; len];
-            reader.read_exact(&mut body).unwrap();
-            request.push_str(&String::from_utf8(body).unwrap());
-            let mut stream = &stream;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            request
-        });
-        (url, served)
     }
 
     #[cfg(feature = "digest")]
