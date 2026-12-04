@@ -308,6 +308,11 @@ of the input forces:
   routinely in a line, a file or a window this read does not hold. Those spans
   are counted and the edge set is stated as a lower bound by exactly that many
   — the same note `affected` carries, for the same reason.
+- **A dependency read again is one edge, set by the latest read.** No span
+  carries an identity a second read could be matched on, so a re-read file and
+  the next window of a schedule cannot be told apart. Summing would count the
+  first twice; so `calls` and `errors` are the latest sample's, and
+  `first_seen` / `last_seen` widen to cover every read.
 
 Where it comes from is the host's business, not a parser's: §1 keeps runtime
 state out of a plugin because it needs credentials and is stale when read. Two
@@ -335,7 +340,11 @@ runtime coupling §1 keeps out. The command is meant to run unattended — a
 step after the deploy job, or a schedule — and it can, because it is
 **idempotent**: an event's key is the source's own identity (§3), so an
 export imported twice writes the same nodes, and only a property the source
-changed (`in_progress` to `succeeded`) differs.
+changed (`in_progress` to `succeeded`) differs. A rollout the plane already
+holds is updated in place with what changed, and no edge is drawn twice. One
+exception keeps a weaker record from undoing a stronger one: `unknown` never
+replaces a status already known, since GitHub's REST list carries none and
+would otherwise reset every rollout a GraphQL import recorded.
 
 **Revision rules.** An event's `revision` is what the source stated, and
 `matched_by` says how it was obtained. In order of preference:

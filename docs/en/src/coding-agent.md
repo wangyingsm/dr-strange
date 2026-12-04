@@ -230,7 +230,8 @@ rollout — a Kubernetes export of ReplicaSets and ControllerRevisions, or the
 deployments a GitHub or GitLab project lists — as one `DeployEvent` per
 rollout, chained newest to oldest per environment and workload. It is pulled,
 never pushed: drsg holds no credential to a cluster or a forge, and the
-import is idempotent, so it can run after every deploy job. A rollout's
+import is idempotent, so it can run after every deploy job; a later import
+updates the status of a rollout already recorded. A rollout's
 revision is the one its source stated, else the one its image tag carries,
 and never one inferred from time. `deployed` then reads the record in both
 directions. A workload lists its rollouts with the commits each shipped —
