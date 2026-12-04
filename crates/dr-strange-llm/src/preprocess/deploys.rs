@@ -6,6 +6,7 @@
 //! the nodes and edges the ops plane keeps. Nothing here reads a file or the
 //! network: the readers do, and the CLI decides when.
 
+pub mod generic;
 pub mod github;
 pub mod gitlab;
 pub mod import;
@@ -46,6 +47,8 @@ pub enum Source {
     GitHub,
     /// A GitLab deployment.
     GitLab,
+    /// A record a pipeline wrote itself.
+    Generic,
 }
 
 impl Source {
@@ -55,6 +58,7 @@ impl Source {
             Source::Kubernetes => "k8s",
             Source::GitHub => "github",
             Source::GitLab => "gitlab",
+            Source::Generic => "generic",
         }
     }
 }

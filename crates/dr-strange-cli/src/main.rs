@@ -975,6 +975,8 @@ enum DeployFormatArg {
     Github,
     /// `glab api --paginate projects/GROUP%2FNAME/deployments`.
     Gitlab,
+    /// Records a pipeline writes itself: `{id, workload, environment, commit, status, at}`.
+    Generic,
 }
 
 #[cfg(feature = "digest")]
@@ -984,6 +986,7 @@ impl From<DeployFormatArg> for commands::DeployFormat {
             DeployFormatArg::K8s => commands::DeployFormat::Kubernetes,
             DeployFormatArg::Github => commands::DeployFormat::GitHub,
             DeployFormatArg::Gitlab => commands::DeployFormat::GitLab,
+            DeployFormatArg::Generic => commands::DeployFormat::Generic,
         }
     }
 }

@@ -65,6 +65,11 @@ fn an_import_asks_for_what_its_record_does_not_say() {
         ..k8s(None)
     };
     assert!(refusal(&db, &gitlab, "[]").contains("give the project"));
+    let generic = Import {
+        format: Format::Generic,
+        ..k8s(Some("prod"))
+    };
+    assert!(refusal(&db, &generic, "[]").contains("names its own environment"));
 }
 
 #[test]

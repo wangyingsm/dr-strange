@@ -9,7 +9,9 @@ use dr_strange_core::compact::ops_plane_name;
 use dr_strange_core::{Database, Properties};
 use serde::{Deserialize, Serialize};
 
-use super::{Event, Report, WorkloadMatch, WorkloadRef, declared, fold, github, gitlab, k8s};
+use super::{
+    Event, Report, WorkloadMatch, WorkloadRef, declared, fold, generic, github, gitlab, k8s,
+};
 use crate::digest::DigestResult;
 use crate::preprocess::ops::{drop_dangling, recorded_edge};
 
@@ -25,6 +27,9 @@ pub enum Format {
     /// GitLab deployments: `glab api projects/…/deployments`.
     #[serde(rename = "gitlab")]
     GitLab,
+    /// Records a pipeline writes itself, for a target that keeps none.
+    #[serde(rename = "generic")]
+    Generic,
 }
 
 /// What an import reads, and what it is told that the record does not say.
@@ -199,6 +204,17 @@ fn read(what: &Import, text: &str) -> Result<(Vec<Event>, Read)> {
             )?;
             gitlab::read(text, project)?
         }
+        Format::Generic => {
+            let told = [
+                ("environment", &what.environment),
+                ("project", &what.project),
+                ("workload", &what.workload),
+            ];
+            if let Some((name, _)) = told.iter().find(|(_, v)| v.is_some()) {
+                bail!("a generic record names its own {name} — do not give one");
+            }
+            generic::read(text)?
+        }
     };
     read.events = events.len();
     Ok((events, read))
@@ -264,6 +280,7 @@ impl Imported {
             ),
             Format::GitHub => writeln!(s, "deploys: {} GitHub deployment(s)", r.events),
             Format::GitLab => writeln!(s, "deploys: {} GitLab deployment(s)", r.events),
+            Format::Generic => writeln!(s, "deploys: {} rollout record(s)", r.events),
         };
         if r.with_status == Some(false) {
             let _ = writeln!(

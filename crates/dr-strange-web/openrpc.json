@@ -1660,10 +1660,11 @@
             "enum": [
               "k8s",
               "github",
-              "gitlab"
+              "gitlab",
+              "generic"
             ]
           },
-          "description": "Whose record the export is: `kubectl get rs,controllerrevisions -A -o json`, GitHub deployments (GraphQL or REST), or GitLab deployments."
+          "description": "Whose record the export is: `kubectl get rs,controllerrevisions -A -o json`, GitHub deployments (GraphQL or REST), GitLab deployments, or `generic` — records a pipeline writes itself, `{id, workload, environment, commit?, status?, at?, images?, sequence?, cause?}`, one object, an array, or one per line."
         },
         {
           "name": "export",
