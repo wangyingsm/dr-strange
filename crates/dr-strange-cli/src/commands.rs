@@ -5464,6 +5464,7 @@ mod tests {
     #[cfg(feature = "digest")]
     fn declaring_api() -> Database {
         let db = Database::in_memory().unwrap();
+        db.create_plane("code", Properties::new()).unwrap();
         db.create_plane("code_ops", Properties::new()).unwrap();
         let plane = db.plane("code_ops").unwrap();
         let mut txn = plane.write().unwrap();

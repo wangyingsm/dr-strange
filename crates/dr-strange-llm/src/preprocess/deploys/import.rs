@@ -103,6 +103,8 @@ pub fn import(
     apply: bool,
 ) -> Result<Imported> {
     let (mut events, read) = read(what, text)?;
+    // A misspelt code plane must not mint a stray `<typo>_ops` beside it.
+    db.plane(code_plane)?;
     if let Some(key) = &what.workload {
         for e in events.iter_mut().filter(|e| e.workload.is_none()) {
             e.workload = Some(WorkloadRef {

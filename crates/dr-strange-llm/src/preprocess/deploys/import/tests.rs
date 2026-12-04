@@ -28,9 +28,16 @@ fn k8s(environment: Option<&str>) -> Import {
     }
 }
 
+/// A database holding the code plane `code` and nothing beside it.
+fn code_only() -> Database {
+    let db = Database::in_memory().unwrap();
+    db.create_plane("code", Properties::new()).unwrap();
+    db
+}
+
 /// An ops plane beside `code` declaring the workload the export rolls out.
 fn declaring_api() -> Database {
-    let db = Database::in_memory().unwrap();
+    let db = code_only();
     db.create_plane("code_ops", Properties::new()).unwrap();
     let plane = db.plane("code_ops").unwrap();
     let mut txn = plane.write().unwrap();
@@ -58,6 +65,20 @@ fn an_import_asks_for_what_its_record_does_not_say() {
         ..k8s(None)
     };
     assert!(refusal(&db, &gitlab, "[]").contains("give the project"));
+}
+
+#[test]
+fn a_code_plane_the_database_lacks_is_refused_and_nothing_is_created() {
+    let db = Database::in_memory().unwrap();
+    let message = format!(
+        "{:#}",
+        import(&db, "code", &k8s(Some("prod")), EXPORT, true).unwrap_err()
+    );
+    assert!(message.contains("code"), "{message}");
+    assert!(
+        db.plane("code_ops").is_err(),
+        "a stray ops plane was created"
+    );
 }
 
 #[test]
@@ -121,7 +142,7 @@ fn a_dry_run_writes_nothing_and_an_import_twice_writes_once() {
 
 #[test]
 fn an_import_into_a_tree_with_no_ops_plane_creates_one() {
-    let db = Database::in_memory().unwrap();
+    let db = code_only();
     let rest = r#"[{"id": 7, "url": "https://api.github.com/repos/acme/shop/deployments/7",
         "sha": "c89b898c288e42dbd2a4c6250807b3b2b7044c3c", "environment": "production"}]"#;
     let what = Import {

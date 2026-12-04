@@ -2044,6 +2044,7 @@ mod tests {
     #[test]
     fn ops_deploys_imports_an_export_into_the_plane_beside_the_code() {
         let db = Database::in_memory().unwrap();
+        db.create_plane("shop", Properties::new()).unwrap();
         let mut params = serde_json::json!({
             "plane": "shop", "format": "k8s", "export": ROLLOUT, "environment": "prod",
         });
@@ -2083,6 +2084,10 @@ mod tests {
             let resp = deploys(&db, params.clone());
             assert_eq!(resp["error"]["code"], -32602, "{params} → {resp}");
         }
+        // A code plane the store lacks is the store's answer, and mints no `_ops`.
+        let params = serde_json::json!({"plane": "shop", "format": "k8s", "export": ROLLOUT, "environment": "prod", "apply": true});
+        assert_eq!(deploys(&db, params)["error"]["code"], -32000);
+        assert!(db.plane("shop_ops").is_err());
     }
 
     // ---- auth gate --------------------------------------------------------

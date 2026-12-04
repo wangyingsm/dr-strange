@@ -1055,6 +1055,12 @@ async fn ops_deploys_takes_a_raw_export_and_answers_the_import() {
         .unwrap();
     assert_eq!(typo.status(), reqwest::StatusCode::BAD_REQUEST);
 
+    // A code plane the database lacks is the store's answer, not the server's fault.
+    let ghost = post("plane=ghost&format=k8s&environment=prod&apply=true")
+        .await
+        .unwrap();
+    assert_eq!(ghost.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+
     // No origin and no token is refused before anything is read.
     let anon = client
         .post(format!("{base}/ops/deploys?{q}"))
