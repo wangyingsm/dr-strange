@@ -51,7 +51,7 @@ use crate::storage::graph::{
 };
 use crate::storage::memory::{MemoryEngine, MemoryWriteTxn};
 #[cfg(feature = "native-backend")]
-use crate::storage::native::{NativeEngine, NativeWriteTxn};
+use crate::storage::native::{NativeEngine, NativeWriteTxn, WalRecovery};
 #[cfg(all(feature = "redb-backend", not(feature = "native-backend")))]
 use crate::storage::redb_backend::{RedbEngine, RedbWriteTxn};
 use crate::storage::vector::{IndexWidth, Metric};
@@ -626,8 +626,30 @@ impl Database {
     /// mirrors the native engine's own WAL.
     #[cfg(feature = "native-backend")]
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_read_only_with(path, WalRecovery::default())
+    }
+
+    /// [`Self::open`] on the native engine, choosing what a WAL damaged
+    /// before its end does to the open.
+    #[cfg(feature = "native-backend")]
+    pub fn open_with(path: impl AsRef<Path>, recovery: WalRecovery) -> Result<Self> {
         let path = path.as_ref();
-        let engine = Engine::Native(Box::new(NativeEngine::open_read_only(path)?));
+        let engine = Engine::Native(Box::new(NativeEngine::open_with(path, recovery)?));
+        let db = Self::init(
+            engine,
+            Some(sidecar_path(path)),
+            Some(keyword_sidecar_path(path)),
+        )?;
+        tracing::info!(path = %path.display(), "opened database");
+        Ok(db)
+    }
+
+    /// [`Self::open_read_only`], choosing what a WAL damaged before its end
+    /// does to the open.
+    #[cfg(feature = "native-backend")]
+    pub fn open_read_only_with(path: impl AsRef<Path>, recovery: WalRecovery) -> Result<Self> {
+        let path = path.as_ref();
+        let engine = Engine::Native(Box::new(NativeEngine::open_read_only_with(path, recovery)?));
         let db = Self::init(
             engine,
             Some(sidecar_path(path)),

@@ -142,9 +142,9 @@ fn replay_of(dir: &Path) -> Replayed {
     replay(&mut file, &mut Store::default()).unwrap()
 }
 
-#[test]
-fn a_torn_tail_strands_nothing_and_damage_before_the_end_counts_what_it_strands() {
-    let dir = Dir::new("stranded");
+/// A store of four one-key commits, its WAL's bytes, and where each record starts.
+fn four_commits(name: &str) -> (Dir, PathBuf, Vec<u8>, Vec<usize>) {
+    let dir = Dir::new(name);
     {
         let e = NativeEngine::open(&dir.0).unwrap();
         for key in [b"a", b"b", b"c", b"d"] {
@@ -155,6 +155,12 @@ fn a_torn_tail_strands_nothing_and_damage_before_the_end_counts_what_it_strands(
     let intact = std::fs::read(&wal).unwrap();
     let starts = record_starts(&intact);
     assert_eq!(starts.len(), 4);
+    (dir, wal, intact, starts)
+}
+
+#[test]
+fn a_torn_tail_strands_nothing_and_damage_before_the_end_counts_what_it_strands() {
+    let (dir, wal, intact, starts) = four_commits("stranded");
 
     // Torn: the last record cut short, as a crash mid-append leaves it.
     std::fs::write(&wal, &intact[..intact.len() - 3]).unwrap();
@@ -172,10 +178,33 @@ fn a_torn_tail_strands_nothing_and_damage_before_the_end_counts_what_it_strands(
         "the third and fourth records are intact behind the damage"
     );
 
-    // Today's open still truncates there: the stranded commits are gone.
+    // The default truncates there: the stranded commits are gone.
     let e = NativeEngine::open(&dir.0).unwrap();
     assert_eq!(e.committed_seq(), 1);
     assert_eq!(get(&e, b"d"), None);
+}
+
+#[test]
+fn a_refusing_open_keeps_stranded_commits_and_still_accepts_a_torn_tail() {
+    let (dir, wal, intact, starts) = four_commits("refuse");
+    let mut damaged = intact.clone();
+    damaged[starts[1] + 10] ^= 0xff;
+    std::fs::write(&wal, &damaged).unwrap();
+
+    // Refusing leaves the WAL exactly as found, stranded commits and all.
+    let err = NativeEngine::open_with(&dir.0, WalRecovery::RefuseIntact)
+        .err()
+        .expect("intact commits follow the damage");
+    assert!(
+        matches!(&err, Error::Corrupt(m) if m.contains("2 intact commit(s)")),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&wal).unwrap(), damaged);
+
+    // A torn tail is not refused: a crash leaves exactly that.
+    std::fs::write(&wal, &intact[..intact.len() - 3]).unwrap();
+    let e = NativeEngine::open_with(&dir.0, WalRecovery::RefuseIntact).unwrap();
+    assert_eq!(e.committed_seq(), 3);
 }
 
 #[test]
