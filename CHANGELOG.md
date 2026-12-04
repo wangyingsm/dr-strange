@@ -6,6 +6,65 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.35.0] - 2026-12-04
+
+`deployed` could already say which commit an image's tag names, but only for
+what the manifests declare *now*. It could not say what was rolled out before,
+whether the newest rollout went forward or rolled back, or which environment
+first ran a given commit, because nothing recorded a rollout as an event. This
+release records it. **`drsg ops deploys` imports rollouts into the ops plane**
+from Kubernetes, GitHub or GitLab. Each rollout becomes one `DeployEvent` node,
+which is `DEPLOYED` onto its workload, `USES_IMAGE` to each image it shipped and
+`SUPERSEDES` the rollout it replaced. Its revision is joined to the `_git` plane
+by the same rules the image tags already follow.
+
+The import is meant to run from the deploy job itself, so it also arrives over
+the wire. The **`ops.deploys`** method and **`POST /ops/deploys`** take the raw
+export as the request body: a pipeline step is one `curl --data-binary @-`, and
+`drsg ops deploys --server` does the same from the CLI against a running
+`drsg serve`, which holds `--db` locked. Some targets keep no rollout record at
+all: a VM, a bare-metal host, a script. For those, a **`generic`** format reads
+the few fields a pipeline can write itself.
+
+### Added
+
+- `drsg ops deploys --from <export|-> --format k8s|github|gitlab|generic`.
+  - `k8s` reads `kubectl get rs,controllerrevisions -o json` and needs `--env`.
+  - `github` reads `gh api`: the REST list, the documented GraphQL query, or
+    paginated output.
+  - `gitlab` reads `glab api` and needs `--project`.
+  - A forge names no workload, so `--workload` states it.
+  - The import is a dry run until `--apply`.
+- The `generic` format reads records a pipeline writes itself:
+  `{id, workload, environment, commit?, status?, at?, images?, sequence?, cause?}`.
+  - It takes one object, an array, or one object per line.
+  - An unknown field is refused, and the message names the record it is in.
+  - Its workload is matched as `reported`. When no manifest declares that
+    workload, the import mints it with `origin: reported`.
+- `deployed` reads the imported rollouts:
+  - a workload lists its rollouts and the commits each shipped, as forward,
+    rollback or diverged;
+  - a revision names, for each environment, the first rollout that carried it,
+    and whether the newest rollout still does;
+  - a `deploy/…` key answers as that rollout.
+- `ops.deploys` (JSON-RPC) and `POST /ops/deploys` (raw body; 400, 401 and 422
+  are answered as text), plus `--server <url>` on `drsg ops deploys`. The token
+  comes from `DRSG_TOKEN`.
+- `ci/README.md`, "Reporting a rollout": a step for Kubernetes, GitHub Actions,
+  GitLab CI and Jenkins, and the `generic` record with a Jenkinsfile.
+- Appendix D of the book: every HTTP route `drsg serve` answers, with its
+  access level, its body and its status codes.
+
+### Changed
+
+- **Re-importing traces updates each `CALLS` edge in place** rather than
+  writing it again. Rollouts behave the same way: a second import writes no
+  edge twice, and it updates the status a source has since changed.
+- An image a rollout shipped no longer makes that rollout a user of the image.
+- An import into a code plane the database does not hold is refused, and no
+  stray `_ops` plane is created. Over the wire this answers `-32000`, which
+  `POST /ops/deploys` maps to 422.
+
 ## [2.34.0] - 2026-11-25
 
 Two more reports from the same integration, filed hours after 2.33.0 published
