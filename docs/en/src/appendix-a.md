@@ -3,7 +3,8 @@
 This appendix is a reference for the JSON-RPC 2.0 methods exposed by `drsg serve`.
 The `OpenRPC` schema at `crates/dr-strange-web/openrpc.json` is the authoritative
 source — the server returns it from `rpc.discover`, and the SDKs are generated
-from it.
+from it. The other routes the server answers — the raw upload, streaming,
+download and WebSocket ones — are in [Appendix D](./appendix-d.md).
 
 Each entry shows the method, its **access** tier (`read` / `write` / `admin`;
 under the single shared token all three require the same token), a one-line

@@ -3,6 +3,7 @@
 本附录是 `drsg serve` 所暴露 JSON-RPC 2.0 方法的参考。位于
 `crates/dr-strange-web/openrpc.json` 的 `OpenRPC` schema 是权威来源：服务端会从
 `rpc.discover` 返回它，各 SDK 也由它生成。
+服务器应答的其他路由——原始上传、流式输出、下载与 WebSocket 等——见[附录 D](./appendix-d.md)。
 
 每一条目都列出方法名、**访问**层级（`read` / `write` / `admin`；在单一共享令牌下，
 三者用的是同一个令牌）、一行摘要及其参数。参数写作 `name` 类型，类型一律是 JSON
