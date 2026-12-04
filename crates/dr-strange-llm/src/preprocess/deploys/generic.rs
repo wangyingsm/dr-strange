@@ -82,7 +82,7 @@ fn event(r: Record) -> Result<Event> {
         environment: Some(r.environment),
         workload: Some(WorkloadRef {
             key: r.workload,
-            matched_by: WorkloadMatch::Stated,
+            matched_by: WorkloadMatch::Reported,
         }),
         sequence: r.sequence.or_else(|| id.parse().ok()),
         at_ms,

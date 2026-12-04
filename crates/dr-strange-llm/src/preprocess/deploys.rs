@@ -98,6 +98,8 @@ pub enum WorkloadMatch {
     Owner,
     /// The import was told which workload it was.
     Stated,
+    /// The pipeline's own record names it; minted when no manifest declares it.
+    Reported,
 }
 
 impl WorkloadMatch {
@@ -106,6 +108,7 @@ impl WorkloadMatch {
         match self {
             WorkloadMatch::Owner => "owner",
             WorkloadMatch::Stated => "stated",
+            WorkloadMatch::Reported => "reported",
         }
     }
 }
@@ -259,6 +262,8 @@ pub struct Report {
     pub ambiguous_tag: usize,
     /// Images minted because no reader declared them.
     pub images_minted: usize,
+    /// Workloads a record reported that no manifest declares, minted as such.
+    pub workloads_minted: usize,
     /// `SUPERSEDES` edges drawn.
     pub superseded: usize,
     /// Events older than one an earlier import already chained, left unchained.
@@ -273,6 +278,7 @@ pub fn fold(events: &[Event], declared: &Declared) -> Folded {
     let mut out = Folded::default();
     out.report.events = by_key.len();
     let mut minted = AHashSet::new();
+    let mut reported = AHashSet::new();
     for (key, event) in &by_key {
         let mut props = event_props(event);
         revision(event, &mut props, &mut out.report);
@@ -282,7 +288,7 @@ pub fn fold(events: &[Event], declared: &Declared) -> Folded {
             extra_labels: Vec::new(),
             props,
         });
-        workload_edge(key, event, declared, &mut out);
+        workload_edge(key, event, declared, &mut reported, &mut out);
         for reference in &event.images {
             if !declared.images.contains(reference) && minted.insert(reference.clone()) {
                 out.nodes.push(image_node(reference));
@@ -295,21 +301,35 @@ pub fn fold(events: &[Event], declared: &Declared) -> Folded {
     out
 }
 
-/// The `DEPLOYED` edge where the workload is declared, else the count that says why not.
-fn workload_edge(key: &str, event: &Event, declared: &Declared, out: &mut Folded) {
+/// The `DEPLOYED` edge where the workload is declared — or reported, and minted —
+/// else the count that says why not.
+fn workload_edge(
+    key: &str,
+    event: &Event,
+    declared: &Declared,
+    reported: &mut AHashSet<String>,
+    out: &mut Folded,
+) {
     let Some(w) = &event.workload else {
         return;
     };
     if !declared.workloads.contains(&w.key) {
-        out.report.undeclared += 1;
-        return;
+        if w.matched_by != WorkloadMatch::Reported {
+            out.report.undeclared += 1;
+            return;
+        }
+        if reported.insert(w.key.clone()) {
+            out.nodes.push(reported_workload(&w.key));
+            out.report.workloads_minted += 1;
+        }
     }
     out.report.deployed += 1;
     let mut props = stamped();
     props.insert(
         "matched_by".into(),
         PropDesc::described(
-            "owner: the source names it; stated: the import was told",
+            "owner: the source names it; stated: the import was told; reported: the pipeline's \
+             own record names it",
             PropValue::Str(w.matched_by.as_str().into()),
         ),
     );
@@ -443,6 +463,24 @@ fn event_props(event: &Event) -> Properties {
 }
 
 /// An `Image` node with exactly the properties the manifest readers write for one.
+/// A workload only a pipeline's record names: nothing in the tree declares it.
+fn reported_workload(key: &str) -> DigestNode {
+    let mut props = stamped();
+    props.insert(
+        "origin".into(),
+        PropDesc::described(
+            "named by a pipeline's rollout record; no manifest in this tree declares it",
+            PropValue::Str("reported".into()),
+        ),
+    );
+    DigestNode {
+        key: key.to_string(),
+        label: WORKLOAD.into(),
+        extra_labels: Vec::new(),
+        props,
+    }
+}
+
 fn image_node(reference: &str) -> DigestNode {
     let parsed = parse_image(reference);
     let mut props = stamped();

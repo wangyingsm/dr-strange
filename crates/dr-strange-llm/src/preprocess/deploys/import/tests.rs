@@ -167,3 +167,39 @@ fn an_import_into_a_tree_with_no_ops_plane_creates_one() {
     assert_eq!(done.written.unwrap().nodes, 1);
     assert!(db.plane("code_ops").is_ok());
 }
+
+#[test]
+fn a_generic_record_mints_the_workload_it_reports_and_deployed_reaches_it() {
+    let db = code_only();
+    let record = r#"{"id": 7, "workload": "vm/billing", "environment": "prod",
+        "commit": "9f2c1b7", "status": "succeeded"}"#;
+    let what = Import {
+        format: Format::Generic,
+        environment: None,
+        project: None,
+        workload: None,
+    };
+
+    let first = import(&db, "code", &what, record, true).unwrap();
+    assert!(
+        first
+            .render()
+            .contains("1 workload(s) no manifest declares, minted"),
+        "{}",
+        first.render()
+    );
+    let ops = db.plane("code_ops").unwrap();
+    let workload = ops.node_by_key("vm/billing").unwrap().expect("minted");
+    let deployed = ops
+        .neighbors(workload.id, dr_strange_core::Dir::In, Some("DEPLOYED"))
+        .unwrap();
+    assert_eq!(deployed.len(), 1, "the rollout is DEPLOYED onto it");
+
+    let again = import(&db, "code", &what, record, true).unwrap();
+    assert_eq!(again.folded.workloads_minted, 0, "{}", again.render());
+    assert!(
+        again.render().contains("ops: no new node or edge"),
+        "{}",
+        again.render()
+    );
+}

@@ -308,6 +308,13 @@ impl Imported {
             "  {} SUPERSEDES edge(s), {} image(s) no manifest declares",
             r.superseded, r.images_minted
         );
+        if r.workloads_minted > 0 {
+            let _ = writeln!(
+                s,
+                "  {} workload(s) no manifest declares, minted as reported by the record",
+                r.workloads_minted
+            );
+        }
         if r.ambiguous_tag > 0 {
             let _ = writeln!(
                 s,

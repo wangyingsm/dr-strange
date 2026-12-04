@@ -19,7 +19,7 @@ fn a_record_states_its_workload_environment_commit_and_order() {
         first.workload,
         Some(WorkloadRef {
             key: "vm/billing".into(),
-            matched_by: WorkloadMatch::Stated,
+            matched_by: WorkloadMatch::Reported,
         })
     );
     assert_eq!(first.revision.as_deref(), Some("9f2c1b7"));

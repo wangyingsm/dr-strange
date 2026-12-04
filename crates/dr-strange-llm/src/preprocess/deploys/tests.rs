@@ -144,6 +144,48 @@ fn deployed_is_drawn_only_onto_a_declared_workload() {
     assert_eq!((folded.report.deployed, folded.report.undeclared), (1, 1));
 }
 
+/// Only a workload the record itself reports is minted; one the import was told is not.
+#[test]
+fn a_reported_workload_nothing_declares_is_minted_once_and_deployed_onto() {
+    let named = |seq: i64, matched_by: WorkloadMatch| Event {
+        source: Source::Generic,
+        id: EventId::new(format!("prod/vm/billing/{seq}")),
+        workload: Some(WorkloadRef {
+            key: "vm/billing".into(),
+            matched_by,
+        }),
+        ..gh(seq, "9f2c1b7")
+    };
+    let folded = fold(
+        &[
+            named(1, WorkloadMatch::Reported),
+            named(2, WorkloadMatch::Reported),
+        ],
+        &Declared::default(),
+    );
+    let workload = node(&folded, "vm/billing");
+    assert_eq!(workload.label, WORKLOAD);
+    assert_eq!(prop(&workload.props, "origin").as_deref(), Some("reported"));
+    assert_eq!(
+        folded.nodes.iter().filter(|n| n.label == WORKLOAD).count(),
+        1,
+        "two rollouts of it mint it once"
+    );
+    assert_eq!(edges(&folded, DEPLOYED).len(), 2);
+    let r = &folded.report;
+    assert_eq!((r.workloads_minted, r.deployed, r.undeclared), (1, 2, 0));
+
+    let told = fold(&[named(1, WorkloadMatch::Stated)], &Declared::default());
+    assert!(
+        told.nodes.iter().all(|n| n.label != WORKLOAD),
+        "a told workload is never minted"
+    );
+    assert_eq!(
+        (told.report.workloads_minted, told.report.undeclared),
+        (0, 1)
+    );
+}
+
 #[test]
 fn an_undeclared_image_is_minted_once_with_the_manifest_readers_properties() {
     let declared = "ghcr.io/acme/api:sha-1a1b1c1";
