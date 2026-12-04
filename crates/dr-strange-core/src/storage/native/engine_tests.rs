@@ -125,6 +125,59 @@ fn a_torn_wal_tail_is_ignored_and_earlier_commits_survive() {
     assert_eq!(get(&e, b"c"), Some(b"3".to_vec()));
 }
 
+/// The byte offset where each WAL record of `bytes` starts.
+fn record_starts(bytes: &[u8]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut pos = 0;
+    while let Some((_, end)) = record_at(bytes, pos) {
+        starts.push(pos);
+        pos = end;
+    }
+    starts
+}
+
+/// Replay the WAL at `dir` into a fresh store, without opening the engine.
+fn replay_of(dir: &Path) -> Replayed {
+    let mut file = File::open(dir.join("wal")).unwrap();
+    replay(&mut file, &mut Store::default()).unwrap()
+}
+
+#[test]
+fn a_torn_tail_strands_nothing_and_damage_before_the_end_counts_what_it_strands() {
+    let dir = Dir::new("stranded");
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        for key in [b"a", b"b", b"c", b"d"] {
+            commit(&e, key, b"v");
+        }
+    }
+    let wal = dir.0.join("wal");
+    let intact = std::fs::read(&wal).unwrap();
+    let starts = record_starts(&intact);
+    assert_eq!(starts.len(), 4);
+
+    // Torn: the last record cut short, as a crash mid-append leaves it.
+    std::fs::write(&wal, &intact[..intact.len() - 3]).unwrap();
+    let torn = replay_of(&dir.0);
+    assert_eq!((torn.valid, torn.stranded), (starts[3] as u64, 0));
+
+    // Damaged: one byte flipped in the second record's body.
+    let mut damaged = intact.clone();
+    damaged[starts[1] + 10] ^= 0xff;
+    std::fs::write(&wal, &damaged).unwrap();
+    let replayed = replay_of(&dir.0);
+    assert_eq!(
+        (replayed.valid, replayed.stranded),
+        (starts[1] as u64, 2),
+        "the third and fourth records are intact behind the damage"
+    );
+
+    // Today's open still truncates there: the stranded commits are gone.
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(e.committed_seq(), 1);
+    assert_eq!(get(&e, b"d"), None);
+}
+
 #[test]
 fn wal_record_len_rejects_a_body_the_prefix_cannot_describe() {
     assert_eq!(wal_record_len(0).unwrap(), 0);
