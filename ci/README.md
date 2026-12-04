@@ -132,7 +132,7 @@ what `drsg ops deploys` prints. Leave out `apply=true` for a dry run.
 | parameter | |
 |---|---|
 | `plane` | the code plane; the rollouts land in `<plane>_ops` beside it. A plane the server does not hold is refused (422) rather than created |
-| `format` | `k8s`, `github` or `gitlab` — whose record the body is |
+| `format` | `k8s`, `github`, `gitlab` or `generic` — whose record the body is |
 | `environment` | `k8s` only, and required there: a cluster export does not name its environment |
 | `project` | `gitlab` only, and required there: `group/name` |
 | `workload` | `github`/`gitlab` only: `<ns>/<kind>/<name>`, since a forge deployment names none |
@@ -241,5 +241,52 @@ stage('Report rollout') {
 }
 ```
 
-A target that keeps no record of its own — a VM a script copies a binary to —
-has nothing to export yet, so none of these formats fits it.
+A target that keeps no record of its own has none of these to export; the
+pipeline writes one, below.
+
+## A target that keeps no record: `generic`
+
+A VM a script copies a binary to, a service a job restarts — nothing records
+those rollouts except the pipeline that made them, so the pipeline writes the
+record itself, one JSON object per rollout:
+
+```json
+{"id": 412, "workload": "vm/billing", "environment": "prod",
+ "commit": "9f2c1b7", "status": "succeeded", "at": "2026-12-04T10:00:00Z"}
+```
+
+| field | |
+|---|---|
+| `id` | required: the rollout's identity in this pipeline — a build number, a pipeline id. A number also orders the rollouts |
+| `workload` | required: what was deployed. Where no manifest declares it, the workload is created, marked `origin: reported`, so `drsg deployed vm/billing` lists its rollouts |
+| `environment` | required: where |
+| `commit` | the commit deployed; without it, the image tag is read as for `k8s` |
+| `status` | `succeeded`, `failed`, `in_progress`, `canceled` or `unknown` (the forges' `success`, `running`, `cancelled` … too); `unknown` when absent |
+| `at` | RFC 3339 time |
+| `images` | image references, where there are any |
+| `sequence` | the order, where `id` is not a number |
+| `cause` | why it was made |
+
+The rollout's key is `deploy/generic/<environment>/<workload>/<id>`, so two
+jobs that reuse a build number are still two rollouts. The body may be one
+object, an array, or one object per line. A field the reader does not know,
+or a status it cannot place, is refused with the record's position, so a
+typo fails the step that wrote it. `environment`, `project` and `workload`
+are not given in the query string: the record names its own.
+
+In a Jenkinsfile, after the deploy:
+
+```groovy
+stage('Report rollout') {
+  steps {
+    withCredentials([string(credentialsId: 'drsg-token', variable: 'DRSG_TOKEN')]) {
+      sh '''
+        printf '{"id": %s, "workload": "vm/billing", "environment": "prod", "commit": "%s", "status": "succeeded"}' \
+            "$BUILD_NUMBER" "$GIT_COMMIT" |
+          curl -fsS --data-binary @- -H "Authorization: Bearer $DRSG_TOKEN" \
+            "$DRSG_URL/ops/deploys?plane=shop&format=generic&apply=true"
+      '''
+    }
+  }
+}
+```

@@ -136,7 +136,7 @@ called `Deployment`, which is a workload kind here and would collide:
 
 | Label | Key | What it is |
 |---|---|---|
-| `DeployEvent` | `deploy/<source>/<id>` | One rollout as the system that performed it recorded it. `<id>` is that system's own stable identity — `k8s/<env>/<ns>/<kind>/<name>/<revision>-<hash>` (the workload's own key, then its rollout), `github/<owner>/<repo>/<id>`, `gitlab/<project>/<iid>` — so importing the same export twice writes the same keys. Carries `source`, `status` (`succeeded`, `failed`, `in_progress`, `canceled`, `unknown`), `chain` (the `SUPERSEDES` chain: `<source>/<environment>/<workload>`, each part where known), and where the source states them `environment`, `workload` (the key, kept whether or not this tree declares it), `images` (every reference the rollout ran), `sequence` (its place in the chain: a revision number, a deployment id), `at` and `at_ts`, `revision` and `matched_by` (§6), `config_revision`, `change_cause` |
+| `DeployEvent` | `deploy/<source>/<id>` | One rollout as the system that performed it recorded it. `<id>` is that system's own stable identity — `k8s/<env>/<ns>/<kind>/<name>/<revision>-<hash>` (the workload's own key, then its rollout), `github/<owner>/<repo>/<id>`, `gitlab/<project>/<iid>`, and for a record a pipeline wrote itself `generic/<env>/<workload>/<id>` — so importing the same export twice writes the same keys. Carries `source`, `status` (`succeeded`, `failed`, `in_progress`, `canceled`, `unknown`), `chain` (the `SUPERSEDES` chain: `<source>/<environment>/<workload>`, each part where known), and where the source states them `environment`, `workload` (the key, kept whether or not this tree declares it), `images` (every reference the rollout ran), `sequence` (its place in the chain: a revision number, a deployment id), `at` and `at_ts`, `revision` and `matched_by` (§6), `config_revision`, `change_cause` |
 
 Reserved, so that later work does not rename these:
 
@@ -192,7 +192,7 @@ A deploy import draws three:
 
 | Edge | From → to | Carries |
 |---|---|---|
-| `DEPLOYED` | `DeployEvent` → `Workload` | `matched_by` (`owner`, `stated`) — see §6 |
+| `DEPLOYED` | `DeployEvent` → `Workload` | `matched_by` (`owner`, `stated`, `reported`) — see §6 |
 | `USES_IMAGE` | `DeployEvent` → `Image` | the same edge and the same `Image` key the manifest readers mint, so an event's image reaches a revision by §5 with no second parse |
 | `SUPERSEDES` | `DeployEvent` → `DeployEvent` | the rollout this one replaced in the same chain — the same source, environment and workload, so one cluster's revision numbers are never ordered against another's. Drawn by `sequence`, never by time; an event with none, or one older than what an earlier import already chained, is counted and left out. The chain is the rolling-release history |
 
@@ -387,6 +387,20 @@ event whose workload this tree does not declare keeps the name as a property
 and draws no edge; no `observed/` node is minted, because a rollout is not
 evidence that a workload exists the way a span is.
 
+One source is the exception, and it is so by construction. A `generic`
+record (`--format generic`) is what a pipeline writes about its own deploy,
+for the targets no other reader covers — a VM a script copies a binary to, a
+service a job restarts — and it names its workload itself (`matched_by:
+reported`). For those targets nothing in the tree can ever declare the
+workload, so refusing to mint it would leave `deployed <workload>` empty for
+exactly the case the format exists for. Such a workload is minted under the
+key the record gave, marked `origin: reported`, and the import report counts
+it as it counts a minted image. The other sources still mint nothing: a
+Kubernetes owner a manifest does not declare is a manifest that was not
+digested, and a `--workload` the caller mistyped should not become a node.
+A minted workload a manifest later declares keeps its node, since the digest
+does not rewrite a key the plane holds; the `origin` says where it came from.
+
 **What a rolling release shipped is a range.** For a rollout B that
 supersedes A, the commits it shipped are those reachable from B's revision
 and not from A's — `B ^A` over `<name>_git`'s `PARENT` edges, computed at
@@ -470,7 +484,7 @@ The model is shaped so these extend rather than rewrite it:
   the single gain of `digest` noticing a file that §1 says does not belong in
   the tree anyway.
 - **Q1 — deploy events**: **built** (§3, §4, §6) for Kubernetes, GitHub and
-  GitLab; Argo CD, Helm and registry labels follow. `DeployEvent` nodes
+  GitLab, and a `generic` record for any pipeline whose target keeps none; Argo CD, Helm and registry labels follow. `DeployEvent` nodes
   imported by `drsg ops deploys`, joined to a commit by the source's own sha,
   the image tag, or a registry label, and chained by `SUPERSEDES` so a
   rollout reads as the commit range it shipped. This is where the
