@@ -8,6 +8,7 @@
 
 pub mod github;
 pub mod gitlab;
+pub mod import;
 pub mod k8s;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,7 +237,7 @@ pub struct Folded {
 }
 
 /// What a fold saw.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Report {
     /// Distinct events folded.
     pub events: usize,

@@ -77,6 +77,10 @@ pub use catalog::{
     OfficialPlugin, Pick, Source as CatalogSource, load_catalog, load_catalog_within,
     read_cache as cached_catalog, refresh_cache,
 };
+pub use deploys::import::{
+    Format as DeployFormat, Import as DeployImport, Imported as ImportedDeploys,
+    Read as DeployRead, Written as DeployWritten, import as import_deploys,
+};
 pub use deploys::{
     Declared as DeclaredForDeploys, Event as DeployEvent, EventId as DeployEventId,
     Folded as FoldedDeploys, Report as DeployReport, Source as DeploySource,
@@ -105,7 +109,8 @@ pub fn plugin_memory_bytes() -> usize {
 }
 pub use ops::{
     OPS_PLUGINS, PLANE_SUFFIX as OPS_PLANE_SUFFIX, drop_dangling as drop_dangling_ops,
-    from_ops_reader, ops_facts, plane_name as ops_plane_name, take_ops, take_ops_facts,
+    from_ops_reader, ops_facts, plane_name as ops_plane_name, recorded_edge as recorded_ops_edge,
+    take_ops, take_ops_facts,
 };
 #[cfg(feature = "plugins")]
 pub use registry::{InstalledPlugin, PluginStore, StoreStamp};
