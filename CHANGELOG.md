@@ -6,6 +6,17 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.35.2] - 2026-12-06
+
+### Fixed
+
+- **Closing a native database now releases its directory lock even while a
+  child process still holds a copy of the lock file.** A child spawned by any
+  thread of the process inherits every open descriptor until it execs, and the
+  lock lived as long as any copy did, so a reopen racing that spawn was refused
+  as "already open by another process". The engine now unlocks explicitly when
+  it is dropped. This was the cause of an intermittent CLI test failure on CI.
+
 ## [2.35.1] - 2026-12-05
 
 Opening a native database replays its write-ahead log and truncates it at the
@@ -3698,7 +3709,8 @@ dashboard, and a WebSocket change feed.
   <https://wangyingsm.github.io/dr-strange/>.
 - Dual-licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v2.35.1...HEAD
+[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v2.35.2...HEAD
+[2.35.2]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.2
 [2.35.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.1
 [2.35.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.0
 [2.34.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.34.0
