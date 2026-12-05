@@ -218,7 +218,7 @@ struct Store {
 /// and allowed through. Refusing there would make the database unusable on
 /// those mounts, and an unenforceable guarantee is not worth a working
 /// installation. A lock that is *held* is always refused.
-fn lock_directory(dir: &Path) -> Result<File> {
+fn lock_directory(dir: &Path) -> Result<DirLock> {
     let path = dir.join("LOCK");
     let file = OpenOptions::new()
         .read(true)
@@ -231,7 +231,7 @@ fn lock_directory(dir: &Path) -> Result<File> {
     // promises 1.85. Drop the dependency and call std's directly whenever the
     // MSRV moves past 1.89.
     match fs4::FileExt::try_lock(&file) {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(DirLock(file)),
         Err(fs4::TryLockError::WouldBlock) => Err(Error::Conflict(format!(
             concat!(
                 "the database at {} is already open by another process. ",
@@ -247,8 +247,22 @@ fn lock_directory(dir: &Path) -> Result<File> {
                 "cannot take the database lock on this filesystem; \
                  a concurrent open will not be detected"
             );
-            Ok(file)
+            Ok(DirLock(file))
         }
+    }
+}
+
+/// The held `<dir>/LOCK`, released explicitly when dropped.
+///
+/// Closing is not enough: a child forked by any thread of this process holds
+/// a copy of the descriptor until it execs, and the lock lives as long as any
+/// copy does, so a reopen racing that spawn was refused as "already open by
+/// another process". An explicit unlock frees it through every copy.
+struct DirLock(File);
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        let _ = fs4::FileExt::unlock(&self.0);
     }
 }
 
@@ -274,7 +288,7 @@ pub struct NativeEngine {
     /// concurrent imports of 200 nodes each left a database holding 200, with
     /// `check` reporting it healthy. Silent loss that survives the integrity
     /// scan is the worst kind, so the second open is refused instead.
-    _lock: File,
+    _lock: DirLock,
     dir: PathBuf,
     flush_threshold: usize,
     /// Live read snapshots (snapshot → reader count), so compaction never

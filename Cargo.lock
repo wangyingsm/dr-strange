@@ -1241,6 +1241,7 @@ dependencies = [
  "criterion",
  "fs4",
  "jieba-rs",
+ "libc",
  "moka",
  "postcard",
  "proptest",

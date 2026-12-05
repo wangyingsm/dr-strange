@@ -74,6 +74,33 @@ fn closing_the_first_hands_the_database_over() {
     drop(third);
 }
 
+/// A forked child keeps a copy of every descriptor until it execs; the lock
+/// must not live on in that copy once its database is closed.
+#[cfg(unix)]
+#[test]
+fn a_forked_child_does_not_keep_a_closed_database_locked() {
+    let dir = Dir::new("fork");
+    let first = Database::open(&dir.0).expect("first open");
+    // SAFETY: the child below calls only async-signal-safe functions.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork failed");
+    if pid == 0 {
+        // SAFETY: `pause` and `_exit` are async-signal-safe.
+        unsafe {
+            libc::pause();
+            libc::_exit(0);
+        }
+    }
+    drop(first);
+    let reopened = Database::open(&dir.0);
+    // SAFETY: `pid` is this test's own child.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+        libc::waitpid(pid, std::ptr::null_mut(), 0);
+    }
+    reopened.expect("reopen while a forked child still holds the descriptor");
+}
+
 #[test]
 fn the_lock_file_is_not_mistaken_for_data() {
     let dir = Dir::new("inert");
