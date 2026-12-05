@@ -1,6 +1,6 @@
 {
   "name": "drsg",
-  "version": "2.35.0",
+  "version": "2.35.1",
   "description": "TypeScript client for dr-strange (drsg serve JSON-RPC)",
   "type": "module",
   "license": "MIT",

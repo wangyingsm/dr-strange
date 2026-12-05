@@ -6,6 +6,54 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.35.1] - 2026-12-05
+
+Opening a native database replays its write-ahead log and truncates it at the
+first bad record. That is right for a crash, which can tear only the last
+record, because every commit is fsynced before the next is written. It was
+wrong for damage from the disk or a copy, which leaves intact commits after
+the bad record: the open discarded them without a word. **Replay now tells the
+two apart.** A torn tail is still cut silently. Damage is truncated with a
+warning by default, or refused with `--refuse-intact`. This release also adds
+the crash-recovery test suite that found the problem, run in CI.
+
+### Added
+
+- `--refuse-intact`, a global CLI flag: an open that finds intact commits
+  after a damaged WAL record fails with the offset and count, and truncates
+  nothing, so the file can be copied aside first. `drsg init` passes it on to
+  the `serve watch` it starts. It is a flag only, never a configuration key.
+- `WalRecovery` (`Truncate`, the default, or `RefuseIntact`) with
+  `Database::open_with` and `Database::open_read_only_with`, native backend
+  only.
+- Crash-recovery tests for the native engine:
+  - a WAL cut at every byte, and a byte damaged in every record;
+  - a crash at each point of a flush and of a compaction;
+  - a writer process killed with SIGKILL at random points, including across
+    flushes and a compaction. `DRSG_CRASH_SEED` repeats a run.
+
+### Changed
+
+- A WAL damaged before its end is no longer truncated silently. The default
+  open still keeps every commit before the damage, and now logs a warning
+  naming the offset and how many intact commits it discarded.
+
+### Security
+
+- `wasmtime` 48.0.10 → 48.0.11, the plugin sandbox's runtime, for 14 RustSec
+  advisories published against it (RUSTSEC-2026-0633 and others), among them
+  host memory corruption, guest-triggered host segfaults and missing Spectre
+  guards on bulk memory operations. A lockfile change only.
+
+### Dependencies
+
+- Rust: `windows-sys` 0.61 → 0.101 (the Windows resident-memory reading),
+  `rmcp` 3.12.0, `clap` 4.6.10, `toml` 1.2.3, `ahash` 0.8.15, `sha2` 0.11.3.
+- Web UI: `svelte` 5.59.2, `vite` 8.4.0, `oxlint` 1.96.0.
+- Java SDK build: `exec-maven-plugin` 3.8.0.
+- CI actions: `taiki-e/install-action`, `github/codeql-action` and
+  `softprops/action-gh-release` patch updates.
+
 ## [2.35.0] - 2026-12-04
 
 `deployed` could already say which commit an image's tag names, but only for
@@ -3650,7 +3698,10 @@ dashboard, and a WebSocket change feed.
   <https://wangyingsm.github.io/dr-strange/>.
 - Dual-licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v2.33.0...HEAD
+[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v2.35.1...HEAD
+[2.35.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.1
+[2.35.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.0
+[2.34.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.34.0
 [2.33.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.33.0
 [2.32.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.32.0
 [2.31.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.31.0
