@@ -1351,8 +1351,10 @@ name = "dr-strange-replay"
 version = "2.35.2"
 dependencies = [
  "ahash",
+ "regex",
  "serde_json",
  "sha2 0.11.3",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

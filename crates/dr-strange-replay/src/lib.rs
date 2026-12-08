@@ -5,4 +5,9 @@
 //! branching is the model's jitter. This crate reads recorded runs, folds them
 //! into a `<name>_runs` plane, and answers what the tree says.
 
+pub mod anthropic;
 pub mod canon;
+pub mod error;
+pub mod noise;
+
+pub use error::{Error, Result};
