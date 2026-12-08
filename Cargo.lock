@@ -1347,6 +1347,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dr-strange-replay"
+version = "2.35.2"
+dependencies = [
+ "ahash",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "dr-strange-web"
 version = "2.35.2"
 dependencies = [
