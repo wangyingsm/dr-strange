@@ -13,6 +13,7 @@ pub mod diverge;
 pub mod error;
 pub mod fold;
 pub mod noise;
+mod path;
 pub mod runs;
 pub mod sig;
 

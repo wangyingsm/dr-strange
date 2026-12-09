@@ -8,11 +8,11 @@
 //! harness change rather than the model's.
 
 use ahash::AHashMap;
-use dr_strange_core::{Dir, NodeId, NodeRecord, PlaneHandle, PropValue};
+use dr_strange_core::{NodeId, NodeRecord, PlaneHandle};
 use serde_json::Value;
 
 use crate::error::Result;
-use crate::fold::{NEXT, OF};
+use crate::path::{Path, Paths};
 use crate::runs::{headline, text};
 
 /// Runs named in a branch before the rest are only counted.
@@ -21,12 +21,6 @@ const RUNS_NAMED: usize = 3;
 const BLOCK_CHARS: usize = 80;
 /// Tasks listed when the one asked for is ambiguous.
 const CANDIDATES: usize = 10;
-
-/// One run's path: the task, the environment, then every message.
-struct Path {
-    run: String,
-    nodes: Vec<NodeId>,
-}
 
 /// Where the runs of the task `task` names (its key, or text it contains) split.
 pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
@@ -41,7 +35,7 @@ pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
         }
     };
     let task_key = task.external_key.clone().unwrap_or_default();
-    let paths = paths(plane, task.id)?;
+    let paths = Paths::new(plane).of_task(task.id)?;
     let mut out = format!(
         "`{name}` · {task_key} · {} run(s)\n  {}\n\n",
         paths.len(),
@@ -102,44 +96,6 @@ fn candidates(name: &str, asked: &str, nodes: &[NodeRecord]) -> String {
     }
     out.push_str("next: `diverge` on one of these keys\n");
     out
-}
-
-/// Every run of `task`, each path followed along that run's own `NEXT` edges.
-fn paths(plane: &PlaneHandle<'_>, task: NodeId) -> Result<Vec<Path>> {
-    let mut next: AHashMap<NodeId, Vec<(String, NodeId)>> = AHashMap::new();
-    let mut paths = Vec::new();
-    for run in plane.neighbors(task, Dir::In, Some(OF))? {
-        let Some(node) = plane.node(run.node)? else {
-            continue;
-        };
-        let key = node.external_key.unwrap_or_default();
-        let mut nodes = vec![task];
-        let mut at = task;
-        loop {
-            if !next.contains_key(&at) {
-                let mut hops = Vec::new();
-                for n in plane.neighbors(at, Dir::Out, Some(NEXT))? {
-                    if let Some(edge) = plane.edge(n.edge)?
-                        && let Some(PropValue::Str(r)) =
-                            edge.properties.get("run").map(|p| &p.value)
-                    {
-                        hops.push((r.clone(), n.node));
-                    }
-                }
-                next.insert(at, hops);
-            }
-            match next[&at].iter().find(|(r, _)| *r == key) {
-                Some((_, to)) => {
-                    at = *to;
-                    nodes.push(at);
-                }
-                None => break,
-            }
-        }
-        paths.push(Path { run: key, nodes });
-    }
-    paths.sort_by(|a, b| a.run.cmp(&b.run));
-    Ok(paths)
 }
 
 struct Walk<'p, 'db> {
