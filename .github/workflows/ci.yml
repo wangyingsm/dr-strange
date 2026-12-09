@@ -86,6 +86,8 @@ jobs:
         run: |
           cargo clippy -p drsg --no-default-features --features native-backend --all-targets
           cargo test -p drsg --no-default-features --features native-backend
+      - name: CLI with replay but without the digest pipeline
+        run: cargo clippy -p drsg --no-default-features --features native-backend,replay --all-targets
       - name: CLI without the digest pipeline (redb backend)
         run: cargo clippy -p drsg --no-default-features --features redb-backend --all-targets
       # The wasm plugin host ships on; `--no-default-features` drops the whole

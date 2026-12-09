@@ -3,7 +3,9 @@
 //! spawning a process.
 
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(feature = "digest", feature = "replay"))]
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use dr_strange_core::{
@@ -4723,6 +4725,7 @@ pub fn ops_deploys(
 }
 
 /// What wrote a recorded run export.
+#[cfg(feature = "replay")]
 #[derive(Debug, Clone, Copy)]
 pub enum RunFormat {
     /// Claude Code's raw API body export (`OTEL_LOG_RAW_API_BODIES=file:<dir>`).
@@ -4730,6 +4733,7 @@ pub enum RunFormat {
 }
 
 /// What `replay import` reads.
+#[cfg(feature = "replay")]
 #[derive(Debug, Clone)]
 pub struct RunImport {
     /// The export: a directory, for Claude Code.
@@ -4739,6 +4743,7 @@ pub struct RunImport {
 }
 
 /// Import recorded agent runs into `<code_plane>_runs` (ROADMAP §19).
+#[cfg(feature = "replay")]
 pub fn replay_import(
     db: &Database,
     import: &RunImport,
@@ -4765,6 +4770,7 @@ pub fn replay_import(
 }
 
 /// The runs in `plane` (a code plane or its runs plane), task by task.
+#[cfg(feature = "replay")]
 pub fn replay_runs(
     db: &Database,
     plane: &str,
@@ -4777,6 +4783,7 @@ pub fn replay_runs(
 }
 
 /// Where the runs of `task` in `plane` (a code plane or its runs plane) split.
+#[cfg(feature = "replay")]
 pub fn replay_diverge(db: &Database, plane: &str, task: &str, out: &mut dyn Write) -> Result<()> {
     let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
     out.write_all(dr_strange_replay::diverge::diverge(&plane, task)?.as_bytes())?;
@@ -5391,6 +5398,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "replay")]
     fn replay_import_previews_then_writes_then_finds_every_run_present() {
         let db = Database::in_memory().unwrap();
         let import = RunImport {
@@ -5427,6 +5435,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "replay")]
     fn replay_runs_on_a_plane_with_none_says_how_to_import() {
         let db = Database::in_memory().unwrap();
         let err = replay_runs(&db, "code", None, &mut Vec::new()).unwrap_err();
@@ -5434,6 +5443,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "replay")]
     fn replay_import_names_a_directory_it_cannot_read() {
         let db = Database::in_memory().unwrap();
         let import = RunImport {

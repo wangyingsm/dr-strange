@@ -686,6 +686,7 @@ enum Command {
     Ops(OpsCmd),
     /// Recorded agent runs (ROADMAP §19): what a model was asked and answered,
     /// folded into `<plane>_runs` as a tree that forks where runs diverge.
+    #[cfg(feature = "replay")]
     #[command(subcommand)]
     Replay(ReplayCmd),
     /// Digest a document into a plane via an LLM (arch/07). Dry-run by default.
@@ -976,6 +977,7 @@ enum OpsCmd {
 }
 
 #[derive(Subcommand)]
+#[cfg(feature = "replay")]
 enum ReplayCmd {
     /// Import recorded runs into `<plane>_runs`: each run a path of messages,
     /// runs that said the same thing sharing its nodes, and each call's model
@@ -1025,11 +1027,13 @@ enum ReplayCmd {
 
 /// What wrote the export `replay import` reads.
 #[derive(Copy, Clone, ValueEnum)]
+#[cfg(feature = "replay")]
 enum RunFormatArg {
     /// Claude Code's raw API body export.
     ClaudeCode,
 }
 
+#[cfg(feature = "replay")]
 impl From<RunFormatArg> for commands::RunFormat {
     fn from(f: RunFormatArg) -> Self {
         match f {
@@ -2288,6 +2292,7 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
 }
 
 /// Recorded agent runs.
+#[cfg(feature = "replay")]
 fn run_replay(
     cmd: ReplayCmd,
     db_path: &Path,
@@ -2744,6 +2749,7 @@ fn run_plugins_and_ingest(
         Command::Plugin(cmd) => run_plugin(cmd, cfg, out),
         #[cfg(feature = "digest")]
         Command::Ops(cmd) => run_ops(cmd, db_path, cfg, out),
+        #[cfg(feature = "replay")]
         Command::Replay(cmd) => run_replay(cmd, db_path, cfg, out),
         #[cfg(feature = "digest")]
         Command::Digest {
@@ -3481,14 +3487,17 @@ mod tests {
                 ],
                 |c| matches!(c, Command::Ops(OpsCmd::Deploys { .. })),
             ),
+            #[cfg(feature = "replay")]
             (
                 vec!["replay", "import", "runs/", "--from", "claude-code"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Import { .. })),
             ),
+            #[cfg(feature = "replay")]
             (
                 vec!["replay", "runs", "--plane", "repo", "--task", "csv"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Runs { task: Some(t), .. }) if t == "csv"),
             ),
+            #[cfg(feature = "replay")]
             (
                 vec!["replay", "diverge", "task:ab", "--plane", "repo"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
