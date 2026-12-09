@@ -1302,6 +1302,7 @@ dependencies = [
  "dr-strange-log",
  "dr-strange-net",
  "dr-strange-parser",
+ "dr-strange-replay",
  "ignore",
  "libc",
  "mimalloc",

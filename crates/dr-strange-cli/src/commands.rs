@@ -4764,6 +4764,18 @@ pub fn replay_import(
     Ok(())
 }
 
+/// The runs in `plane` (a code plane or its runs plane), task by task.
+pub fn replay_runs(
+    db: &Database,
+    plane: &str,
+    task: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    out.write_all(dr_strange_replay::runs::runs(&plane, task)?.as_bytes())?;
+    Ok(())
+}
+
 /// The export `--from` names, or standard input for `-`.
 #[cfg(feature = "digest")]
 fn read_export(from: &str) -> Result<String> {
@@ -5398,6 +5410,18 @@ mod tests {
             again.starts_with("0 run(s) added, 3 already present: 0 node(s), 0 edge(s)"),
             "{again}"
         );
+        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        assert!(
+            listed.starts_with("`code_runs`: 3 run(s) of 1 task(s)"),
+            "{listed}"
+        );
+    }
+
+    #[test]
+    fn replay_runs_on_a_plane_with_none_says_how_to_import() {
+        let db = Database::in_memory().unwrap();
+        let err = replay_runs(&db, "code", None, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("drsg replay import"), "{err}");
     }
 
     #[test]

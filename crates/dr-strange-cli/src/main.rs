@@ -998,6 +998,18 @@ enum ReplayCmd {
         #[arg(long)]
         apply: bool,
     },
+    /// The imported runs, task by task: how many runs, environments and
+    /// distinct endings each task has, and each run's calls, model and tokens.
+    Runs {
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Only tasks whose text or key contains this.
+        #[arg(long)]
+        task: Option<String>,
+    },
 }
 
 /// What wrote the export `replay import` reads.
@@ -2284,6 +2296,9 @@ fn run_replay(
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }
+        ReplayCmd::Runs { plane, task } => {
+            commands::replay_runs(&commands::open(db_path, cfg)?, &plane, task.as_deref(), out)
+        }
     }
 }
 
@@ -3455,6 +3470,10 @@ mod tests {
             (
                 vec!["replay", "import", "runs/", "--from", "claude-code"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Import { .. })),
+            ),
+            (
+                vec!["replay", "runs", "--plane", "repo", "--task", "csv"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Runs { task: Some(t), .. }) if t == "csv"),
             ),
             (vec!["algo", "pagerank"], |c| matches!(c, Command::Algo(_))),
             (vec!["index", "keyword", "body"], |c| {
