@@ -684,6 +684,10 @@ enum Command {
     #[cfg(feature = "digest")]
     #[command(subcommand)]
     Ops(OpsCmd),
+    /// Recorded agent runs (ROADMAP §19): what a model was asked and answered,
+    /// folded into `<plane>_runs` as a tree that forks where runs diverge.
+    #[command(subcommand)]
+    Replay(ReplayCmd),
     /// Digest a document into a plane via an LLM (arch/07). Dry-run by default.
     #[cfg(feature = "digest")]
     Digest {
@@ -969,6 +973,46 @@ enum OpsCmd {
         #[arg(long)]
         server: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ReplayCmd {
+    /// Import recorded runs into `<plane>_runs`: each run a path of messages,
+    /// runs that said the same thing sharing its nodes, and each call's model
+    /// and tokens on the run's own edge.
+    ///
+    /// Importing the same export twice writes nothing new. Dry-run by default.
+    Import {
+        /// The export. For `claude-code`, the directory
+        /// `OTEL_LOG_RAW_API_BODIES=file:<dir>` wrote.
+        path: PathBuf,
+        /// What wrote it.
+        #[arg(long, value_enum)]
+        from: RunFormatArg,
+        /// The code plane whose runs plane to write. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Write the result (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+/// What wrote the export `replay import` reads.
+#[derive(Copy, Clone, ValueEnum)]
+enum RunFormatArg {
+    /// Claude Code's raw API body export.
+    ClaudeCode,
+}
+
+impl From<RunFormatArg> for commands::RunFormat {
+    fn from(f: RunFormatArg) -> Self {
+        match f {
+            RunFormatArg::ClaudeCode => commands::RunFormat::ClaudeCode,
+        }
+    }
 }
 
 /// Whose rollout record `ops deploys` reads.
@@ -2220,6 +2264,29 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
     }
 }
 
+/// Recorded agent runs.
+fn run_replay(
+    cmd: ReplayCmd,
+    db_path: &Path,
+    cfg: &config::Config,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match cmd {
+        ReplayCmd::Import {
+            path,
+            from,
+            plane,
+            apply,
+        } => {
+            let import = commands::RunImport {
+                path,
+                format: from.into(),
+            };
+            commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
+        }
+    }
+}
+
 /// The soft schema, the graph algorithms, and the retrieval surface.
 fn run_analytics(
     cmd: Command,
@@ -2648,6 +2715,7 @@ fn run_plugins_and_ingest(
         Command::Plugin(cmd) => run_plugin(cmd, cfg, out),
         #[cfg(feature = "digest")]
         Command::Ops(cmd) => run_ops(cmd, db_path, cfg, out),
+        Command::Replay(cmd) => run_replay(cmd, db_path, cfg, out),
         #[cfg(feature = "digest")]
         Command::Digest {
             source,
@@ -3383,6 +3451,10 @@ mod tests {
                     "ops", "deploys", "--from", "-", "--format", "k8s", "--env", "prod",
                 ],
                 |c| matches!(c, Command::Ops(OpsCmd::Deploys { .. })),
+            ),
+            (
+                vec!["replay", "import", "runs/", "--from", "claude-code"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Import { .. })),
             ),
             (vec!["algo", "pagerank"], |c| matches!(c, Command::Algo(_))),
             (vec!["index", "keyword", "body"], |c| {

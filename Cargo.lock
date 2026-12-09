@@ -1410,6 +1410,7 @@ dependencies = [
  "dr-strange-mcp",
  "dr-strange-net",
  "dr-strange-parser",
+ "dr-strange-replay",
  "dr-strange-web",
  "libc",
  "mimalloc",

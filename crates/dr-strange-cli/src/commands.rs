@@ -3,9 +3,7 @@
 //! spawning a process.
 
 use std::io::{BufRead, Write};
-use std::path::Path;
-#[cfg(feature = "digest")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use dr_strange_core::{
@@ -4724,6 +4722,48 @@ pub fn ops_deploys(
     Ok(())
 }
 
+/// What wrote a recorded run export.
+#[derive(Debug, Clone, Copy)]
+pub enum RunFormat {
+    /// Claude Code's raw API body export (`OTEL_LOG_RAW_API_BODIES=file:<dir>`).
+    ClaudeCode,
+}
+
+/// What `replay import` reads.
+#[derive(Debug, Clone)]
+pub struct RunImport {
+    /// The export: a directory, for Claude Code.
+    pub path: PathBuf,
+    /// What wrote it.
+    pub format: RunFormat,
+}
+
+/// Import recorded agent runs into `<code_plane>_runs` (ROADMAP §19).
+pub fn replay_import(
+    db: &Database,
+    import: &RunImport,
+    code_plane: &str,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_strange_replay::{claude_code, fold};
+    let (export, source) = match import.format {
+        RunFormat::ClaudeCode => (
+            claude_code::read(&import.path, &claude_code::noise()?)?,
+            fold::Source::CLAUDE_CODE,
+        ),
+    };
+    let plane = fold::RunsPlane::of(code_plane);
+    let mode = if apply {
+        fold::Mode::Apply
+    } else {
+        fold::Mode::Preview
+    };
+    let folded = fold::fold(db, &plane, source, &export, mode)?;
+    out.write_all(folded.render(&plane, &export.skipped).as_bytes())?;
+    Ok(())
+}
+
 /// The export `--from` names, or standard input for `-`.
 #[cfg(feature = "digest")]
 fn read_export(from: &str) -> Result<String> {
@@ -5330,6 +5370,46 @@ pub fn restore(db: &Database, in_path: &Path, out: &mut dyn Write) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_import_previews_then_writes_then_finds_every_run_present() {
+        let db = Database::in_memory().unwrap();
+        let import = RunImport {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dr-strange-replay/tests/fixtures/claude-code"),
+            format: RunFormat::ClaudeCode,
+        };
+        let dry = cap(|o| replay_import(&db, &import, "code", false, o));
+        assert!(
+            dry.starts_with("3 run(s) added, 0 already present"),
+            "{dry}"
+        );
+        assert!(dry.contains("pass --apply"), "{dry}");
+        assert!(
+            db.plane("code_runs").is_err(),
+            "a dry run created the plane"
+        );
+
+        let applied = cap(|o| replay_import(&db, &import, "code", true, o));
+        assert!(applied.contains("into `code_runs`"), "{applied}");
+        assert!(!applied.contains("dry run"), "{applied}");
+        let again = cap(|o| replay_import(&db, &import, "code", true, o));
+        assert!(
+            again.starts_with("0 run(s) added, 3 already present: 0 node(s), 0 edge(s)"),
+            "{again}"
+        );
+    }
+
+    #[test]
+    fn replay_import_names_a_directory_it_cannot_read() {
+        let db = Database::in_memory().unwrap();
+        let import = RunImport {
+            path: PathBuf::from("/nonexistent/export"),
+            format: RunFormat::ClaudeCode,
+        };
+        let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("/nonexistent/export"), "{err}");
+    }
 
     /// The watcher `init` spawns opens the database as `init` was told to:
     /// `--refuse-intact` is passed on, and absent when not asked for.
