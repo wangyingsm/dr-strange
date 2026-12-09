@@ -327,6 +327,23 @@ allow_private = []                          # see below — normally left empty
 [network]                                   # where this binary's own requests go
 proxy = "http://127.0.0.1:7897"             # or socks5://…; overridden by ALL_PROXY / HTTPS_PROXY / HTTP_PROXY
 no_proxy = ".internal, 192.168.1.10"        # NO_PROXY-style bypass list; overridden by NO_PROXY
+
+[replay.normalise]                          # recorded agent runs (Chapter 10); all optional
+replace = [                                 # applied in order, after the built-in rules
+  { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
+]
+
+[replay.signature.Bash]                     # how a call to one tool is signed; never changes a key
+ignore = ["description"]                    # arguments left out of the signature
+args = ["strip-whitespace"]                 # rewrites: strip-whitespace, strip-trailing-zeros
+
+[[replay.check]]                            # an assertion over a finished run; one per entry
+name = "answers-south"
+final_matches = '(?i)south'                 # the final answer matches this regular expression
+
+[[replay.check]]
+name = "numbers-grounded"
+grounded_numbers = true                     # every number in the final answer was given to the run
 ```
 
 **`[fetch]` changes the server's network posture**, and is worth reading before

@@ -293,6 +293,23 @@ allow_private = []                          # 见下文——通常保持为空
 [network]                                   # 本程序自身发出的请求走向何处
 proxy = "http://127.0.0.1:7897"             # 也可为 socks5://…；被 ALL_PROXY / HTTPS_PROXY / HTTP_PROXY 覆盖
 no_proxy = ".internal, 192.168.1.10"        # NO_PROXY 形式的绕行清单；被 NO_PROXY 覆盖
+
+[replay.normalise]                          # 录制的智能体运行（第 10 章）；均可省略
+replace = [                                 # 按顺序应用，在内置规则之后
+  { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
+]
+
+[replay.signature.Bash]                     # 某个工具的调用如何签名；从不改变键
+ignore = ["description"]                    # 不计入签名的参数
+args = ["strip-whitespace"]                 # 改写：strip-whitespace、strip-trailing-zeros
+
+[[replay.check]]                            # 对一次已结束运行的断言；每项一个
+name = "answers-south"
+final_matches = '(?i)south'                 # 最终回答匹配这个正则表达式
+
+[[replay.check]]
+name = "numbers-grounded"
+grounded_numbers = true                     # 最终回答中的每个数字都曾提供给这次运行
 ```
 
 **`[fetch]` 改变的是服务端的网络姿态**，在启用其中任何一项之前值得先读一读。当 URL

@@ -7,11 +7,17 @@
 
 pub mod anthropic;
 pub mod canon;
+pub mod checks;
 pub mod claude_code;
+pub mod compare;
+pub mod config;
 pub mod diverge;
 pub mod error;
 pub mod fold;
 pub mod noise;
+mod path;
 pub mod runs;
+pub mod sig;
+pub mod stats;
 
 pub use error::{Error, Result};

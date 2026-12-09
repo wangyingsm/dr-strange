@@ -8,11 +8,11 @@
 //! harness change rather than the model's.
 
 use ahash::AHashMap;
-use dr_strange_core::{Dir, NodeId, NodeRecord, PlaneHandle, PropValue};
+use dr_strange_core::{NodeId, NodeRecord, PlaneHandle};
 use serde_json::Value;
 
 use crate::error::Result;
-use crate::fold::{NEXT, OF};
+use crate::path::{Path, Paths};
 use crate::runs::{headline, text};
 
 /// Runs named in a branch before the rest are only counted.
@@ -22,18 +22,12 @@ const BLOCK_CHARS: usize = 80;
 /// Tasks listed when the one asked for is ambiguous.
 const CANDIDATES: usize = 10;
 
-/// One run's path: the task, the environment, then every message.
-struct Path {
-    run: String,
-    nodes: Vec<NodeId>,
-}
-
 /// Where the runs of the task `task` names (its key, or text it contains) split.
 pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
     let name = plane.name()?;
     let task = match resolve(plane, task)? {
         Resolved::One(node) => node,
-        Resolved::Many(nodes) => return Ok(candidates(&name, task, &nodes)),
+        Resolved::Many(nodes) => return Ok(candidates(&name, task, &nodes, "diverge")),
         Resolved::None => {
             return Ok(format!(
                 "`{name}`: no task matches `{task}`\nnext: `runs` lists every task with its key\n"
@@ -41,7 +35,7 @@ pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
         }
     };
     let task_key = task.external_key.clone().unwrap_or_default();
-    let paths = paths(plane, task.id)?;
+    let paths = Paths::new(plane).of_task(task.id)?;
     let mut out = format!(
         "`{name}` · {task_key} · {} run(s)\n  {}\n\n",
         paths.len(),
@@ -64,13 +58,15 @@ pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
     Ok(out)
 }
 
-enum Resolved {
+/// What a task named by key or text resolved to.
+pub(crate) enum Resolved {
     One(NodeRecord),
     Many(Vec<NodeRecord>),
     None,
 }
 
-fn resolve(plane: &PlaneHandle<'_>, asked: &str) -> Result<Resolved> {
+/// The task `asked` names: its key, or text it contains.
+pub(crate) fn resolve(plane: &PlaneHandle<'_>, asked: &str) -> Result<Resolved> {
     if let Some(node) = plane.node_by_key(asked)? {
         return Ok(Resolved::One(node));
     }
@@ -88,7 +84,8 @@ fn resolve(plane: &PlaneHandle<'_>, asked: &str) -> Result<Resolved> {
     })
 }
 
-fn candidates(name: &str, asked: &str, nodes: &[NodeRecord]) -> String {
+/// The tasks an ambiguous name matched, and the `verb` to retry with a key.
+pub(crate) fn candidates(name: &str, asked: &str, nodes: &[NodeRecord], verb: &str) -> String {
     let mut out = format!("`{name}`: {} tasks match `{asked}`\n", nodes.len());
     for node in nodes.iter().take(CANDIDATES) {
         out.push_str(&format!(
@@ -100,46 +97,8 @@ fn candidates(name: &str, asked: &str, nodes: &[NodeRecord]) -> String {
     if nodes.len() > CANDIDATES {
         out.push_str(&format!("  … {} more\n", nodes.len() - CANDIDATES));
     }
-    out.push_str("next: `diverge` on one of these keys\n");
+    out.push_str(&format!("next: `{verb}` on one of these keys\n"));
     out
-}
-
-/// Every run of `task`, each path followed along that run's own `NEXT` edges.
-fn paths(plane: &PlaneHandle<'_>, task: NodeId) -> Result<Vec<Path>> {
-    let mut next: AHashMap<NodeId, Vec<(String, NodeId)>> = AHashMap::new();
-    let mut paths = Vec::new();
-    for run in plane.neighbors(task, Dir::In, Some(OF))? {
-        let Some(node) = plane.node(run.node)? else {
-            continue;
-        };
-        let key = node.external_key.unwrap_or_default();
-        let mut nodes = vec![task];
-        let mut at = task;
-        loop {
-            if !next.contains_key(&at) {
-                let mut hops = Vec::new();
-                for n in plane.neighbors(at, Dir::Out, Some(NEXT))? {
-                    if let Some(edge) = plane.edge(n.edge)?
-                        && let Some(PropValue::Str(r)) =
-                            edge.properties.get("run").map(|p| &p.value)
-                    {
-                        hops.push((r.clone(), n.node));
-                    }
-                }
-                next.insert(at, hops);
-            }
-            match next[&at].iter().find(|(r, _)| *r == key) {
-                Some((_, to)) => {
-                    at = *to;
-                    nodes.push(at);
-                }
-                None => break,
-            }
-        }
-        paths.push(Path { run: key, nodes });
-    }
-    paths.sort_by(|a, b| a.run.cmp(&b.run));
-    Ok(paths)
 }
 
 struct Walk<'p, 'db> {

@@ -4,15 +4,29 @@
 //! A reader owns the built-in rules for its own format (ROADMAP §19, level 1);
 //! rules a user configures (level 2) are added to the same set.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
 use regex::{NoExpand, Regex};
 
+use crate::canon::NodeKey;
+use crate::config::Rule;
 use crate::error::{Error, Result};
+
+/// One replacement; `named` when the user configured it, so where it fired is told.
+#[derive(Debug, Clone)]
+struct Replace {
+    re: Regex,
+    with: String,
+    named: Option<String>,
+}
 
 /// Rules applied to every text part before it is canonicalised.
 #[derive(Debug, Default, Clone)]
 pub struct Noise {
     dropped: Vec<String>,
-    replaced: Vec<(Regex, String)>,
+    replaced: Vec<Replace>,
+    fired: RefCell<BTreeSet<String>>,
 }
 
 impl Noise {
@@ -29,12 +43,43 @@ impl Noise {
 
     /// Replaces every match of `pattern` with `with`, taken literally.
     pub fn replace(mut self, pattern: &str, with: &str) -> Result<Self> {
-        let re = Regex::new(pattern).map_err(|source| Error::Pattern {
-            pattern: pattern.to_string(),
-            source,
-        })?;
-        self.replaced.push((re, with.to_string()));
+        self.replaced.push(Replace {
+            re: compile(pattern)?,
+            with: with.to_string(),
+            named: None,
+        });
         Ok(self)
+    }
+
+    /// Adds the user's rules after the reader's own; each one's firings are recorded.
+    pub fn with_rules(mut self, rules: &[Rule]) -> Result<Self> {
+        for rule in rules {
+            self.replaced.push(Replace {
+                re: compile(&rule.pattern)?,
+                with: rule.with.clone(),
+                named: Some(rule.name().to_string()),
+            });
+        }
+        Ok(self)
+    }
+
+    /// The user's rules as one key, so runs imported under different rules can
+    /// be told apart; `None` when there are none.
+    pub fn fingerprint(&self) -> Option<String> {
+        let parts: Vec<&str> = self
+            .replaced
+            .iter()
+            .filter_map(|r| r.named.as_deref().map(|n| [n, r.re.as_str(), &r.with]))
+            .flatten()
+            .collect();
+        (!parts.is_empty()).then(|| NodeKey::of("rules", &parts).as_str().to_string())
+    }
+
+    /// The user's rules that changed text since the last call, by name.
+    pub fn take_fired(&self) -> Vec<String> {
+        std::mem::take(&mut *self.fired.borrow_mut())
+            .into_iter()
+            .collect()
     }
 
     /// `text` with the rules applied, or `None` if a rule drops it.
@@ -48,8 +93,14 @@ impl Noise {
     /// `text` with the replacements applied; never dropped.
     pub fn rewrite(&self, text: &str) -> String {
         let mut out = text.to_string();
-        for (re, with) in &self.replaced {
-            out = re.replace_all(&out, NoExpand(with)).into_owned();
+        for r in &self.replaced {
+            let next = r.re.replace_all(&out, NoExpand(&r.with));
+            if let Some(name) = &r.named
+                && *next != *out
+            {
+                self.fired.borrow_mut().insert(name.clone());
+            }
+            out = next.into_owned();
         }
         out
     }
@@ -70,6 +121,13 @@ impl Noise {
             other => other.clone(),
         }
     }
+}
+
+fn compile(pattern: &str) -> Result<Regex> {
+    Regex::new(pattern).map_err(|source| Error::Pattern {
+        pattern: pattern.to_string(),
+        source,
+    })
 }
 
 #[cfg(test)]
@@ -117,5 +175,48 @@ mod tests {
     fn a_bad_pattern_is_named_in_the_error() {
         let err = Noise::none().replace("(", "").unwrap_err();
         assert!(err.to_string().contains("`(`"), "{err}");
+    }
+
+    fn rule(name: Option<&str>, pattern: &str, with: &str) -> Rule {
+        Rule {
+            name: name.map(str::to_string),
+            pattern: pattern.to_string(),
+            with: with.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_users_rule_is_told_where_it_changed_text_and_a_built_in_one_is_not() {
+        let noise = Noise::none()
+            .replace(r"\d+ left", "N left")
+            .unwrap()
+            .with_rules(&[rule(Some("date"), r"\d{4}-\d{2}-\d{2}", "$DATE")])
+            .unwrap();
+        assert_eq!(noise.rewrite("3 left"), "N left");
+        assert!(noise.take_fired().is_empty());
+        assert_eq!(noise.rewrite("on 2026-12-10"), "on $DATE");
+        assert_eq!(noise.take_fired(), ["date"]);
+        assert!(noise.take_fired().is_empty(), "a take empties the record");
+    }
+
+    #[test]
+    fn a_rule_that_matches_but_changes_nothing_has_not_fired() {
+        let noise = Noise::none()
+            .with_rules(&[rule(Some("same"), "a", "a")])
+            .unwrap();
+        noise.rewrite("aaa");
+        assert!(noise.take_fired().is_empty());
+    }
+
+    #[test]
+    fn the_fingerprint_is_the_users_rules_alone() {
+        let built_in = Noise::none().replace("x", "y").unwrap();
+        assert_eq!(built_in.fingerprint(), None);
+        let one = Noise::none().with_rules(&[rule(None, "x", "y")]).unwrap();
+        let other = Noise::none().with_rules(&[rule(None, "x", "z")]).unwrap();
+        let again = built_in.with_rules(&[rule(None, "x", "y")]).unwrap();
+        assert!(one.fingerprint().unwrap().starts_with("rules:"));
+        assert_ne!(one.fingerprint(), other.fingerprint());
+        assert_eq!(one.fingerprint(), again.fingerprint());
     }
 }

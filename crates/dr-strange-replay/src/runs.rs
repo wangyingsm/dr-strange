@@ -137,7 +137,7 @@ pub(crate) fn text(node: &NodeRecord, key: &str) -> String {
     }
 }
 
-fn int(node: &NodeRecord, key: &str) -> i64 {
+pub(crate) fn int(node: &NodeRecord, key: &str) -> i64 {
     match node.properties.get(key).map(|p| &p.value) {
         Some(PropValue::Int(n)) => *n,
         _ => 0,

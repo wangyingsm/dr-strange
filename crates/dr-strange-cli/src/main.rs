@@ -686,6 +686,7 @@ enum Command {
     Ops(OpsCmd),
     /// Recorded agent runs (ROADMAP §19): what a model was asked and answered,
     /// folded into `<plane>_runs` as a tree that forks where runs diverge.
+    #[cfg(feature = "replay")]
     #[command(subcommand)]
     Replay(ReplayCmd),
     /// Digest a document into a plane via an LLM (arch/07). Dry-run by default.
@@ -976,6 +977,7 @@ enum OpsCmd {
 }
 
 #[derive(Subcommand)]
+#[cfg(feature = "replay")]
 enum ReplayCmd {
     /// Import recorded runs into `<plane>_runs`: each run a path of messages,
     /// runs that said the same thing sharing its nodes, and each call's model
@@ -1021,15 +1023,51 @@ enum ReplayCmd {
         #[arg(long, default_value = "startup")]
         plane: String,
     },
+    /// Two sets of runs against each other: each check's pass rate, the
+    /// step-signature trajectories, and calls and tokens, each with a test of
+    /// whether the difference is decided.
+    Compare {
+        /// Side A: `key=value` filters over run properties joined by `,`
+        /// (`model=…`, `session=…`), with `since=`/`until=` on the start
+        /// time; `""` selects every run.
+        a: String,
+        /// Side B, written as side A is.
+        #[arg(long)]
+        vs: String,
+        /// Only the runs of this task: a key from `replay runs`, or text the
+        /// task contains.
+        #[arg(long)]
+        task: Option<String>,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+    },
+    /// Judge every imported run with the `[[replay.check]]` entries in
+    /// `drsg.toml`, and store each run's verdicts on it. Run it again after
+    /// changing a check. Dry-run by default.
+    Check {
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Write the verdicts (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 /// What wrote the export `replay import` reads.
 #[derive(Copy, Clone, ValueEnum)]
+#[cfg(feature = "replay")]
 enum RunFormatArg {
     /// Claude Code's raw API body export.
     ClaudeCode,
 }
 
+#[cfg(feature = "replay")]
 impl From<RunFormatArg> for commands::RunFormat {
     fn from(f: RunFormatArg) -> Self {
         match f {
@@ -2288,6 +2326,7 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
 }
 
 /// Recorded agent runs.
+#[cfg(feature = "replay")]
 fn run_replay(
     cmd: ReplayCmd,
     db_path: &Path,
@@ -2304,6 +2343,7 @@ fn run_replay(
             let import = commands::RunImport {
                 path,
                 format: from.into(),
+                config: cfg.replay.clone(),
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }
@@ -2312,6 +2352,15 @@ fn run_replay(
         }
         ReplayCmd::Diverge { task, plane } => {
             commands::replay_diverge(&commands::open(db_path, cfg)?, &plane, &task, out)
+        }
+        ReplayCmd::Compare { a, vs, task, plane } => {
+            let db = commands::open(db_path, cfg)?;
+            let sides = commands::Sides { a: &a, vs: &vs };
+            commands::replay_compare(&db, &plane, sides, task.as_deref(), out)
+        }
+        ReplayCmd::Check { plane, apply } => {
+            let db = commands::open(db_path, cfg)?;
+            commands::replay_check(&db, &plane, &cfg.replay, apply, out)
         }
     }
 }
@@ -2744,6 +2793,7 @@ fn run_plugins_and_ingest(
         Command::Plugin(cmd) => run_plugin(cmd, cfg, out),
         #[cfg(feature = "digest")]
         Command::Ops(cmd) => run_ops(cmd, db_path, cfg, out),
+        #[cfg(feature = "replay")]
         Command::Replay(cmd) => run_replay(cmd, db_path, cfg, out),
         #[cfg(feature = "digest")]
         Command::Digest {
@@ -3416,8 +3466,6 @@ mod tests {
     /// assertions below.
     #[test]
     fn every_verb_parses_into_its_own_variant() {
-        /// An invocation and the variant it must land on.
-        type Case = (Vec<&'static str>, fn(&Command) -> bool);
         let cases: Vec<Case> = vec![
             #[cfg(feature = "digest")]
             (vec!["token"], |c| matches!(c, Command::Token { .. })),
@@ -3481,18 +3529,6 @@ mod tests {
                 ],
                 |c| matches!(c, Command::Ops(OpsCmd::Deploys { .. })),
             ),
-            (
-                vec!["replay", "import", "runs/", "--from", "claude-code"],
-                |c| matches!(c, Command::Replay(ReplayCmd::Import { .. })),
-            ),
-            (
-                vec!["replay", "runs", "--plane", "repo", "--task", "csv"],
-                |c| matches!(c, Command::Replay(ReplayCmd::Runs { task: Some(t), .. }) if t == "csv"),
-            ),
-            (
-                vec!["replay", "diverge", "task:ab", "--plane", "repo"],
-                |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
-            ),
             (vec!["algo", "pagerank"], |c| matches!(c, Command::Algo(_))),
             (vec!["index", "keyword", "body"], |c| {
                 matches!(c, Command::Index(_))
@@ -3501,6 +3537,14 @@ mod tests {
                 matches!(c, Command::Hybrid { .. })
             }),
         ];
+        assert_each_parses(cases);
+    }
+
+    /// An invocation and the variant it must land on.
+    type Case = (Vec<&'static str>, fn(&Command) -> bool);
+
+    /// Asserts each invocation parses into the variant its predicate accepts.
+    fn assert_each_parses(cases: Vec<Case>) {
         for (args, want) in cases {
             let argv: Vec<&str> = std::iter::once("drsg")
                 .chain(args.iter().copied())
@@ -3513,6 +3557,34 @@ mod tests {
                 args.join(" ")
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn every_replay_verb_parses_into_its_own_variant() {
+        assert_each_parses(vec![
+            (
+                vec!["replay", "import", "runs/", "--from", "claude-code"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Import { .. })),
+            ),
+            (
+                vec!["replay", "runs", "--plane", "repo", "--task", "csv"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Runs { task: Some(t), .. }) if t == "csv"),
+            ),
+            (
+                vec![
+                    "replay", "compare", "model=a", "--vs", "model=b", "--task", "csv",
+                ],
+                |c| matches!(c, Command::Replay(ReplayCmd::Compare { a, vs, .. }) if a == "model=a" && vs == "model=b"),
+            ),
+            (vec!["replay", "check", "--plane", "repo", "--apply"], |c| {
+                matches!(c, Command::Replay(ReplayCmd::Check { apply: true, .. }))
+            }),
+            (
+                vec!["replay", "diverge", "task:ab", "--plane", "repo"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
+            ),
+        ]);
     }
 
     /// The defaults a reader relies on without typing them. Each of these is a

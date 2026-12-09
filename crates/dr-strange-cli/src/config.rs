@@ -55,6 +55,15 @@ pub struct Config {
     #[serde(default)]
     #[cfg_attr(not(feature = "digest"), allow(dead_code))]
     pub plugins: PluginsCfg,
+    /// Recorded agent runs (ROADMAP §19): normalisation rules.
+    #[cfg(feature = "replay")]
+    #[serde(default)]
+    pub replay: dr_strange_replay::config::Config,
+    /// Accepted and unread in a build without `drsg replay`, as `plugins` is.
+    #[cfg(not(feature = "replay"))]
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub replay: toml::Table,
     /// `--refuse-intact`: refuse a database whose WAL holds intact commits
     /// past damage, rather than discard them. A flag, never a file key.
     #[serde(skip)]
@@ -706,6 +715,23 @@ mod tests {
             toml::from_str::<Config>("[network]\nproxxy = \"x\"\n").is_err(),
             "deny_unknown_fields catches a typo in the section"
         );
+    }
+
+    const REPLAY: &str =
+        "[replay.normalise]\nreplace = [{ name = \"date\", pattern = '\\d{4}', with = \"$Y\" }]\n";
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn the_replay_section_carries_its_rules_and_refuses_a_typo() {
+        let rule = &parse(REPLAY).replay.normalise.replace[0];
+        assert_eq!((rule.name(), rule.with.as_str()), ("date", "$Y"));
+        assert!(toml::from_str::<Config>("[replay]\nnormalize = {}\n").is_err());
+    }
+
+    #[test]
+    #[cfg(not(feature = "replay"))]
+    fn a_build_without_replay_still_accepts_its_section() {
+        assert!(parse(REPLAY).replay.contains_key("normalise"));
     }
 
     /// A non-loopback `[server] addr` (or `--addr`) without a token is refused

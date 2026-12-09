@@ -173,6 +173,7 @@ names when the plane records none of its own):
 | `deployed` | what commit a running thing was built from, and what runs a commit — the manifests' ops plane joined to the history beside it |
 | `runs` | the agent runs recorded against this repository, task by task — how many, in how many environments, reaching how many distinct endings |
 | `diverge` | where one task's runs split, and what each branch said there |
+| `compare` | two sets of runs against each other — pass rate per check, the trajectories each took, calls and tokens — with whether each difference is decided |
 | `affected` | the tests a change reaches — the uncommitted working tree, or `<rev>..HEAD` — so a run is scoped to the change rather than the suite; says that it is a lower bound, and `--safe` trades the saving back for certainty |
 | `wire` | what serves an HTTP path and what asks for it, matched across every language in the plane — and across the planes it attaches |
 
@@ -256,7 +257,17 @@ set (version 2.1.274 or later, for the `index.jsonl` the import reads); the
 bodies hold the whole conversation, so the directory is as sensitive as the
 transcript. Text that changes between runs without the model seeing a different
 conversation — a billing header, a remaining-token note, a per-session
-scratchpad path, tool-call ids — is normalised before keys are taken. `runs`
+scratchpad path, tool-call ids — is normalised before keys are taken. Noise
+only you know of, such as a date your agent writes into its prompt, goes in
+`[replay.normalise]` in `drsg.toml`: each `replace` rule's matches become its
+`with`, taken literally. Such a rule changes keys, so one too broad merges
+states the model saw differently; each run records the rule set it was
+imported under, and each hop the rules that changed its message. Each answer
+also gets a signature, `sig`, on the run's hop into it: the tools it called with
+their arguments, in order, or `answer` when it called none, its prose left out.
+Two runs whose exact states never meet can still be aligned step by step on it.
+`[replay.signature.<tool>]` leaves arguments out of one tool's signature or
+rewrites them; it never changes a key. `runs`
 then lists a repository's runs task by task, with how many distinct endings
 each task reached, and `diverge` walks one task's runs together and names the
 first step where they split and what each branch said there. A split at the
@@ -264,6 +275,29 @@ environment names the tool whose definition changed, because a harness that
 served a different tool is not the model answering differently — the
 distinction this plane exists to draw, since a change to an agent is judged
 against the spread of its runs, not against one of them.
+
+What makes a run good is yours to say, in `[[replay.check]]`. `final_matches`
+passes when the final answer matches a regular expression; `grounded_numbers`
+passes when every number in the final answer appears in a tool result or in
+what the user said, written either way (`1,234.50` and `1234.5` are one
+number), and an answer with no numbers passes it. Checks are evaluated from the
+plane, along each run's own path, and each run's verdicts are stored on its
+`Run` node as `checks`; `replay import --apply` judges the runs it imports, and
+`replay check --apply` judges every run again after a check changes.
+
+`compare` sets two groups of runs against each other, each picked by filters
+over the runs' own properties: `model=…`, `session=…`, `source=…`, and
+`since=`/`until=` on the start time, joined by `,`, so a group never has to be
+labelled when it is imported. For each check it gives both pass rates and
+Fisher's exact test, and when the difference is undecided, about how many runs a
+side would decide it at that size. It lists the trajectories — each run's
+sequence of step signatures — with how often each side took each, tested one by
+one and corrected for how many were tested; trajectories that call the same
+tools are told apart by the first step where they differ. Model calls, input and
+output tokens get a bootstrap interval of the difference in means, drawn only
+when each side has at least five runs. These are the numbers that separate a
+change from jitter: in the runs this plane was designed on, seven of ten
+against two of five looked like a regression and was not (p = 0.33).
 
 ## Routes: where the graph stops being one repository
 

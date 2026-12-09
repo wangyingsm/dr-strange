@@ -33,6 +33,17 @@ pub enum Error {
     /// The database refused a read or a write.
     #[error(transparent)]
     Store(#[from] dr_strange_core::Error),
+    /// A `[[replay.check]]` cannot be used as written.
+    #[error("check `{name}`: {what}")]
+    Check {
+        /// The check's name, as written.
+        name: String,
+        /// What is wrong with it.
+        what: String,
+    },
+    /// A `compare` side is not a selector.
+    #[error("selector: {0}")]
+    Selector(String),
     /// A normalisation rule's pattern does not compile.
     #[error("normalisation pattern `{pattern}`: {source}")]
     Pattern {

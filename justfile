@@ -201,6 +201,7 @@ gate-rust: _rust-matches-ci
 gate-features:
     RUSTFLAGS="-D warnings" cargo clippy -p drsg --no-default-features --features native-backend --all-targets
     RUSTFLAGS="-D warnings" cargo test -p drsg --no-default-features --features native-backend
+    RUSTFLAGS="-D warnings" cargo clippy -p drsg --no-default-features --features native-backend,replay --all-targets
     RUSTFLAGS="-D warnings" cargo clippy -p drsg --no-default-features --features redb-backend --all-targets
     RUSTFLAGS="-D warnings" cargo clippy -p dr-strange-llm --no-default-features --all-targets
     RUSTFLAGS="-D warnings" cargo test -p dr-strange-llm --no-default-features

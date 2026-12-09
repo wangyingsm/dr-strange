@@ -1546,8 +1546,15 @@ saying out loud.
 
 ## 19. Agent runs — record, replay, compare (`drsg replay`)
 
-**Status.** Planned (2026-12-09), after two scratch proofs of concept; nothing
-in the tree yet.
+**Status.** In progress. R1 shipped (2026-12-10, #139): the crate, the `_runs`
+plane, `replay import --from claude-code`, `runs` and `diverge`. R2 shipped
+(2026-12-10): `[replay]` in `drsg.toml` behind a default-on `replay` feature —
+user normalisation rules, recorded on each run and hop they changed; a step
+signature (`sig`) on every answer, with per-tool signing rules; checks
+(`final_matches`, `grounded_numbers`; scripts deferred) stored on each run and
+re-judged by `replay check`; and `compare`, whose sides are filters over run
+properties, with Fisher's exact test, a bootstrap interval and a runs-needed
+estimate, all written in the crate. R3 is next.
 
 **Goal.** An agent's behaviour is a sample from a distribution: the same task
 run twice takes different paths. A developer comparing one run before a change
