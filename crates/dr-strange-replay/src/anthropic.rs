@@ -155,7 +155,7 @@ fn block(part: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Option<Block>
             ids,
             str_of(part, "id")?,
             str_of(part, "name")?,
-            part.get("input").unwrap_or(&Value::Null),
+            &noise.rewrite_json(part.get("input").unwrap_or(&Value::Null)),
         )),
         "tool_result" => {
             let text = result_text(part.get("content").unwrap_or(&Value::Null), noise);
