@@ -86,6 +86,8 @@ pub struct Export {
     pub threads: Vec<Thread>,
     /// The calls left out.
     pub skipped: Vec<Skipped>,
+    /// The user's normalisation rules it was read under, as one key.
+    pub rules: Option<String>,
 }
 
 /// The text Claude Code changes between runs without the model seeing a
@@ -122,6 +124,7 @@ pub fn read(dir: &Path, noise: &Noise) -> Result<Export> {
     Ok(Export {
         threads: threads.into_iter().map(|(t, _)| t).collect(),
         skipped,
+        rules: noise.fingerprint(),
     })
 }
 

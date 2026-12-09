@@ -25,6 +25,10 @@ pub struct Request {
     pub tools: Vec<String>,
     /// The `messages` field, in order.
     pub messages: Vec<Message>,
+    /// For each message, the user's normalisation rules that changed it.
+    pub rules: Vec<Vec<String>>,
+    /// The user's normalisation rules that changed the system prompt.
+    pub system_rules: Vec<String>,
 }
 
 /// What a response reports it cost.
@@ -51,17 +55,23 @@ pub struct Response {
     pub message: Message,
     /// Its token counts.
     pub usage: Usage,
+    /// The user's normalisation rules that changed the answer.
+    pub rules: Vec<String>,
 }
 
 /// Reads a request body. `ids` carries the conversation's positional call ids.
 pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request> {
-    let messages = body
+    noise.take_fired();
+    let mut messages = Vec::new();
+    let mut rules = Vec::new();
+    for m in body
         .get("messages")
         .and_then(Value::as_array)
         .ok_or_else(|| malformed("a request has no `messages` array"))?
-        .iter()
-        .map(|m| message(m, ids, noise))
-        .collect::<Result<Vec<_>>>()?;
+    {
+        messages.push(message(m, ids, noise)?);
+        rules.push(noise.take_fired());
+    }
     let system = match body.get("system") {
         None | Some(Value::Null) => None,
         Some(content) => Some(Message {
@@ -69,6 +79,7 @@ pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request
             blocks: blocks(content, ids, noise)?,
         }),
     };
+    let system_rules = noise.take_fired();
     let mut tools: Vec<String> = body
         .get("tools")
         .and_then(Value::as_array)
@@ -80,6 +91,8 @@ pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request
         system,
         tools,
         messages,
+        rules,
+        system_rules,
     })
 }
 
@@ -88,6 +101,9 @@ pub fn response(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Respon
     let content = body
         .get("content")
         .ok_or_else(|| malformed("a response has no `content`"))?;
+    noise.take_fired();
+    let blocks = blocks(content, ids, noise)?;
+    let rules = noise.take_fired();
     let usage = body.get("usage");
     let count = |field: &str| {
         usage
@@ -100,7 +116,7 @@ pub fn response(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Respon
         stop_reason: str_field(body, "stop_reason"),
         message: Message {
             role: Role::Assistant,
-            blocks: blocks(content, ids, noise)?,
+            blocks,
         },
         usage: Usage {
             input: count("input_tokens"),
@@ -108,6 +124,7 @@ pub fn response(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Respon
             cache_read: count("cache_read_input_tokens"),
             cache_write: count("cache_creation_input_tokens"),
         },
+        rules,
     })
 }
 

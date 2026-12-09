@@ -2309,6 +2309,7 @@ fn run_replay(
             let import = commands::RunImport {
                 path,
                 format: from.into(),
+                config: cfg.replay.clone(),
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }

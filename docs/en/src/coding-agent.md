@@ -256,7 +256,12 @@ set (version 2.1.274 or later, for the `index.jsonl` the import reads); the
 bodies hold the whole conversation, so the directory is as sensitive as the
 transcript. Text that changes between runs without the model seeing a different
 conversation — a billing header, a remaining-token note, a per-session
-scratchpad path, tool-call ids — is normalised before keys are taken. `runs`
+scratchpad path, tool-call ids — is normalised before keys are taken. Noise
+only you know of, such as a date your agent writes into its prompt, goes in
+`[replay.normalise]` in `drsg.toml`: each `replace` rule's matches become its
+`with`, taken literally. Such a rule changes keys, so one too broad merges
+states the model saw differently; each run records the rule set it was
+imported under, and each hop the rules that changed its message. `runs`
 then lists a repository's runs task by task, with how many distinct endings
 each task reached, and `diverge` walks one task's runs together and names the
 first step where they split and what each branch said there. A split at the

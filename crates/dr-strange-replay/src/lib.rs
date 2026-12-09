@@ -8,6 +8,7 @@
 pub mod anthropic;
 pub mod canon;
 pub mod claude_code;
+pub mod config;
 pub mod diverge;
 pub mod error;
 pub mod fold;

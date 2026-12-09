@@ -293,6 +293,11 @@ allow_private = []                          # 见下文——通常保持为空
 [network]                                   # 本程序自身发出的请求走向何处
 proxy = "http://127.0.0.1:7897"             # 也可为 socks5://…；被 ALL_PROXY / HTTPS_PROXY / HTTP_PROXY 覆盖
 no_proxy = ".internal, 192.168.1.10"        # NO_PROXY 形式的绕行清单；被 NO_PROXY 覆盖
+
+[replay.normalise]                          # 录制的智能体运行（第 10 章）；均可省略
+replace = [                                 # 按顺序应用，在内置规则之后
+  { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
+]
 ```
 
 **`[fetch]` 改变的是服务端的网络姿态**，在启用其中任何一项之前值得先读一读。当 URL

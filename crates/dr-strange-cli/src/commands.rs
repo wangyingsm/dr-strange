@@ -4740,6 +4740,8 @@ pub struct RunImport {
     pub path: PathBuf,
     /// What wrote it.
     pub format: RunFormat,
+    /// The `[replay]` section it is read under.
+    pub config: dr_strange_replay::config::Config,
 }
 
 /// Import recorded agent runs into `<code_plane>_runs` (ROADMAP §19).
@@ -4754,7 +4756,10 @@ pub fn replay_import(
     use dr_strange_replay::{claude_code, fold};
     let (export, source) = match import.format {
         RunFormat::ClaudeCode => (
-            claude_code::read(&import.path, &claude_code::noise()?)?,
+            claude_code::read(
+                &import.path,
+                &claude_code::noise()?.with_rules(&import.config.normalise.replace)?,
+            )?,
             fold::Source::CLAUDE_CODE,
         ),
     };
@@ -5405,6 +5410,7 @@ mod tests {
             path: Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
+            config: Default::default(),
         };
         let dry = cap(|o| replay_import(&db, &import, "code", false, o));
         assert!(
@@ -5449,9 +5455,34 @@ mod tests {
         let import = RunImport {
             path: PathBuf::from("/nonexistent/export"),
             format: RunFormat::ClaudeCode,
+            config: Default::default(),
         };
         let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("/nonexistent/export"), "{err}");
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn replay_import_refuses_a_rule_whose_pattern_does_not_compile() {
+        let db = Database::in_memory().unwrap();
+        let mut config = dr_strange_replay::config::Config::default();
+        config
+            .normalise
+            .replace
+            .push(dr_strange_replay::config::Rule {
+                name: None,
+                pattern: "(".into(),
+                with: String::new(),
+            });
+        let import = RunImport {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dr-strange-replay/tests/fixtures/claude-code"),
+            format: RunFormat::ClaudeCode,
+            config,
+        };
+        let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("`(`"), "{err}");
+        assert!(db.plane("code_runs").is_err());
     }
 
     /// The watcher `init` spawns opens the database as `init` was told to:

@@ -203,3 +203,67 @@ fn the_hop_into_an_answer_carries_the_call_and_the_run_its_totals() {
         &PropValue::Str("claude-code".into())
     );
 }
+
+/// The fixture read with one rule of the user's: every digit becomes `#`.
+fn export_under_a_rule() -> Export {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    let rule = dr_strange_replay::config::Rule {
+        name: Some("digits".into()),
+        pattern: r"\d".into(),
+        with: "#".into(),
+    };
+    let noise = claude_code::noise().unwrap().with_rules(&[rule]).unwrap();
+    claude_code::read(&dir, &noise).unwrap()
+}
+
+/// Every `NEXT` edge in the plane.
+fn next_edges(plane: &PlaneHandle<'_>) -> Vec<dr_strange_core::EdgeRecord> {
+    let mut out = Vec::new();
+    for node in plane.query().scan_all().nodes().unwrap() {
+        for n in plane.neighbors(node.id, Dir::Out, Some(NEXT)).unwrap() {
+            out.push(plane.edge(n.edge).unwrap().unwrap());
+        }
+    }
+    out
+}
+
+#[test]
+fn a_run_names_the_rules_it_was_read_under_and_each_hop_the_ones_that_changed_it() {
+    let db = Database::in_memory().unwrap();
+    folded(&db, &export_under_a_rule());
+    let plane = plane(&db);
+    for run in runs(&plane) {
+        let PropValue::Str(rules) = prop(&run.properties, "rules") else {
+            panic!("{:?}", run.properties)
+        };
+        assert!(rules.starts_with("rules:"), "{rules}");
+    }
+    let hops = next_edges(&plane);
+    let digits = PropValue::Str("digits".into());
+    let marked = hops
+        .iter()
+        .filter(|e| e.properties.get("rules").map(|p| &p.value) == Some(&digits))
+        .count();
+    assert!(
+        marked > 0 && marked < hops.len(),
+        "{marked} of {}",
+        hops.len()
+    );
+}
+
+#[test]
+fn without_rules_of_the_users_nothing_is_marked() {
+    let db = Database::in_memory().unwrap();
+    folded(&db, &export());
+    let plane = plane(&db);
+    assert!(
+        runs(&plane)
+            .iter()
+            .all(|r| !r.properties.contains_key("rules"))
+    );
+    assert!(
+        next_edges(&plane)
+            .iter()
+            .all(|e| !e.properties.contains_key("rules"))
+    );
+}

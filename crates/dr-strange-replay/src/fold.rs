@@ -162,7 +162,7 @@ pub fn fold(
             folded.present += 1;
             continue;
         }
-        batch.run(&run, source, thread);
+        batch.run(&run, source, thread, export.rules.as_deref());
         folded.added += 1;
     }
     if folded.added == 0 {
@@ -266,8 +266,14 @@ impl Batch {
         });
     }
 
-    fn run(&mut self, run: &NodeKey, source: Source, thread: &Thread) {
-        let hop = || props([("run", s(run.as_str())), ("source", s(source.as_str()))]);
+    fn run(&mut self, run: &NodeKey, source: Source, thread: &Thread, rules: Option<&str>) {
+        let hop = |fired: &[String]| {
+            let mut p = props([("run", s(run.as_str())), ("source", s(source.as_str()))]);
+            if !fired.is_empty() {
+                p.extend(props([("rules", s(&fired.join(",")))]));
+            }
+            p
+        };
         let task_text = thread.task().unwrap_or_default();
         let task = NodeKey::of("task", &[&task_text]);
         self.node(&task, TASK, props([("text", s(&task_text))]));
@@ -285,7 +291,7 @@ impl Batch {
             ENV,
             props([("system", s(&system)), ("tools", s(&tools))]),
         );
-        self.edge(&task, &env, NEXT, hop());
+        self.edge(&task, &env, NEXT, hop(&first.system_rules));
 
         let mut at = env;
         let mut total = Usage::default();
@@ -294,8 +300,8 @@ impl Batch {
             if i > 0 && changes_env(&ex.request, first) {
                 env_changes += 1;
             }
-            for msg in &ex.request.messages {
-                at = self.msg(&at, msg, hop());
+            for (msg, fired) in ex.request.messages.iter().zip(&ex.request.rules) {
+                at = self.msg(&at, msg, hop(fired));
             }
             let u = ex.response.usage;
             total = Usage {
@@ -304,7 +310,7 @@ impl Batch {
                 cache_read: total.cache_read + u.cache_read,
                 cache_write: total.cache_write + u.cache_write,
             };
-            let mut call = hop();
+            let mut call = hop(&ex.response.rules);
             call.extend(props([
                 ("request_id", s(&ex.request_id)),
                 ("at", s(&ex.at)),
@@ -326,6 +332,9 @@ impl Batch {
             ("model", opt(last.response.model.as_deref())),
         ]);
         summary.extend(usage(total));
+        if let Some(rules) = rules {
+            summary.extend(props([("rules", s(rules))]));
+        }
         self.node(run, RUN, summary);
         self.edge(run, &task, OF, Properties::new());
         self.edge(run, &at, ENDS, Properties::new());
