@@ -9,6 +9,7 @@ pub mod anthropic;
 pub mod canon;
 pub mod checks;
 pub mod claude_code;
+pub mod compare;
 pub mod config;
 pub mod diverge;
 pub mod error;

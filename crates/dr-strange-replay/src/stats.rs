@@ -8,6 +8,9 @@ pub const ALPHA: f64 = 0.05;
 pub const RESAMPLES: usize = 2000;
 /// The power a runs-needed estimate is for.
 pub const POWER: f64 = 0.8;
+/// Runs a side needs before a bootstrap interval is drawn: a side of one
+/// resamples to itself, and an interval from a handful claims a certainty it lacks.
+pub const MIN_BOOTSTRAP: usize = 5;
 
 /// The standard normal quantile at `1 - ALPHA / 2`.
 const Z_ALPHA: f64 = 1.959_963_984_540_054;
@@ -87,10 +90,10 @@ pub fn mean(values: &[f64]) -> Option<f64> {
 }
 
 /// A percentile bootstrap interval for `mean(b) - mean(a)`, resampling each
-/// side on its own; `None` when either side is empty. The same `seed` draws the
-/// same interval.
+/// side on its own; `None` when either side has fewer than [`MIN_BOOTSTRAP`]
+/// runs. The same `seed` draws the same interval.
 pub fn bootstrap_mean_diff(a: &[f64], b: &[f64], seed: u64) -> Option<Interval> {
-    if a.is_empty() || b.is_empty() {
+    if a.len() < MIN_BOOTSTRAP || b.len() < MIN_BOOTSTRAP {
         return None;
     }
     let mut rng = SplitMix64(seed);
@@ -231,6 +234,8 @@ mod tests {
             "{gap:?}"
         );
         assert_eq!(bootstrap_mean_diff(&[], &a, 7), None);
+        assert_eq!(bootstrap_mean_diff(&a[..MIN_BOOTSTRAP - 1], &a, 7), None);
+        assert!(bootstrap_mean_diff(&a[..MIN_BOOTSTRAP], &a, 7).is_some());
     }
 
     #[test]

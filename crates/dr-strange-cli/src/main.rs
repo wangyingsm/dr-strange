@@ -1023,6 +1023,27 @@ enum ReplayCmd {
         #[arg(long, default_value = "startup")]
         plane: String,
     },
+    /// Two sets of runs against each other: each check's pass rate, the
+    /// step-signature trajectories, and calls and tokens, each with a test of
+    /// whether the difference is decided.
+    Compare {
+        /// Side A: `key=value` filters over run properties joined by `,`
+        /// (`model=…`, `session=…`), with `since=`/`until=` on the start
+        /// time; `""` selects every run.
+        a: String,
+        /// Side B, written as side A is.
+        #[arg(long)]
+        vs: String,
+        /// Only the runs of this task: a key from `replay runs`, or text the
+        /// task contains.
+        #[arg(long)]
+        task: Option<String>,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+    },
     /// Judge every imported run with the `[[replay.check]]` entries in
     /// `drsg.toml`, and store each run's verdicts on it. Run it again after
     /// changing a check. Dry-run by default.
@@ -2332,6 +2353,11 @@ fn run_replay(
         ReplayCmd::Diverge { task, plane } => {
             commands::replay_diverge(&commands::open(db_path, cfg)?, &plane, &task, out)
         }
+        ReplayCmd::Compare { a, vs, task, plane } => {
+            let db = commands::open(db_path, cfg)?;
+            let sides = commands::Sides { a: &a, vs: &vs };
+            commands::replay_compare(&db, &plane, sides, task.as_deref(), out)
+        }
         ReplayCmd::Check { plane, apply } => {
             let db = commands::open(db_path, cfg)?;
             commands::replay_check(&db, &plane, &cfg.replay, apply, out)
@@ -3544,6 +3570,12 @@ mod tests {
             (
                 vec!["replay", "runs", "--plane", "repo", "--task", "csv"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Runs { task: Some(t), .. }) if t == "csv"),
+            ),
+            (
+                vec![
+                    "replay", "compare", "model=a", "--vs", "model=b", "--task", "csv",
+                ],
+                |c| matches!(c, Command::Replay(ReplayCmd::Compare { a, vs, .. }) if a == "model=a" && vs == "model=b"),
             ),
             (vec!["replay", "check", "--plane", "repo", "--apply"], |c| {
                 matches!(c, Command::Replay(ReplayCmd::Check { apply: true, .. }))

@@ -13,6 +13,8 @@ pub(crate) struct Path {
     pub run: String,
     /// The nodes in order, the task first.
     pub nodes: Vec<NodeId>,
+    /// The run's edge into each node after the first, in order.
+    pub hops: Vec<EdgeId>,
 }
 
 /// Rebuilds paths, reading each node's outgoing `NEXT` edges once.
@@ -45,6 +47,7 @@ impl<'p, 'db> Paths<'p, 'db> {
     /// The path of the run keyed `run` from its task.
     pub(crate) fn of_run(&mut self, run: String, task: NodeId) -> Result<Path> {
         let mut nodes = vec![task];
+        let mut hops = Vec::new();
         let mut at = task;
         loop {
             if !self.next.contains_key(&at) {
@@ -60,14 +63,15 @@ impl<'p, 'db> Paths<'p, 'db> {
                 self.next.insert(at, out);
             }
             match self.next[&at].iter().find(|(r, _, _)| *r == run) {
-                Some((_, to, _)) => {
+                Some((_, to, edge)) => {
                     at = *to;
                     nodes.push(at);
+                    hops.push(*edge);
                 }
                 None => break,
             }
         }
-        Ok(Path { run, nodes })
+        Ok(Path { run, nodes, hops })
     }
 }
 
@@ -107,6 +111,10 @@ mod tests {
             let run = plane.node_by_key(&path.run).unwrap().unwrap();
             let end = plane.neighbors(run.id, Dir::Out, Some(ENDS)).unwrap()[0].node;
             assert_eq!(path.nodes.last(), Some(&end), "{}", path.run);
+            assert_eq!(path.hops.len() + 1, path.nodes.len());
+            for (hop, to) in path.hops.iter().zip(&path.nodes[1..]) {
+                assert_eq!(plane.edge(*hop).unwrap().unwrap().dst, *to);
+            }
         }
     }
 

@@ -41,6 +41,9 @@ pub enum Error {
         /// What is wrong with it.
         what: String,
     },
+    /// A `compare` side is not a selector.
+    #[error("selector: {0}")]
+    Selector(String),
     /// A normalisation rule's pattern does not compile.
     #[error("normalisation pattern `{pattern}`: {source}")]
     Pattern {

@@ -4806,6 +4806,32 @@ pub fn replay_diverge(db: &Database, plane: &str, task: &str, out: &mut dyn Writ
     Ok(())
 }
 
+/// The two sides `replay compare` sets against each other, as selectors.
+#[cfg(feature = "replay")]
+#[derive(Debug, Clone, Copy)]
+pub struct Sides<'a> {
+    /// Side A.
+    pub a: &'a str,
+    /// Side B.
+    pub vs: &'a str,
+}
+
+/// Compares two sets of a runs plane's runs (ROADMAP §19).
+#[cfg(feature = "replay")]
+pub fn replay_compare(
+    db: &Database,
+    plane: &str,
+    sides: Sides<'_>,
+    task: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_strange_replay::compare::{Selector, compare};
+    let (a, b) = (Selector::parse(sides.a)?, Selector::parse(sides.vs)?);
+    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    out.write_all(compare(&plane, &a, &b, task)?.as_bytes())?;
+    Ok(())
+}
+
 /// Judges every run in a runs plane with `[[replay.check]]`, storing the verdicts on apply.
 #[cfg(feature = "replay")]
 pub fn replay_check(
@@ -5516,6 +5542,16 @@ mod tests {
         assert!(preview.contains("pass --apply"), "{preview}");
         let applied = cap(|o| replay_check(&db, "code", &south("West"), true, o));
         assert!(applied.contains("south: 0/3 passed"), "{applied}");
+
+        let sides = Sides {
+            a: "",
+            vs: "source=claude-code",
+        };
+        let compared = cap(|o| replay_compare(&db, "code", sides, None, o));
+        assert!(compared.contains("south  A 0/3 0%  B 0/3 0%"), "{compared}");
+        let bad = Sides { a: "fast", vs: "" };
+        let err = replay_compare(&db, "code", bad, None, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("`fast`"), "{err}");
     }
 
     #[test]

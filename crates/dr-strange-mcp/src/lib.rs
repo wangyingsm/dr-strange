@@ -855,6 +855,7 @@ planed!(
     Ask,
     AttachReq,
     AttachmentsReq,
+    CompareReq,
     Cypher,
     DeployedReq,
     DetachReq,
@@ -1572,6 +1573,26 @@ struct RunsReq {
     #[serde(default = "default_plane")]
     plane: String,
     /// Only tasks whose text or key contains this.
+    #[serde(default)]
+    task: Option<String>,
+}
+
+/// `compare`'s request: which runs plane, the two sides, and optionally a task.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct CompareReq {
+    /// The code plane, or the runs plane beside it — naming `myrepo` reads
+    /// `myrepo_runs`.
+    #[serde(default = "default_plane")]
+    plane: String,
+    /// Side A: `key=value` filters over run properties joined by `,`
+    /// (`model=…`, `session=…`, `source=…`), with `since=`/`until=` bounding
+    /// the start time; empty selects every run.
+    #[serde(default)]
+    a: String,
+    /// Side B, written as `a` is.
+    #[serde(default)]
+    vs: String,
+    /// Only the runs of this task: a key from `runs`, or text the task contains.
     #[serde(default)]
     task: Option<String>,
 }
@@ -2464,6 +2485,14 @@ fn diverge_logic(db: &Database, req: DivergeReq) -> AnyResult<Value> {
     Ok(Value::String(dr_strange_replay::diverge::diverge(
         &plane, &req.task,
     )?))
+}
+
+/// `compare`: two sets of runs against each other.
+fn compare_logic(db: &Database, req: CompareReq) -> AnyResult<Value> {
+    use dr_strange_replay::compare::{Selector, compare};
+    let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
+    let (a, b) = (Selector::parse(&req.a)?, Selector::parse(&req.vs)?);
+    Ok(Value::String(compare(&plane, &a, &b, req.task.as_deref())?))
 }
 
 /// The planes this request names, resolved by core's own convention — the
@@ -4056,6 +4085,22 @@ impl DrStrange {
         Parameters(req): Parameters<DivergeReq>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.run_in("diverge", req, diverge_logic).await
+    }
+
+    #[tool(description = "Two sets of recorded runs against each other, to tell \
+        a real change in an agent from the model's own jitter. Each side (`a`, \
+        `vs`) is `key=value` filters over run properties joined by `,` — \
+        `model=…`, `session=…`, `source=…`, `since=`/`until=` on the start \
+        time; empty is every run. Reports each check's pass rate per side with \
+        Fisher's exact test and, when undecided, about how many runs would \
+        decide it; the step-signature trajectories each side took, tested per \
+        trajectory; and model calls and tokens with a bootstrap interval of the \
+        difference. `task` narrows both sides to one task's runs.")]
+    async fn compare(
+        &self,
+        Parameters(req): Parameters<CompareReq>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_in("compare", req, compare_logic).await
     }
 
     #[tool(description = "Source text — use this instead of `cat`, `sed -n` or \
@@ -6478,6 +6523,20 @@ mod runs_tests {
         };
         assert!(out.starts_with("`repo_runs` · task:"), "{out}");
         assert!(out.contains("2 branches at the environment"), "{out}");
+    }
+
+    #[test]
+    fn compare_reports_both_sides_and_refuses_a_bad_selector() {
+        let req = jval!({"plane": "repo", "a": "", "vs": "source=claude-code", "task": "data"});
+        let out = match compare_logic(&imported(), from_value(req).unwrap()).unwrap() {
+            Value::String(out) => out,
+            other => panic!("{other:?}"),
+        };
+        assert!(out.starts_with("`repo_runs` · compare · task:"), "{out}");
+        assert!(out.contains("B: source=claude-code · 3 run(s)"), "{out}");
+        let bad = from_value(jval!({"plane": "repo", "a": "fast"})).unwrap();
+        let err = compare_logic(&imported(), bad).unwrap_err().to_string();
+        assert!(err.contains("`fast`"), "{err}");
     }
 
     #[test]

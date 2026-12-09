@@ -27,7 +27,7 @@ pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
     let name = plane.name()?;
     let task = match resolve(plane, task)? {
         Resolved::One(node) => node,
-        Resolved::Many(nodes) => return Ok(candidates(&name, task, &nodes)),
+        Resolved::Many(nodes) => return Ok(candidates(&name, task, &nodes, "diverge")),
         Resolved::None => {
             return Ok(format!(
                 "`{name}`: no task matches `{task}`\nnext: `runs` lists every task with its key\n"
@@ -58,13 +58,15 @@ pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
     Ok(out)
 }
 
-enum Resolved {
+/// What a task named by key or text resolved to.
+pub(crate) enum Resolved {
     One(NodeRecord),
     Many(Vec<NodeRecord>),
     None,
 }
 
-fn resolve(plane: &PlaneHandle<'_>, asked: &str) -> Result<Resolved> {
+/// The task `asked` names: its key, or text it contains.
+pub(crate) fn resolve(plane: &PlaneHandle<'_>, asked: &str) -> Result<Resolved> {
     if let Some(node) = plane.node_by_key(asked)? {
         return Ok(Resolved::One(node));
     }
@@ -82,7 +84,8 @@ fn resolve(plane: &PlaneHandle<'_>, asked: &str) -> Result<Resolved> {
     })
 }
 
-fn candidates(name: &str, asked: &str, nodes: &[NodeRecord]) -> String {
+/// The tasks an ambiguous name matched, and the `verb` to retry with a key.
+pub(crate) fn candidates(name: &str, asked: &str, nodes: &[NodeRecord], verb: &str) -> String {
     let mut out = format!("`{name}`: {} tasks match `{asked}`\n", nodes.len());
     for node in nodes.iter().take(CANDIDATES) {
         out.push_str(&format!(
@@ -94,7 +97,7 @@ fn candidates(name: &str, asked: &str, nodes: &[NodeRecord]) -> String {
     if nodes.len() > CANDIDATES {
         out.push_str(&format!("  … {} more\n", nodes.len() - CANDIDATES));
     }
-    out.push_str("next: `diverge` on one of these keys\n");
+    out.push_str(&format!("next: `{verb}` on one of these keys\n"));
     out
 }
 
