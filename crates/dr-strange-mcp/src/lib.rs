@@ -858,6 +858,7 @@ planed!(
     Cypher,
     DeployedReq,
     DetachReq,
+    DivergeReq,
     Digest,
     FathomReq,
     GetNode,
@@ -1573,6 +1574,17 @@ struct RunsReq {
     /// Only tasks whose text or key contains this.
     #[serde(default)]
     task: Option<String>,
+}
+
+/// `diverge`'s request: which runs plane, and which task in it.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct DivergeReq {
+    /// The code plane, or the runs plane beside it — naming `myrepo` reads
+    /// `myrepo_runs`.
+    #[serde(default = "default_plane")]
+    plane: String,
+    /// A task key from `runs`, or text the task contains.
+    task: String,
 }
 
 /// `snippet`'s request: one symbol's source.
@@ -2443,6 +2455,14 @@ fn runs_logic(db: &Database, req: RunsReq) -> AnyResult<Value> {
     Ok(Value::String(dr_strange_replay::runs::runs(
         &plane,
         req.task.as_deref(),
+    )?))
+}
+
+/// `diverge`: where one task's runs split.
+fn diverge_logic(db: &Database, req: DivergeReq) -> AnyResult<Value> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
+    Ok(Value::String(dr_strange_replay::diverge::diverge(
+        &plane, &req.task,
     )?))
 }
 
@@ -4020,6 +4040,22 @@ impl DrStrange {
         Parameters(req): Parameters<RunsReq>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.run_in("runs", req, runs_logic).await
+    }
+
+    #[tool(description = "Where one task's recorded runs split, and what each \
+        branch said there — the runs `runs` lists, walked together along each \
+        run's own path. Steps every run shares are counted; at the first step \
+        where they differ, each branch names the runs that took it and an \
+        excerpt of the message (text, tool calls with their input, tool results), \
+        then is walked on its own. A split at the environment names the tools \
+        whose definitions differ: that is a harness change, not the model's. \
+        `task` is a task key from `runs`, or text the task contains; when \
+        several tasks match, their keys are listed instead.")]
+    async fn diverge(
+        &self,
+        Parameters(req): Parameters<DivergeReq>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_in("diverge", req, diverge_logic).await
     }
 
     #[tool(description = "Source text — use this instead of `cat`, `sed -n` or \
@@ -6432,6 +6468,22 @@ mod runs_tests {
             err.contains("repo_runs") && err.contains("replay import"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn diverge_walks_the_task_it_is_named() {
+        let req = jval!({"plane": "repo", "task": "data"});
+        let out = match diverge_logic(&imported(), from_value(req).unwrap()).unwrap() {
+            Value::String(out) => out,
+            other => panic!("{other:?}"),
+        };
+        assert!(out.starts_with("`repo_runs` · task:"), "{out}");
+        assert!(out.contains("2 branches at the environment"), "{out}");
+    }
+
+    #[test]
+    fn diverge_needs_a_task() {
+        assert!(from_value::<DivergeReq>(jval!({"plane": "repo"})).is_err());
     }
 }
 

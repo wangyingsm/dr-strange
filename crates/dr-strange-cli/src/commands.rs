@@ -4776,6 +4776,13 @@ pub fn replay_runs(
     Ok(())
 }
 
+/// Where the runs of `task` in `plane` (a code plane or its runs plane) split.
+pub fn replay_diverge(db: &Database, plane: &str, task: &str, out: &mut dyn Write) -> Result<()> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    out.write_all(dr_strange_replay::diverge::diverge(&plane, task)?.as_bytes())?;
+    Ok(())
+}
+
 /// The export `--from` names, or standard input for `-`.
 #[cfg(feature = "digest")]
 fn read_export(from: &str) -> Result<String> {
@@ -5415,6 +5422,8 @@ mod tests {
             listed.starts_with("`code_runs`: 3 run(s) of 1 task(s)"),
             "{listed}"
         );
+        let split = cap(|o| replay_diverge(&db, "code", "data", o));
+        assert!(split.contains("2 branches at the environment"), "{split}");
     }
 
     #[test]

@@ -1010,6 +1010,17 @@ enum ReplayCmd {
         #[arg(long)]
         task: Option<String>,
     },
+    /// Where one task's runs split, and what each branch said there. A split
+    /// at the environment names the tools whose definitions differ.
+    Diverge {
+        /// A task key from `replay runs`, or text the task contains.
+        task: String,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+    },
 }
 
 /// What wrote the export `replay import` reads.
@@ -2299,6 +2310,9 @@ fn run_replay(
         ReplayCmd::Runs { plane, task } => {
             commands::replay_runs(&commands::open(db_path, cfg)?, &plane, task.as_deref(), out)
         }
+        ReplayCmd::Diverge { task, plane } => {
+            commands::replay_diverge(&commands::open(db_path, cfg)?, &plane, &task, out)
+        }
     }
 }
 
@@ -3474,6 +3488,10 @@ mod tests {
             (
                 vec!["replay", "runs", "--plane", "repo", "--task", "csv"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Runs { task: Some(t), .. }) if t == "csv"),
+            ),
+            (
+                vec!["replay", "diverge", "task:ab", "--plane", "repo"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
             ),
             (vec!["algo", "pagerank"], |c| matches!(c, Command::Algo(_))),
             (vec!["index", "keyword", "body"], |c| {
