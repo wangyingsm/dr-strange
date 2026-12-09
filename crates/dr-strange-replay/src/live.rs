@@ -1,0 +1,564 @@
+//! Model calls folded one at a time, as `drsg serve` relays them.
+//!
+//! Each call arrives whole: the conversation so far, and the answer. It
+//! continues the run whose last answer its conversation extends — among the
+//! runs of the name a harness declared, when one is declared — and otherwise
+//! starts a run. A run never forks: a call that extends none of a declared
+//! name's runs starts its next one (`name~2`, `name~3`, …).
+//!
+//! A run is matched on its messages alone, so a call that changes the system
+//! prompt or the tools still continues it; the change is counted, as an
+//! import counts it.
+
+use dr_strange_core::{Database, Dir, NodeRecord, PlaneHandle, Properties};
+
+use crate::canon::{Message, NodeKey};
+use crate::claude_code::task_of;
+use crate::error::Result;
+use crate::fold::{
+    self, Batch, ENDS, NEXT, OF, RUN, RunsPlane, Source, answer, int, opt, props, s, usage,
+};
+use crate::runs;
+use crate::sig::Signatures;
+use crate::wire::{Request, Response, Usage};
+
+/// The wire format a call was made in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Anthropic Messages.
+    Anthropic,
+    /// OpenAI Chat Completions.
+    OpenAi,
+    /// Gemini `generateContent`.
+    Gemini,
+}
+
+impl Format {
+    /// The format as stored on an answer's hop.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Format::Anthropic => "anthropic",
+            Format::OpenAi => "openai",
+            Format::Gemini => "gemini",
+        }
+    }
+}
+
+/// Where an answer came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Served {
+    /// The model, called for it.
+    Live,
+    /// A recorded run, replayed.
+    Replay,
+}
+
+impl Served {
+    /// The origin as stored on an answer's hop.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Served::Live => "live",
+            Served::Replay => "replay",
+        }
+    }
+}
+
+/// One relayed call.
+#[derive(Debug, Clone, Copy)]
+pub struct Call<'a> {
+    /// The format it was made in.
+    pub format: Format,
+    /// What was asked.
+    pub request: &'a Request,
+    /// What was answered.
+    pub response: &'a Response,
+    /// The answer's body as the client received it, for a replay to serve.
+    pub raw: &'a str,
+    /// The answer's id.
+    pub request_id: &'a str,
+    /// When it was answered.
+    pub at: &'a str,
+    /// Where the answer came from.
+    pub served: Served,
+}
+
+/// Where calls are folded, and under what rules.
+#[derive(Debug, Clone, Copy)]
+pub struct Recorder<'a> {
+    /// The plane.
+    pub plane: &'a RunsPlane,
+    /// The run name a harness declared, if any.
+    pub declared: Option<&'a str>,
+    /// The `[replay.signature]` rules each answer is signed under.
+    pub signatures: &'a Signatures,
+    /// The fingerprint of the normalisation rules the call was read under.
+    pub rules: Option<&'a str>,
+}
+
+/// What one call did to the plane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Appended {
+    /// The run's name.
+    pub run: String,
+    /// Whether it continued a run rather than starting one.
+    pub continued: bool,
+    /// Messages written to the run's path, the answer included.
+    pub messages: usize,
+}
+
+const KIND: &str = "run";
+
+/// Where a call joins the plane: after which message, of which run.
+struct Joint<'r> {
+    /// The run continued, if one is.
+    run: Option<&'r NodeRecord>,
+    /// How many of the request's messages that run already holds.
+    held: usize,
+    /// The node the new messages hang from.
+    at: NodeKey,
+    /// The task a new run points at.
+    task: Option<NodeKey>,
+    /// The run's environment key.
+    env: String,
+    /// Whether this call names another environment than the run's.
+    env_changed: bool,
+}
+
+/// Folds `call` into the plane, creating the plane if need be.
+pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appended> {
+    let handle = fold::open_or_create(db, rec.plane)?;
+    let messages = &call.request.messages;
+    let chain = chain(messages);
+    let runs = proxy_runs(&handle, rec.declared)?;
+    let found = (1..=messages.len()).rev().find_map(|k| {
+        runs.iter()
+            .filter(|r| runs::text(r, "tail") == chain[k].as_str())
+            .max_by_key(|r| runs::text(r, "ended"))
+            .map(|r| (k, r))
+    });
+    let run_name = match found {
+        Some((_, run)) => name_of(run),
+        None => fresh_name(&runs, rec.declared, call.at),
+    };
+    let run_key = NodeKey::named(KIND, &format!("{}:{run_name}", Source::PROXY.as_str()));
+    let hop = |fired: &[String]| hop(&run_key, fired);
+
+    let mut batch = Batch::default();
+    let joint = join(&handle, &mut batch, found, call.request, &run_key)?;
+    let mut at = joint.at.clone();
+    for (msg, fired) in messages[joint.held..]
+        .iter()
+        .zip(&call.request.rules[joint.held..])
+    {
+        at = batch.msg(&at, msg, hop(fired));
+    }
+    let mut answer_hop = hop(&call.response.rules);
+    answer_hop.extend(answer(
+        rec.signatures,
+        call.response,
+        call.request_id,
+        call.at,
+    ));
+    answer_hop.extend(props([
+        ("format", s(call.format.as_str())),
+        ("served", s(call.served.as_str())),
+        ("raw", s(call.raw)),
+    ]));
+    at = batch.msg(&at, &call.response.message, answer_hop);
+    batch.edge(&run_key, &at, ENDS, Properties::new());
+    let summary = Summary {
+        joint: &joint,
+        call,
+        tail: NodeKey::child(&chain[messages.len()], &call.response.message),
+        rec,
+        run_name: &run_name,
+    }
+    .props();
+
+    let mut txn = handle.write()?;
+    match joint.run {
+        Some(run) => {
+            for n in handle.neighbors(run.id, Dir::Out, Some(ENDS))? {
+                txn.delete_edge(n.edge)?;
+            }
+            batch.upsert(&mut txn)?;
+            for (key, prop) in summary {
+                txn.set_prop(run.id, &key, prop)?;
+            }
+        }
+        None => {
+            batch.node(&run_key, RUN, summary);
+            if let Some(task) = &joint.task {
+                batch.edge(&run_key, task, OF, Properties::new());
+            }
+            batch.upsert(&mut txn)?;
+        }
+    }
+    txn.commit()?;
+    Ok(Appended {
+        run: run_name,
+        continued: joint.run.is_some(),
+        messages: messages.len() - joint.held + 1,
+    })
+}
+
+/// Where a call joins the plane, queueing a new run's opening into `batch`.
+fn join<'r>(
+    handle: &PlaneHandle<'_>,
+    batch: &mut Batch,
+    found: Option<(usize, &'r NodeRecord)>,
+    request: &Request,
+    run_key: &NodeKey,
+) -> Result<Joint<'r>> {
+    let messages = &request.messages;
+    Ok(match found {
+        Some((held, run)) => {
+            let env = runs::text(run, "env");
+            let task = stored_key(handle, run, OF)?;
+            Joint {
+                run: Some(run),
+                held,
+                at: stored_key(handle, run, ENDS)?,
+                task: None,
+                env_changed: fold::env_key(&task, request).as_str() != env,
+                env,
+            }
+        }
+        None => {
+            let (task, env) = batch.opening(&task_of(messages).unwrap_or_default(), request);
+            batch.edge(&task, &env, NEXT, hop(run_key, &request.system_rules));
+            Joint {
+                run: None,
+                held: 0,
+                env: env.as_str().to_string(),
+                at: env,
+                task: Some(task),
+                env_changed: false,
+            }
+        }
+    })
+}
+
+/// A hop's properties on `run`, naming the user's rules that changed its message.
+fn hop(run: &NodeKey, fired: &[String]) -> Properties {
+    let mut p = props([
+        ("run", s(run.as_str())),
+        ("source", s(Source::PROXY.as_str())),
+    ]);
+    if !fired.is_empty() {
+        p.extend(props([("rules", s(&fired.join(",")))]));
+    }
+    p
+}
+
+/// The key of the node `run`'s `ty` edge points at.
+fn stored_key(handle: &PlaneHandle<'_>, run: &NodeRecord, ty: &str) -> Result<NodeKey> {
+    let target = match handle.neighbors(run.id, Dir::Out, Some(ty))?.first() {
+        Some(n) => handle.node(n.node)?,
+        None => None,
+    };
+    match target.and_then(|t| t.external_key) {
+        Some(key) => Ok(NodeKey::stored(key)),
+        None => Err(crate::Error::Malformed {
+            format: "runs plane",
+            what: format!("run `{}` has no `{ty}` edge", name_of(run)),
+        }),
+    }
+}
+
+/// The run's totals after one more call.
+struct Summary<'a> {
+    joint: &'a Joint<'a>,
+    call: &'a Call<'a>,
+    tail: NodeKey,
+    rec: &'a Recorder<'a>,
+    run_name: &'a str,
+}
+
+impl Summary<'_> {
+    fn props(&self) -> Properties {
+        let before = self.joint.run;
+        let was = |key: &str| before.map_or(0, |r| u64::try_from(runs::int(r, key)).unwrap_or(0));
+        let u = self.call.response.usage;
+        let total = Usage {
+            input: was("input_tokens") + u.input,
+            output: was("output_tokens") + u.output,
+            cache_read: was("cache_read_tokens") + u.cache_read,
+            cache_write: was("cache_write_tokens") + u.cache_write,
+        };
+        let started = before.map_or_else(|| self.call.at.to_string(), |r| runs::text(r, "started"));
+        let mut p = props([
+            ("source", s(Source::PROXY.as_str())),
+            ("session", s(self.run_name)),
+            ("started", s(&started)),
+            ("ended", s(self.call.at)),
+            ("calls", int(was("calls") + 1)),
+            (
+                "env_changes",
+                int(was("env_changes") + u64::from(self.joint.env_changed)),
+            ),
+            ("model", opt(self.call.response.model.as_deref())),
+            ("env", s(&self.joint.env)),
+            ("tail", s(self.tail.as_str())),
+        ]);
+        p.extend(usage(total));
+        if let Some(rules) = self.rec.rules {
+            p.extend(props([("rules", s(rules))]));
+        }
+        if let Some(sig_rules) = self.rec.signatures.fingerprint() {
+            p.extend(props([("sig_rules", s(&sig_rules))]));
+        }
+        p
+    }
+}
+
+/// The proxy's runs, only those of `declared`'s name when one is declared.
+fn proxy_runs(handle: &PlaneHandle<'_>, declared: Option<&str>) -> Result<Vec<NodeRecord>> {
+    Ok(handle
+        .query()
+        .scan_label("Run")
+        .nodes()?
+        .into_iter()
+        .filter(|r| runs::text(r, "source") == Source::PROXY.as_str())
+        .filter(|r| declared.is_none_or(|d| base(&name_of(r)) == d))
+        .collect())
+}
+
+/// A run's name: its key without the `run:proxy:` prefix.
+fn name_of(run: &NodeRecord) -> String {
+    let key = run.external_key.as_deref().unwrap_or_default();
+    let prefix = format!("{KIND}:{}:", Source::PROXY.as_str());
+    key.strip_prefix(&prefix).unwrap_or(key).to_string()
+}
+
+/// A name without its `~n` suffix.
+fn base(name: &str) -> &str {
+    name.rsplit_once('~')
+        .filter(|(_, n)| n.parse::<u32>().is_ok())
+        .map_or(name, |(b, _)| b)
+}
+
+/// The name a new run takes: the declared one, or its next free `~n`; else
+/// one made from when it started.
+fn fresh_name(runs: &[NodeRecord], declared: Option<&str>, at: &str) -> String {
+    let taken: Vec<String> = runs.iter().map(name_of).collect();
+    let stem = match declared {
+        Some(d) => d.to_string(),
+        None => {
+            let stamp: String = at.chars().filter(char::is_ascii_digit).take(14).collect();
+            format!("auto-{stamp}")
+        }
+    };
+    if !taken.contains(&stem) {
+        return stem;
+    }
+    (2..)
+        .map(|n| format!("{stem}~{n}"))
+        .find(|name| !taken.contains(name))
+        .unwrap_or(stem)
+}
+
+/// Each prefix's key over messages alone: `chain[k]` covers the first `k`.
+fn chain(messages: &[Message]) -> Vec<NodeKey> {
+    let mut out = vec![NodeKey::of("chain", &[])];
+    for m in messages {
+        out.push(NodeKey::child(&out[out.len() - 1], m));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use dr_strange_core::{PropValue, Properties};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::canon::CallIds;
+    use crate::noise::Noise;
+    use crate::openai;
+    use crate::path::Paths;
+
+    const PLANE: &str = "agent";
+
+    fn call(
+        db: &Database,
+        declared: Option<&str>,
+        convo: Value,
+        answer: &str,
+        at: &str,
+    ) -> Appended {
+        let mut ids = CallIds::default();
+        let noise = Noise::none();
+        let request =
+            openai::request(&json!({"model": "m", "messages": convo}), &mut ids, &noise).unwrap();
+        let raw = json!({"model": "m", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": answer}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2}});
+        let response = openai::response(&raw, &mut ids, &noise).unwrap();
+        let plane = RunsPlane::of(PLANE);
+        let rec = Recorder {
+            plane: &plane,
+            declared,
+            signatures: Signatures::none_ref(),
+            rules: None,
+        };
+        let raw = raw.to_string();
+        let call = Call {
+            format: Format::OpenAi,
+            request: &request,
+            response: &response,
+            raw: &raw,
+            request_id: &format!("id-{at}"),
+            at,
+            served: Served::Live,
+        };
+        append(db, &rec, &call).unwrap()
+    }
+
+    fn user(text: &str) -> Value {
+        json!({"role": "user", "content": text})
+    }
+
+    fn assistant(text: &str) -> Value {
+        json!({"role": "assistant", "content": text})
+    }
+
+    fn run<'db>(handle: &PlaneHandle<'db>, name: &str) -> NodeRecord {
+        handle
+            .node_by_key(&format!("run:proxy:{name}"))
+            .unwrap()
+            .unwrap_or_else(|| panic!("no run `{name}`"))
+    }
+
+    fn num(props: &Properties, key: &str) -> i64 {
+        match props.get(key).map(|p| &p.value) {
+            Some(PropValue::Int(n)) => *n,
+            other => panic!("`{key}` is {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_conversation_called_twice_is_one_run_ending_at_its_latest_answer() {
+        let db = Database::in_memory().unwrap();
+        let first = call(&db, None, json!([user("hi")]), "a1", "2026-12-10T10:00:00Z");
+        assert!(!first.continued);
+        assert_eq!(first.messages, 2);
+        let second = call(
+            &db,
+            None,
+            json!([user("hi"), assistant("a1"), user("more")]),
+            "a2",
+            "2026-12-10T10:00:05Z",
+        );
+        assert_eq!(second.run, first.run);
+        assert!(second.continued);
+        assert_eq!(second.messages, 2, "the new question and its answer");
+
+        let handle = db.plane("agent_runs").unwrap();
+        assert_eq!(handle.query().scan_label("Run").nodes().unwrap().len(), 1);
+        let node = run(&handle, &first.run);
+        assert_eq!(num(&node.properties, "calls"), 2);
+        assert_eq!(num(&node.properties, "input_tokens"), 20);
+        assert_eq!(runs::text(&node, "started"), "2026-12-10T10:00:00Z");
+        assert_eq!(runs::text(&node, "ended"), "2026-12-10T10:00:05Z");
+        let task = handle.neighbors(node.id, Dir::Out, Some(OF)).unwrap()[0].node;
+        let path = Paths::new(&handle)
+            .of_run(node.external_key.clone().unwrap(), task)
+            .unwrap();
+        assert_eq!(path.nodes.len(), 6, "task, env, hi, a1, more, a2");
+        let end = handle.neighbors(node.id, Dir::Out, Some(ENDS)).unwrap();
+        assert_eq!(end.len(), 1, "the old end is moved, not kept");
+        assert_eq!(path.nodes.last(), Some(&end[0].node));
+    }
+
+    #[test]
+    fn an_unrelated_conversation_starts_another_run_named_apart() {
+        let db = Database::in_memory().unwrap();
+        let at = "2026-12-10T10:00:00Z";
+        let a = call(&db, None, json!([user("one")]), "x", at);
+        let b = call(&db, None, json!([user("two")]), "y", at);
+        assert_eq!(a.run, "auto-20261210100000");
+        assert_eq!(b.run, "auto-20261210100000~2");
+        assert!(!b.continued);
+    }
+
+    #[test]
+    fn a_declared_name_is_used_and_what_does_not_extend_it_takes_the_next() {
+        let db = Database::in_memory().unwrap();
+        let at = "2026-12-10T10:00:00Z";
+        assert_eq!(
+            call(&db, Some("exp"), json!([user("go")]), "a", at).run,
+            "exp"
+        );
+        assert_eq!(
+            call(&db, Some("exp"), json!([user("aside")]), "b", at).run,
+            "exp~2"
+        );
+        let back = call(
+            &db,
+            Some("exp"),
+            json!([user("go"), assistant("a"), user("on")]),
+            "c",
+            at,
+        );
+        assert_eq!(back.run, "exp");
+        assert!(back.continued);
+        let other = call(
+            &db,
+            Some("new"),
+            json!([user("go"), assistant("a"), user("on")]),
+            "c",
+            at,
+        );
+        assert_eq!(other.run, "new", "another name never continues `exp`");
+    }
+
+    #[test]
+    fn a_changed_system_prompt_continues_the_run_and_is_counted() {
+        let db = Database::in_memory().unwrap();
+        let at = "2026-12-10T10:00:00Z";
+        let first = call(
+            &db,
+            None,
+            json!([{"role": "system", "content": "s1"}, user("hi")]),
+            "a",
+            at,
+        );
+        let second = call(
+            &db,
+            None,
+            json!([{"role": "system", "content": "s2"}, user("hi"), assistant("a"), user("on")]),
+            "b",
+            at,
+        );
+        assert_eq!(second.run, first.run);
+        let handle = db.plane("agent_runs").unwrap();
+        assert_eq!(num(&run(&handle, &first.run).properties, "env_changes"), 1);
+    }
+
+    #[test]
+    fn the_answer_hop_keeps_what_a_replay_serves() {
+        let db = Database::in_memory().unwrap();
+        let done = call(&db, None, json!([user("hi")]), "a1", "2026-12-10T10:00:00Z");
+        let handle = db.plane("agent_runs").unwrap();
+        let node = run(&handle, &done.run);
+        let end = handle.neighbors(node.id, Dir::Out, Some(ENDS)).unwrap()[0].node;
+        let into = handle.neighbors(end, Dir::In, Some(NEXT)).unwrap();
+        let hop = handle.edge(into[0].edge).unwrap().unwrap();
+        let text = |k: &str| match hop.properties.get(k).map(|p| &p.value) {
+            Some(PropValue::Str(v)) => v.clone(),
+            other => panic!("`{k}` is {other:?}"),
+        };
+        assert_eq!(text("format"), "openai");
+        assert_eq!(text("served"), "live");
+        assert_eq!(text("request_id"), "id-2026-12-10T10:00:00Z");
+        assert!(text("raw").contains("\"a1\""));
+    }
+
+    #[test]
+    fn only_a_numeric_suffix_is_a_run_number() {
+        assert_eq!(base("exp~2"), "exp");
+        assert_eq!(base("exp~x"), "exp~x");
+        assert_eq!(base("exp"), "exp");
+    }
+}

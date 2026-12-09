@@ -15,6 +15,7 @@ pub mod diverge;
 pub mod error;
 pub mod fold;
 pub mod gemini;
+pub mod live;
 pub mod noise;
 pub mod openai;
 mod path;
