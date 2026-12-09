@@ -116,7 +116,7 @@ fn line(run: &Run) -> String {
 }
 
 /// A task's first line, cut to a width a listing can hold.
-fn headline(text: &str) -> String {
+pub(crate) fn headline(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default();
     let cut: String = first.chars().take(TASK_CHARS).collect();
     if cut.len() < first.len() || text.lines().nth(1).is_some() {
@@ -130,7 +130,7 @@ fn text_of(run: &Run, key: &str) -> String {
     text(&run.node, key)
 }
 
-fn text(node: &NodeRecord, key: &str) -> String {
+pub(crate) fn text(node: &NodeRecord, key: &str) -> String {
     match node.properties.get(key).map(|p| &p.value) {
         Some(PropValue::Str(s)) => s.clone(),
         _ => String::new(),
