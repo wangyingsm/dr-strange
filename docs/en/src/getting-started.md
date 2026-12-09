@@ -336,6 +336,14 @@ replace = [                                 # applied in order, after the built-
 [replay.signature.Bash]                     # how a call to one tool is signed; never changes a key
 ignore = ["description"]                    # arguments left out of the signature
 args = ["strip-whitespace"]                 # rewrites: strip-whitespace, strip-trailing-zeros
+
+[[replay.check]]                            # an assertion over a finished run; one per entry
+name = "answers-south"
+final_matches = '(?i)south'                 # the final answer matches this regular expression
+
+[[replay.check]]
+name = "numbers-grounded"
+grounded_numbers = true                     # every number in the final answer was given to the run
 ```
 
 **`[fetch]` changes the server's network posture**, and is worth reading before

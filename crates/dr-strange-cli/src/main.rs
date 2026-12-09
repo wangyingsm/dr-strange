@@ -1023,6 +1023,19 @@ enum ReplayCmd {
         #[arg(long, default_value = "startup")]
         plane: String,
     },
+    /// Judge every imported run with the `[[replay.check]]` entries in
+    /// `drsg.toml`, and store each run's verdicts on it. Run it again after
+    /// changing a check. Dry-run by default.
+    Check {
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Write the verdicts (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 /// What wrote the export `replay import` reads.
@@ -2319,6 +2332,10 @@ fn run_replay(
         ReplayCmd::Diverge { task, plane } => {
             commands::replay_diverge(&commands::open(db_path, cfg)?, &plane, &task, out)
         }
+        ReplayCmd::Check { plane, apply } => {
+            let db = commands::open(db_path, cfg)?;
+            commands::replay_check(&db, &plane, &cfg.replay, apply, out)
+        }
     }
 }
 
@@ -3423,8 +3440,6 @@ mod tests {
     /// assertions below.
     #[test]
     fn every_verb_parses_into_its_own_variant() {
-        /// An invocation and the variant it must land on.
-        type Case = (Vec<&'static str>, fn(&Command) -> bool);
         let cases: Vec<Case> = vec![
             #[cfg(feature = "digest")]
             (vec!["token"], |c| matches!(c, Command::Token { .. })),
@@ -3488,21 +3503,6 @@ mod tests {
                 ],
                 |c| matches!(c, Command::Ops(OpsCmd::Deploys { .. })),
             ),
-            #[cfg(feature = "replay")]
-            (
-                vec!["replay", "import", "runs/", "--from", "claude-code"],
-                |c| matches!(c, Command::Replay(ReplayCmd::Import { .. })),
-            ),
-            #[cfg(feature = "replay")]
-            (
-                vec!["replay", "runs", "--plane", "repo", "--task", "csv"],
-                |c| matches!(c, Command::Replay(ReplayCmd::Runs { task: Some(t), .. }) if t == "csv"),
-            ),
-            #[cfg(feature = "replay")]
-            (
-                vec!["replay", "diverge", "task:ab", "--plane", "repo"],
-                |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
-            ),
             (vec!["algo", "pagerank"], |c| matches!(c, Command::Algo(_))),
             (vec!["index", "keyword", "body"], |c| {
                 matches!(c, Command::Index(_))
@@ -3511,6 +3511,14 @@ mod tests {
                 matches!(c, Command::Hybrid { .. })
             }),
         ];
+        assert_each_parses(cases);
+    }
+
+    /// An invocation and the variant it must land on.
+    type Case = (Vec<&'static str>, fn(&Command) -> bool);
+
+    /// Asserts each invocation parses into the variant its predicate accepts.
+    fn assert_each_parses(cases: Vec<Case>) {
         for (args, want) in cases {
             let argv: Vec<&str> = std::iter::once("drsg")
                 .chain(args.iter().copied())
@@ -3523,6 +3531,28 @@ mod tests {
                 args.join(" ")
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn every_replay_verb_parses_into_its_own_variant() {
+        assert_each_parses(vec![
+            (
+                vec!["replay", "import", "runs/", "--from", "claude-code"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Import { .. })),
+            ),
+            (
+                vec!["replay", "runs", "--plane", "repo", "--task", "csv"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Runs { task: Some(t), .. }) if t == "csv"),
+            ),
+            (vec!["replay", "check", "--plane", "repo", "--apply"], |c| {
+                matches!(c, Command::Replay(ReplayCmd::Check { apply: true, .. }))
+            }),
+            (
+                vec!["replay", "diverge", "task:ab", "--plane", "repo"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
+            ),
+        ]);
     }
 
     /// The defaults a reader relies on without typing them. Each of these is a

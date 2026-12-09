@@ -13,6 +13,21 @@ pub struct Config {
     pub normalise: Normalise,
     /// `[replay.signature.<tool>]`: how a call to that tool is signed.
     pub signature: BTreeMap<String, ToolSignature>,
+    /// `[[replay.check]]`: assertions over a finished run.
+    pub check: Vec<CheckRule>,
+}
+
+/// One `[[replay.check]]`: a name and exactly one assertion.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CheckRule {
+    /// What the check is reported under; unique among checks.
+    pub name: String,
+    /// Passes when the run's final answer matches this regular expression.
+    pub final_matches: Option<String>,
+    /// Passes when every number in the final answer appears in a tool result
+    /// or in what the user said.
+    pub grounded_numbers: bool,
 }
 
 /// How one tool's calls are signed; for `sig` only, never for a node key.
@@ -123,6 +138,25 @@ mod tests {
         );
         assert_eq!(cfg.signature["Bash"].ignore, ["description"]);
         assert!(toml::from_str::<Config>("[signature.x]\nargs = [\"trim\"]").is_err());
+    }
+
+    #[test]
+    fn checks_are_read_in_order_and_an_unknown_assertion_is_refused() {
+        let cfg = parse(
+            r#"
+            [[check]]
+            name = "south"
+            final_matches = '(?i)south'
+            [[check]]
+            name = "grounded"
+            grounded_numbers = true
+            "#,
+        );
+        let names: Vec<&str> = cfg.check.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["south", "grounded"]);
+        assert_eq!(cfg.check[0].final_matches.as_deref(), Some("(?i)south"));
+        assert!(cfg.check[1].grounded_numbers);
+        assert!(toml::from_str::<Config>("[[check]]\nname = \"x\"\ncommand = \"a.sh\"").is_err());
     }
 
     #[test]

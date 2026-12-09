@@ -4753,7 +4753,8 @@ pub fn replay_import(
     apply: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
-    use dr_strange_replay::{claude_code, fold, sig::Signatures};
+    use dr_strange_replay::{checks, claude_code, fold, sig::Signatures};
+    let judges = checks::Checks::new(&import.config.check)?;
     let (export, source) = match import.format {
         RunFormat::ClaudeCode => (
             claude_code::read(
@@ -4777,6 +4778,10 @@ pub fn replay_import(
     };
     let folded = fold::fold(db, &plane, &import, mode)?;
     out.write_all(folded.render(&plane, &export.skipped).as_bytes())?;
+    if mode == fold::Mode::Apply && !judges.is_empty() {
+        let checked = checks::check(db, &plane, &judges, mode)?;
+        out.write_all(checked.render(&plane).as_bytes())?;
+    }
     Ok(())
 }
 
@@ -4798,6 +4803,32 @@ pub fn replay_runs(
 pub fn replay_diverge(db: &Database, plane: &str, task: &str, out: &mut dyn Write) -> Result<()> {
     let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
     out.write_all(dr_strange_replay::diverge::diverge(&plane, task)?.as_bytes())?;
+    Ok(())
+}
+
+/// Judges every run in a runs plane with `[[replay.check]]`, storing the verdicts on apply.
+#[cfg(feature = "replay")]
+pub fn replay_check(
+    db: &Database,
+    plane: &str,
+    config: &dr_strange_replay::config::Config,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_strange_replay::{checks, fold};
+    let judges = checks::Checks::new(&config.check)?;
+    if judges.is_empty() {
+        out.write_all(b"no checks: add a [[replay.check]] to drsg.toml\n")?;
+        return Ok(());
+    }
+    let plane = fold::RunsPlane::named(plane);
+    let mode = if apply {
+        fold::Mode::Apply
+    } else {
+        fold::Mode::Preview
+    };
+    let checked = checks::check(db, &plane, &judges, mode)?;
+    out.write_all(checked.render(&plane).as_bytes())?;
     Ok(())
 }
 
@@ -5452,6 +5483,57 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let err = replay_runs(&db, "code", None, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("drsg replay import"), "{err}");
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn replay_checks_run_on_import_and_again_after_they_change() {
+        use dr_strange_replay::config::{CheckRule, Config};
+        let south = |pattern: &str| Config {
+            check: vec![CheckRule {
+                name: "south".into(),
+                final_matches: Some(pattern.into()),
+                grounded_numbers: false,
+            }],
+            ..Config::default()
+        };
+        let db = Database::in_memory().unwrap();
+        let import = RunImport {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dr-strange-replay/tests/fixtures/claude-code"),
+            format: RunFormat::ClaudeCode,
+            config: south("(?i)south"),
+        };
+        let dry = cap(|o| replay_import(&db, &import, "code", false, o));
+        assert!(!dry.contains("judged"), "a dry run judges nothing: {dry}");
+        let imported = cap(|o| replay_import(&db, &import, "code", true, o));
+        assert!(imported.contains("south: 3/3 passed"), "{imported}");
+
+        let none = cap(|o| replay_check(&db, "code", &Config::default(), true, o));
+        assert!(none.starts_with("no checks"), "{none}");
+        let preview = cap(|o| replay_check(&db, "code_runs", &south("West"), false, o));
+        assert!(preview.contains("3 with changed verdicts"), "{preview}");
+        assert!(preview.contains("pass --apply"), "{preview}");
+        let applied = cap(|o| replay_check(&db, "code", &south("West"), true, o));
+        assert!(applied.contains("south: 0/3 passed"), "{applied}");
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn replay_import_refuses_a_bad_check_before_reading_anything() {
+        let mut config = dr_strange_replay::config::Config::default();
+        config.check.push(dr_strange_replay::config::CheckRule {
+            name: "empty".into(),
+            ..Default::default()
+        });
+        let import = RunImport {
+            path: PathBuf::from("/nonexistent/export"),
+            format: RunFormat::ClaudeCode,
+            config,
+        };
+        let db = Database::in_memory().unwrap();
+        let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("check `empty`"), "{err}");
     }
 
     #[test]

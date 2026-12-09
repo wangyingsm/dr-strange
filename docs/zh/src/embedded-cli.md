@@ -30,6 +30,7 @@
 | `replay import <导出目录> --from claude-code --plane [--apply]` | 把录制的智能体运行折叠进 `<plane>_runs`：每次运行是一条 `Task → Env → Msg…` 路径，节点以内容和父节点为键，因此说了相同内容的运行共享节点，树在它们第一次不同处分叉；每次调用的模型、令牌数和请求 id 记在该运行自己的 `NEXT` 边上。`claude-code` 读取 Claude Code 的 `OTEL_LOG_RAW_API_BODIES=file:<dir>` 写出的目录；导出中无法归位的调用会被跳过并列出。按运行幂等，默认只做预演 |
 | `replay runs --plane [--task]` | 已导入的运行，按任务列出：每个任务有多少次运行、多少个环境、多少种不同的结局，以及每次运行的调用数、模型和令牌数。`--plane` 可以是代码平面，也可以是它的 `_runs` 平面 |
 | `replay diverge <任务> --plane` | 某个任务的各次运行在哪里分开，以及每个分支在那里说了什么——共享的步骤计数，每个分支列出走它的运行和其消息摘录；在环境处分开时，会指名定义不同的工具。`<任务>` 是 `replay runs` 给出的键，或任务文本中包含的文字 |
+| `replay check --plane [--apply]` | 用 `drsg.toml` 中的 `[[replay.check]]` 评判每一次已导入的运行，并把每次运行的结论存到它的 `Run` 节点上；修改检查后再运行一次即可。`replay import --apply` 会对它导入的运行执行同样的检查 |
 | `search <查询> --plane` | 语义查找：嵌入查询文本，返回最近的节点 |
 | `context \| describe \| trace \| impact \| fathom <名称> --plane` | 已图化代码平面上的智能体动词 |
 | `impact <名称> --plane [--depth] [--across [attached\|all]] [--report]` | `--across` 把半径扩到本仓库之外：本平面所附着的那些平面，或本实例持有的每一个平面。`--report` 渲染为可直接贴进合并请求的 Markdown；没有任何东西到达该符号时，什么都不输出 |

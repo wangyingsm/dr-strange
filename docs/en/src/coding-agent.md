@@ -275,6 +275,15 @@ served a different tool is not the model answering differently — the
 distinction this plane exists to draw, since a change to an agent is judged
 against the spread of its runs, not against one of them.
 
+What makes a run good is yours to say, in `[[replay.check]]`. `final_matches`
+passes when the final answer matches a regular expression; `grounded_numbers`
+passes when every number in the final answer appears in a tool result or in
+what the user said, written either way (`1,234.50` and `1234.5` are one
+number), and an answer with no numbers passes it. Checks are evaluated from the
+plane, along each run's own path, and each run's verdicts are stored on its
+`Run` node as `checks`; `replay import --apply` judges the runs it imports, and
+`replay check --apply` judges every run again after a check changes.
+
 ## Routes: where the graph stops being one repository
 
 A call edge needs a callee the parser can see. An HTTP request has none: a page
