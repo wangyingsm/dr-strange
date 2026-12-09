@@ -13,13 +13,12 @@
 
 use ahash::AHashSet;
 use dr_strange_core::{
-    BulkEdge, BulkNode, Database, Error as StoreError, OnConflict, PlaneHandle, PropDesc,
-    PropValue, Properties,
+    BulkEdge, BulkNode, Database, Error as StoreError, OnConflict, PropDesc, PropValue, Properties,
 };
 
 use crate::anthropic::Usage;
 use crate::canon::{Message, NodeKey};
-use crate::claude_code::{Export, Thread};
+use crate::claude_code::{Export, Skipped, Thread};
 use crate::error::Result;
 
 /// The edge from a node to the next one on a run's path.
@@ -64,9 +63,21 @@ impl Source {
     }
 }
 
-/// What a fold wrote.
+/// Whether a fold writes, or only says what it would write.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Count what would be written; touch nothing, not even the plane.
+    #[default]
+    Preview,
+    /// Write it.
+    Apply,
+}
+
+/// What a fold wrote, or would write.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Folded {
+    /// Whether it was written.
+    pub mode: Mode,
     /// Runs added.
     pub added: usize,
     /// Runs the plane already held, left as they were.
@@ -77,16 +88,59 @@ pub struct Folded {
     pub edges: u64,
 }
 
-/// Folds every thread of `export` into `plane`, creating the plane if needed.
-pub fn fold(db: &Database, plane: &RunsPlane, source: Source, export: &Export) -> Result<Folded> {
-    let handle = open_or_create(db, plane)?;
+impl Folded {
+    /// A report for a person: the counts, then every call the reader skipped.
+    pub fn render(&self, plane: &RunsPlane, skipped: &[Skipped]) -> String {
+        let mut out = format!(
+            "{} run(s) added, {} already present: {} node(s), {} edge(s) into `{}`\n",
+            self.added,
+            self.present,
+            self.nodes,
+            self.edges,
+            plane.as_str()
+        );
+        if !skipped.is_empty() {
+            out.push_str(&format!("{} call(s) skipped:\n", skipped.len()));
+            for s in skipped {
+                out.push_str(&format!("  {}: {}\n", s.request_id, s.reason));
+            }
+        }
+        if self.mode == Mode::Preview && self.added > 0 {
+            out.push_str("dry run: nothing written; pass --apply to write\n");
+        }
+        out
+    }
+}
+
+/// Folds every thread of `export` into `plane`, creating the plane on apply.
+pub fn fold(
+    db: &Database,
+    plane: &RunsPlane,
+    source: Source,
+    export: &Export,
+    mode: Mode,
+) -> Result<Folded> {
+    let existing = match db.plane(plane.as_str()) {
+        Ok(handle) => Some(handle),
+        Err(StoreError::NotFound(_)) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let held = |key: &NodeKey| -> Result<bool> {
+        Ok(match &existing {
+            Some(h) => h.node_by_key(key.as_str())?.is_some(),
+            None => false,
+        })
+    };
     let mut batch = Batch::default();
-    let mut folded = Folded::default();
+    let mut folded = Folded {
+        mode,
+        ..Folded::default()
+    };
     for thread in &export.threads {
         let Some(run) = run_key(source, thread) else {
             continue;
         };
-        if handle.node_by_key(run.as_str())?.is_some() {
+        if held(&run)? {
             folded.present += 1;
             continue;
         }
@@ -96,23 +150,44 @@ pub fn fold(db: &Database, plane: &RunsPlane, source: Source, export: &Export) -
     if folded.added == 0 {
         return Ok(folded);
     }
-    let nodes = batch
+    if mode == Mode::Preview {
+        for node in &batch.nodes {
+            folded.nodes += u64::from(!held(&node.key)?);
+        }
+        folded.edges = batch.edges.len() as u64;
+        return Ok(folded);
+    }
+    let handle = match existing {
+        Some(handle) => handle,
+        None => db.create_plane(plane.as_str(), props([("kind", s("runs"))]))?,
+    };
+    let (node_heads, node_props): (Vec<_>, Vec<_>) = batch
         .nodes
+        .into_iter()
+        .map(|n| ((n.key, n.labels), n.props))
+        .unzip();
+    let nodes = node_heads
         .iter()
-        .map(|n| BulkNode {
-            external_key: Some(n.key.as_str()),
-            labels: n.labels,
-            props: n.props.clone(),
+        .zip(node_props)
+        .map(|((key, labels), props)| BulkNode {
+            external_key: Some(key.as_str()),
+            labels,
+            props,
         })
         .collect();
-    let edges = batch
+    let (edge_heads, edge_props): (Vec<_>, Vec<_>) = batch
         .edges
+        .into_iter()
+        .map(|e| ((e.src, e.dst, e.ty), e.props))
+        .unzip();
+    let edges = edge_heads
         .iter()
-        .map(|e| BulkEdge {
-            src_key: e.src.as_str(),
-            dst_key: e.dst.as_str(),
-            ty: e.ty,
-            props: e.props.clone(),
+        .zip(edge_props)
+        .map(|((src, dst, ty), props)| BulkEdge {
+            src_key: src.as_str(),
+            dst_key: dst.as_str(),
+            ty,
+            props,
         })
         .collect();
     let mut txn = handle.write()?;
@@ -121,17 +196,6 @@ pub fn fold(db: &Database, plane: &RunsPlane, source: Source, export: &Export) -
     folded.nodes = stats.nodes;
     folded.edges = stats.edges;
     Ok(folded)
-}
-
-fn open_or_create<'db>(db: &'db Database, plane: &RunsPlane) -> Result<PlaneHandle<'db>> {
-    match db.plane(plane.as_str()) {
-        Ok(handle) => Ok(handle),
-        Err(StoreError::NotFound(_)) => {
-            let props = props([("kind", s("runs"))]);
-            Ok(db.create_plane(plane.as_str(), props)?)
-        }
-        Err(e) => Err(e.into()),
-    }
 }
 
 /// A run's key: its source, its session and its first request.

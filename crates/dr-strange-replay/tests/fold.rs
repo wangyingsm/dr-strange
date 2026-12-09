@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use dr_strange_core::{Database, Dir, NodeRecord, PlaneHandle, PropValue};
 use dr_strange_replay::claude_code::{self, Export};
-use dr_strange_replay::fold::{ENDS, Folded, NEXT, OF, RunsPlane, Source, fold};
+use dr_strange_replay::fold::{ENDS, Folded, Mode, NEXT, OF, RunsPlane, Source, fold};
 
 fn export() -> Export {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
@@ -12,7 +12,14 @@ fn export() -> Export {
 }
 
 fn folded(db: &Database, export: &Export) -> Folded {
-    fold(db, &RunsPlane::of("fixture"), Source::CLAUDE_CODE, export).unwrap()
+    fold(
+        db,
+        &RunsPlane::of("fixture"),
+        Source::CLAUDE_CODE,
+        export,
+        Mode::Apply,
+    )
+    .unwrap()
 }
 
 fn plane(db: &Database) -> PlaneHandle<'_> {
@@ -89,6 +96,7 @@ fn a_second_fold_of_the_same_export_writes_nothing() {
     assert_eq!(
         again,
         Folded {
+            mode: Mode::Apply,
             added: 0,
             present: 3,
             nodes: 0,
@@ -97,6 +105,58 @@ fn a_second_fold_of_the_same_export_writes_nothing() {
     );
     let after = plane(&db).counters().unwrap();
     assert_eq!((after.nodes, after.edges), (before.nodes, before.edges));
+}
+
+#[test]
+fn a_preview_counts_what_an_apply_writes_and_creates_nothing() {
+    let db = Database::in_memory().unwrap();
+    let export = export();
+    let runs = RunsPlane::of("fixture");
+    let preview = fold(&db, &runs, Source::CLAUDE_CODE, &export, Mode::Preview).unwrap();
+    assert!(db.plane(runs.as_str()).is_err());
+    let applied = folded(&db, &export);
+    assert_eq!(
+        (preview.added, preview.nodes, preview.edges),
+        (applied.added, applied.nodes, applied.edges)
+    );
+    let again = fold(&db, &runs, Source::CLAUDE_CODE, &export, Mode::Preview).unwrap();
+    assert_eq!((again.added, again.present, again.nodes), (0, 3, 0));
+}
+
+#[test]
+fn the_report_names_the_plane_every_skipped_call_and_a_dry_run() {
+    let preview = Folded {
+        mode: Mode::Preview,
+        added: 2,
+        present: 1,
+        nodes: 40,
+        edges: 44,
+    };
+    let skipped = [claude_code::Skipped {
+        request_id: "req_x".into(),
+        reason: "continues `m`, which this export does not hold".into(),
+    }];
+    let text = preview.render(&RunsPlane::of("fixture"), &skipped);
+    assert!(
+        text.starts_with(
+            "2 run(s) added, 1 already present: 40 node(s), 44 edge(s) into `fixture_runs`\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 call(s) skipped:\n  req_x: continues `m`"),
+        "{text}"
+    );
+    assert!(text.ends_with("pass --apply to write\n"), "{text}");
+    let applied = Folded {
+        mode: Mode::Apply,
+        ..preview
+    };
+    assert!(
+        !applied
+            .render(&RunsPlane::of("fixture"), &[])
+            .contains("dry run")
+    );
 }
 
 #[test]
