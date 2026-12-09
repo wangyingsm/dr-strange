@@ -27,6 +27,9 @@ pub enum Error {
         /// Where and why parsing failed.
         source: serde_json::Error,
     },
+    /// The database refused a read or a write.
+    #[error(transparent)]
+    Store(#[from] dr_strange_core::Error),
     /// A normalisation rule's pattern does not compile.
     #[error("normalisation pattern `{pattern}`: {source}")]
     Pattern {

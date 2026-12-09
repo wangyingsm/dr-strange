@@ -131,6 +131,26 @@ impl Block {
         }
     }
 
+    fn to_json(&self) -> Value {
+        let parsed = |s: &str| serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.into()));
+        match self {
+            Block::Text(text) => serde_json::json!({"type": "text", "text": text}),
+            Block::ToolUse { call, name, input } => serde_json::json!({
+                "type": "tool_use", "call": call.0, "name": name, "input": parsed(input),
+            }),
+            Block::ToolResult {
+                call,
+                error,
+                content,
+            } => serde_json::json!({
+                "type": "tool_result", "call": call.0, "error": error, "content": content,
+            }),
+            Block::Other { kind, value } => {
+                serde_json::json!({"type": "other", "kind": kind, "value": parsed(value)})
+            }
+        }
+    }
+
     fn encode(&self, enc: &mut Encoder) {
         match self {
             Block::Text(text) => {
@@ -172,6 +192,12 @@ pub struct Message {
 }
 
 impl Message {
+    /// Its blocks as a JSON array, the form a `_runs` plane stores.
+    pub fn content(&self) -> String {
+        let blocks: Vec<Value> = self.blocks.iter().map(Block::to_json).collect();
+        sorted_json(&Value::Array(blocks))
+    }
+
     fn encode(&self, enc: &mut Encoder) {
         enc.field(self.role.as_str().as_bytes());
         enc.count(self.blocks.len());

@@ -1,0 +1,301 @@
+//! Recorded runs folded into a `<name>_runs` plane.
+//!
+//! Each run is a path `Task → Env → Msg → Msg …`. Every node is keyed by its
+//! content and its parent, so runs that said the same thing share nodes and the
+//! tree forks where they first differ. What differs per run — tokens, model,
+//! request ids, timestamps — lives on the run's own `NEXT` edges, one per hop.
+//! A `Run` node holds the run's totals and points at its task (`OF`) and at its
+//! last message (`ENDS`).
+//!
+//! Folding is idempotent per run: a run whose key the plane already holds is
+//! left as it is and counted as present. The export carries no latency, so
+//! none is recorded.
+
+use ahash::AHashSet;
+use dr_strange_core::{
+    BulkEdge, BulkNode, Database, Error as StoreError, OnConflict, PlaneHandle, PropDesc,
+    PropValue, Properties,
+};
+
+use crate::anthropic::Usage;
+use crate::canon::{Message, NodeKey};
+use crate::claude_code::{Export, Thread};
+use crate::error::Result;
+
+/// The edge from a node to the next one on a run's path.
+pub const NEXT: &str = "NEXT";
+/// The edge from a run to its task.
+pub const OF: &str = "OF";
+/// The edge from a run to its last message.
+pub const ENDS: &str = "ENDS";
+
+const TASK: &[&str] = &["Task"];
+const ENV: &[&str] = &["Env"];
+const MSG: &[&str] = &["Msg"];
+const RUN: &[&str] = &["Run"];
+
+/// The plane a repository's runs are folded into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunsPlane(String);
+
+impl RunsPlane {
+    /// The runs plane of the code plane `name`: `<name>_runs`.
+    pub fn of(name: &str) -> Self {
+        Self(format!("{name}_runs"))
+    }
+
+    /// The plane's name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Where a run was recorded from (`claude-code`, …).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source(&'static str);
+
+impl Source {
+    /// Claude Code's raw API body export.
+    pub const CLAUDE_CODE: Source = Source("claude-code");
+
+    /// The source as stored.
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+/// What a fold wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Folded {
+    /// Runs added.
+    pub added: usize,
+    /// Runs the plane already held, left as they were.
+    pub present: usize,
+    /// Nodes created; shared prefixes are not created twice.
+    pub nodes: u64,
+    /// Edges created.
+    pub edges: u64,
+}
+
+/// Folds every thread of `export` into `plane`, creating the plane if needed.
+pub fn fold(db: &Database, plane: &RunsPlane, source: Source, export: &Export) -> Result<Folded> {
+    let handle = open_or_create(db, plane)?;
+    let mut batch = Batch::default();
+    let mut folded = Folded::default();
+    for thread in &export.threads {
+        let Some(run) = run_key(source, thread) else {
+            continue;
+        };
+        if handle.node_by_key(run.as_str())?.is_some() {
+            folded.present += 1;
+            continue;
+        }
+        batch.run(&run, source, thread);
+        folded.added += 1;
+    }
+    if folded.added == 0 {
+        return Ok(folded);
+    }
+    let nodes = batch
+        .nodes
+        .iter()
+        .map(|n| BulkNode {
+            external_key: Some(n.key.as_str()),
+            labels: n.labels,
+            props: n.props.clone(),
+        })
+        .collect();
+    let edges = batch
+        .edges
+        .iter()
+        .map(|e| BulkEdge {
+            src_key: e.src.as_str(),
+            dst_key: e.dst.as_str(),
+            ty: e.ty,
+            props: e.props.clone(),
+        })
+        .collect();
+    let mut txn = handle.write()?;
+    let stats = txn.bulk_upsert(nodes, edges, OnConflict::Skip)?;
+    txn.commit()?;
+    folded.nodes = stats.nodes;
+    folded.edges = stats.edges;
+    Ok(folded)
+}
+
+fn open_or_create<'db>(db: &'db Database, plane: &RunsPlane) -> Result<PlaneHandle<'db>> {
+    match db.plane(plane.as_str()) {
+        Ok(handle) => Ok(handle),
+        Err(StoreError::NotFound(_)) => {
+            let props = props([("kind", s("runs"))]);
+            Ok(db.create_plane(plane.as_str(), props)?)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A run's key: its source, its session and its first request.
+fn run_key(source: Source, thread: &Thread) -> Option<NodeKey> {
+    let first = thread.exchanges.first()?;
+    Some(NodeKey::of(
+        "run",
+        &[source.as_str(), &thread.session, &first.request_id],
+    ))
+}
+
+struct Node {
+    key: NodeKey,
+    labels: &'static [&'static str],
+    props: Properties,
+}
+
+struct Edge {
+    src: NodeKey,
+    dst: NodeKey,
+    ty: &'static str,
+    props: Properties,
+}
+
+/// Nodes and edges for one write, each node queued once however many runs share it.
+#[derive(Default)]
+struct Batch {
+    seen: AHashSet<NodeKey>,
+    nodes: Vec<Node>,
+    edges: Vec<Edge>,
+}
+
+impl Batch {
+    fn node(&mut self, key: &NodeKey, labels: &'static [&'static str], props: Properties) {
+        if self.seen.insert(key.clone()) {
+            self.nodes.push(Node {
+                key: key.clone(),
+                labels,
+                props,
+            });
+        }
+    }
+
+    fn edge(&mut self, src: &NodeKey, dst: &NodeKey, ty: &'static str, props: Properties) {
+        self.edges.push(Edge {
+            src: src.clone(),
+            dst: dst.clone(),
+            ty,
+            props,
+        });
+    }
+
+    fn run(&mut self, run: &NodeKey, source: Source, thread: &Thread) {
+        let hop = || props([("run", s(run.as_str())), ("source", s(source.as_str()))]);
+        let task_text = thread.task().unwrap_or_default();
+        let task = NodeKey::of("task", &[&task_text]);
+        self.node(&task, TASK, props([("text", s(&task_text))]));
+
+        let first = &thread.exchanges[0].request;
+        let system = first
+            .system
+            .as_ref()
+            .map(Message::content)
+            .unwrap_or_default();
+        let tools = format!("[{}]", first.tools.join(","));
+        let env = NodeKey::of("env", &[task.as_str(), &system, &tools]);
+        self.node(
+            &env,
+            ENV,
+            props([("system", s(&system)), ("tools", s(&tools))]),
+        );
+        self.edge(&task, &env, NEXT, hop());
+
+        let mut at = env;
+        let mut total = Usage::default();
+        let mut env_changes = 0_i64;
+        for (i, ex) in thread.exchanges.iter().enumerate() {
+            if i > 0 && changes_env(&ex.request, first) {
+                env_changes += 1;
+            }
+            for msg in &ex.request.messages {
+                at = self.msg(&at, msg, hop());
+            }
+            let u = ex.response.usage;
+            total = Usage {
+                input: total.input + u.input,
+                output: total.output + u.output,
+                cache_read: total.cache_read + u.cache_read,
+                cache_write: total.cache_write + u.cache_write,
+            };
+            let mut call = hop();
+            call.extend(props([
+                ("request_id", s(&ex.request_id)),
+                ("at", s(&ex.at)),
+                ("stop_reason", opt(ex.response.stop_reason.as_deref())),
+                ("model", opt(ex.response.model.as_deref())),
+            ]));
+            call.extend(usage(u));
+            at = self.msg(&at, &ex.response.message, call);
+        }
+
+        let last = &thread.exchanges[thread.exchanges.len() - 1];
+        let mut summary = props([
+            ("source", s(source.as_str())),
+            ("session", s(&thread.session)),
+            ("started", s(&thread.exchanges[0].at)),
+            ("ended", s(&last.at)),
+            ("calls", int(thread.exchanges.len() as u64)),
+            ("env_changes", PropValue::Int(env_changes)),
+            ("model", opt(last.response.model.as_deref())),
+        ]);
+        summary.extend(usage(total));
+        self.node(run, RUN, summary);
+        self.edge(run, &task, OF, Properties::new());
+        self.edge(run, &at, ENDS, Properties::new());
+    }
+
+    fn msg(&mut self, parent: &NodeKey, msg: &Message, hop: Properties) -> NodeKey {
+        let key = NodeKey::child(parent, msg);
+        self.node(
+            &key,
+            MSG,
+            props([
+                ("role", s(msg.role.as_str())),
+                ("content", s(&msg.content())),
+            ]),
+        );
+        self.edge(parent, &key, NEXT, hop);
+        key
+    }
+}
+
+/// Whether a later request names a system prompt or tools other than the first's.
+fn changes_env(req: &crate::anthropic::Request, first: &crate::anthropic::Request) -> bool {
+    let system = req.system.as_ref().filter(|m| !m.blocks.is_empty());
+    let changed_system = system.is_some_and(|m| Some(m) != first.system.as_ref());
+    let changed_tools = !req.tools.is_empty() && req.tools != first.tools;
+    changed_system || changed_tools
+}
+
+fn usage(u: Usage) -> Properties {
+    props([
+        ("input_tokens", int(u.input)),
+        ("output_tokens", int(u.output)),
+        ("cache_read_tokens", int(u.cache_read)),
+        ("cache_write_tokens", int(u.cache_write)),
+    ])
+}
+
+fn props<const N: usize>(pairs: [(&str, PropValue); N]) -> Properties {
+    pairs
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), PropDesc::new(v)))
+        .collect()
+}
+
+fn s(v: &str) -> PropValue {
+    PropValue::Str(v.to_string())
+}
+
+fn opt(v: Option<&str>) -> PropValue {
+    v.map_or(PropValue::Null, s)
+}
+
+fn int(v: u64) -> PropValue {
+    PropValue::Int(i64::try_from(v).unwrap_or(i64::MAX))
+}

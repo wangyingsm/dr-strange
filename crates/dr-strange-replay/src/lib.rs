@@ -9,6 +9,7 @@ pub mod anthropic;
 pub mod canon;
 pub mod claude_code;
 pub mod error;
+pub mod fold;
 pub mod noise;
 
 pub use error::{Error, Result};
