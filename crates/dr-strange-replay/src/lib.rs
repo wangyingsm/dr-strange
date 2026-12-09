@@ -15,10 +15,12 @@ pub mod diverge;
 pub mod error;
 pub mod fold;
 pub mod noise;
+pub mod openai;
 mod path;
 pub mod runs;
 pub mod sig;
 pub mod stats;
+pub mod wire;
 pub mod wire;
 
 pub use error::{Error, Result};
