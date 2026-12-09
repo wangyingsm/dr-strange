@@ -1,0 +1,17 @@
+//! Agent runs as a content-addressed conversation tree (ROADMAP §19).
+//!
+//! A node's key is a hash of its parent's key and its message in canonical
+//! form, so identical prefixes of different runs are one node and the tree's
+//! branching is the model's jitter. This crate reads recorded runs, folds them
+//! into a `<name>_runs` plane, and answers what the tree says.
+
+pub mod anthropic;
+pub mod canon;
+pub mod claude_code;
+pub mod diverge;
+pub mod error;
+pub mod fold;
+pub mod noise;
+pub mod runs;
+
+pub use error::{Error, Result};

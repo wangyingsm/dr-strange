@@ -1544,6 +1544,96 @@ saying out loud.
 
 ---
 
+## 19. Agent runs — record, replay, compare (`drsg replay`)
+
+**Status.** Planned (2026-12-09), after two scratch proofs of concept; nothing
+in the tree yet.
+
+**Goal.** An agent's behaviour is a sample from a distribution: the same task
+run twice takes different paths. A developer comparing one run before a change
+with one run after cannot tell a regression from jitter, or a fix from luck.
+`drsg replay` records every run as a path through a content-addressed
+conversation tree — a node's key is `hash(parent, canonical message)`, so
+identical prefixes are one node — and the branching *is* the jitter. A new run
+lands where it diverges, and drsg can stand in for the model by replaying a
+recorded path.
+
+**What the proofs of concept measured** (a local model behind a recording
+proxy; then Claude Code's own telemetry folded into a plane):
+
+- Ten runs of one prompt: 7/10 correct, 4–13 model calls, a 3.1× token spread,
+  four distinct trajectories; all ten share their first three calls as single
+  nodes. Every wrong answer took the same fork.
+- Replay pinned to a recorded run served 8/8 answers, byte-identical, in 0.38 s
+  against 80 s live. A miss is terminal: after one new answer every later state
+  is new, so exact replay is a regression harness for changes that leave the
+  model's inputs alone, not a way to judge a prompt change.
+- Two prompts share no node, so comparison needs a coarser identity; and
+  7/10 against 2/5 correct was not a regression (Fisher p = 0.33).
+- Claude Code exports full request and response bodies
+  (`OTEL_LOG_RAW_API_BODIES=file:<dir>`), and its API is threaded — a `create`,
+  then `continue` deltas naming `previous_message_id` — which is the tree on
+  the wire. The harness jitters too: one run was served a different tool
+  description.
+- An LLM judge caught 1 of 4 wrong answers where a deterministic check caught
+  4/4, and flipped on 13% of steps across seeds.
+
+**Design.**
+
+- **One plane per agent, `<name>_runs`**: `Task → Env → Msg → Msg …`, one `NEXT`
+  edge per run per hop carrying tokens and latency; a `Run` node with the
+  agent's revision, model and variant. `Env` (system prompt + tool list) sits
+  under the task root so a prompt change is a labelled split, not a second tree.
+- **Three identities, cheapest first**: the exact `key` (replay), a
+  deterministic step signature `sig` (tool + normalised arguments; alignment),
+  and user-written **checks** on a run (pass/fail). An LLM label is an optional
+  fourth tier, cached per node and calibrated against the other three before
+  it is shown.
+- **Canonicalisation in two levels**: built-in per wire format (positional
+  tool-call ids, sorted JSON, cache and billing noise, signed thinking), and
+  configured regex rules for what only the user knows is noise.
+- **Four ways in, one fold**: importing Claude Code's raw-body directory; a
+  proxy (OpenAI Chat Completions and Responses, Anthropic Messages including
+  the threaded form, SSE); an OTLP logs route on `drsg serve`; SDK middleware.
+  The mirror is the default — credentials never pass through drsg and it works
+  for subscription users — but only the proxy and the SDK transport can replay.
+- **On a miss**: fall through to the live model and record the branch (default),
+  `fail` for CI, and an interactive `ask` later.
+- **Verbs** (MCP + CLI, not `openrpc.json`): `runs`, `diverge <run> <run>`
+  (where two runs part, and whether the split was the environment, the input
+  or the model), and `compare` — pass rate per check, trajectory distribution,
+  tokens and latency, each with a significance test and a "needs about N more
+  runs" estimate, plus the branches that explain the difference.
+- **Privacy**: recording is opt-in, and redaction runs in the normaliser,
+  before a plane sees anything — the bodies carry the whole system prompt.
+
+**Stages**, one PR each, in a new crate `dr-strange-replay`:
+
+| | Delivers |
+|---|---|
+| R1 | the crate, the `_runs` plane, `import --from claude-code`, `runs`, `diverge` |
+| R2 | `sig`, configured normalisation, checks, `compare` and its statistics |
+| R3 | `replay proxy`: Chat Completions and Messages, then SSE; record, replay, `live`/`fail` |
+| R4 | the OTLP logs route; Claude Code, then Codex, pi, OpenCode and CodeBuddy (WorkBuddy), each against a verified real export |
+| R5 | OpenAI Responses; threaded-API replay; the `ask` policy; `forget` |
+| R6 | tool-result replay (SDK middleware, an MCP proxy); the LLM tier; the `_git` join; a tree view in the web UI |
+
+R1 and R2 need neither network nor model, and are the whole value for a
+subscription user.
+
+**Settled.** Plane `<name>_runs`; verbs `runs`, `diverge`, `compare`; a new
+crate. The statistics (Fisher's exact test, a bootstrap) are written here; a
+reference implementation may be a dev-dependency to test them against, never a
+runtime one.
+
+**Open.** Re-entry after a miss — serving a recorded answer once the agent is
+back on a known step — means serving an answer recorded for a different state;
+it is research, not a stage, until something measures it. And Cypher cannot
+delete an edge matched by its own variable, which `forget` works around through
+the core API.
+
+---
+
 ## Low priority (deferred — not first-class for now)
 
 These are real graph-DB table stakes but explicitly **not** a current priority.

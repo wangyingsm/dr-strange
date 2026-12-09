@@ -858,6 +858,7 @@ planed!(
     Cypher,
     DeployedReq,
     DetachReq,
+    DivergeReq,
     Digest,
     FathomReq,
     GetNode,
@@ -867,6 +868,7 @@ planed!(
     PlaneOnly,
     Query,
     Rebuild,
+    RunsReq,
     SearchReq,
     SnippetReq,
     SymbolReq,
@@ -1560,6 +1562,29 @@ struct DeployedReq {
     /// The history plane, when it is not the one the convention names.
     #[serde(default)]
     history: Option<String>,
+}
+
+/// `runs`'s request: which runs plane, and which tasks in it.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct RunsReq {
+    /// The code plane, or the runs plane beside it — naming `myrepo` reads
+    /// `myrepo_runs`.
+    #[serde(default = "default_plane")]
+    plane: String,
+    /// Only tasks whose text or key contains this.
+    #[serde(default)]
+    task: Option<String>,
+}
+
+/// `diverge`'s request: which runs plane, and which task in it.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct DivergeReq {
+    /// The code plane, or the runs plane beside it — naming `myrepo` reads
+    /// `myrepo_runs`.
+    #[serde(default = "default_plane")]
+    plane: String,
+    /// A task key from `runs`, or text the task contains.
+    task: String,
 }
 
 /// `snippet`'s request: one symbol's source.
@@ -2421,6 +2446,23 @@ fn deployed_logic(db: &Database, req: DeployedReq) -> AnyResult<Value> {
         &ops,
         history.as_ref(),
         req.target.as_deref(),
+    )?))
+}
+
+/// `runs`: a runs plane, task by task.
+fn runs_logic(db: &Database, req: RunsReq) -> AnyResult<Value> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
+    Ok(Value::String(dr_strange_replay::runs::runs(
+        &plane,
+        req.task.as_deref(),
+    )?))
+}
+
+/// `diverge`: where one task's runs split.
+fn diverge_logic(db: &Database, req: DivergeReq) -> AnyResult<Value> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
+    Ok(Value::String(dr_strange_replay::diverge::diverge(
+        &plane, &req.task,
     )?))
 }
 
@@ -3983,6 +4025,37 @@ impl DrStrange {
         Parameters(req): Parameters<DeployedReq>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.run_in("deployed", req, deployed_logic).await
+    }
+
+    #[tool(description = "Recorded agent runs, task by task — what \
+        `drsg replay import` folded into `<plane>_runs`. Each task names how many \
+        runs it has, how many environments (system prompt and tools) they ran \
+        in, and how many distinct endings they reached: one ending for every \
+        run is a task the model answers the same way each time, as many as \
+        runs is one where no two runs agreed. Each run lists its source, start, \
+        calls, model and tokens. `task` narrows to tasks whose text or key \
+        contains it; `diverge` on a task key shows where its runs split.")]
+    async fn runs(
+        &self,
+        Parameters(req): Parameters<RunsReq>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_in("runs", req, runs_logic).await
+    }
+
+    #[tool(description = "Where one task's recorded runs split, and what each \
+        branch said there — the runs `runs` lists, walked together along each \
+        run's own path. Steps every run shares are counted; at the first step \
+        where they differ, each branch names the runs that took it and an \
+        excerpt of the message (text, tool calls with their input, tool results), \
+        then is walked on its own. A split at the environment names the tools \
+        whose definitions differ: that is a harness change, not the model's. \
+        `task` is a task key from `runs`, or text the task contains; when \
+        several tasks match, their keys are listed instead.")]
+    async fn diverge(
+        &self,
+        Parameters(req): Parameters<DivergeReq>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_in("diverge", req, diverge_logic).await
     }
 
     #[tool(description = "Source text — use this instead of `cat`, `sed -n` or \
@@ -6327,6 +6400,90 @@ mod snippet_tests {
         );
         assert_eq!(parse_range("src/lib.rs:0"), None, "lines start at 1");
         assert_eq!(parse_range("src/lib.rs:5-3"), None, "backwards");
+    }
+}
+
+#[cfg(test)]
+mod runs_tests {
+    use dr_strange_replay::{claude_code, fold};
+    use serde_json::from_value;
+
+    use super::*;
+
+    fn imported() -> Database {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dr-strange-replay/tests/fixtures/claude-code");
+        let export = claude_code::read(&dir, &claude_code::noise().unwrap()).unwrap();
+        let db = Database::in_memory().unwrap();
+        let plane = fold::RunsPlane::of("repo");
+        fold::fold(
+            &db,
+            &plane,
+            fold::Source::CLAUDE_CODE,
+            &export,
+            fold::Mode::Apply,
+        )
+        .unwrap();
+        db
+    }
+
+    fn answer(db: &Database, req: Value) -> AnyResult<String> {
+        match runs_logic(db, from_value(req).unwrap())? {
+            Value::String(out) => Ok(out),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_code_plane_and_the_runs_plane_name_the_same_listing() {
+        let db = imported();
+        let by_code = answer(&db, jval!({"plane": "repo"})).unwrap();
+        assert!(
+            by_code.starts_with("`repo_runs`: 3 run(s) of 1 task(s)"),
+            "{by_code}"
+        );
+        assert_eq!(answer(&db, jval!({"plane": "repo_runs"})).unwrap(), by_code);
+    }
+
+    #[test]
+    fn a_task_filter_reaches_the_listing() {
+        let out = answer(
+            &imported(),
+            jval!({"plane": "repo", "task": "nothing like it"}),
+        )
+        .unwrap();
+        assert!(
+            out.contains("0 task(s) matching `nothing like it`"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_plane_with_no_runs_says_how_to_import_them() {
+        let db = Database::in_memory().unwrap();
+        let err = answer(&db, jval!({"plane": "repo"}))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("repo_runs") && err.contains("replay import"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn diverge_walks_the_task_it_is_named() {
+        let req = jval!({"plane": "repo", "task": "data"});
+        let out = match diverge_logic(&imported(), from_value(req).unwrap()).unwrap() {
+            Value::String(out) => out,
+            other => panic!("{other:?}"),
+        };
+        assert!(out.starts_with("`repo_runs` · task:"), "{out}");
+        assert!(out.contains("2 branches at the environment"), "{out}");
+    }
+
+    #[test]
+    fn diverge_needs_a_task() {
+        assert!(from_value::<DivergeReq>(jval!({"plane": "repo"})).is_err());
     }
 }
 

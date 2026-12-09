@@ -1,0 +1,30 @@
+{
+ "id": "msg_fixture053",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "thinking",
+   "thinking": "",
+   "signature": "fixture-signature-17"
+  },
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture055",
+   "name": "Bash",
+   "input": {
+    "command": "python3 -I -c \"import csv,glob\nfor f in sorted(glob.glob('data/*.csv')):\n    rows=list(csv.DictReader(open(f)))\n    t=sum(int(r['units'])*float(r['unit_price']) for r in rows)\n    print(f, len(rows), round(t,2))\n\"",
+    "description": "Compute total revenue per region CSV with python3"
+   }
+  }
+ ],
+ "stop_reason": "tool_use",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 286,
+  "cache_read_input_tokens": 52841,
+  "cache_creation_input_tokens": 547
+ }
+}

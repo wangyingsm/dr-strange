@@ -171,6 +171,8 @@ names when the plane records none of its own):
 | `recall` | the code as it was at a commit — a file, a symbol's declaration then, a search of that tree, or a diff between two revisions — the `git show` and `git log -p` an agent no longer needs |
 | `history` | the repository behind the code: where HEAD is, what the branches and tags point at, what was rebased, and the newest commits |
 | `deployed` | what commit a running thing was built from, and what runs a commit — the manifests' ops plane joined to the history beside it |
+| `runs` | the agent runs recorded against this repository, task by task — how many, in how many environments, reaching how many distinct endings |
+| `diverge` | where one task's runs split, and what each branch said there |
 | `affected` | the tests a change reaches — the uncommitted working tree, or `<rev>..HEAD` — so a run is scoped to the change rather than the suite; says that it is a lower bound, and `--safe` trades the saving back for certainty |
 | `wire` | what serves an HTTP path and what asks for it, matched across every language in the plane — and across the planes it attaches |
 
@@ -241,6 +243,27 @@ first rollout in each environment that carried it, and whether the newest
 still does, which is *"is this fix in production"* as one call. A Kubernetes
 export holds the last few ReplicaSets only, so a chain that begins where an
 export did is said to be a lower bound.
+
+The agents working on the code are the fourth. `drsg replay import` folds
+recorded runs into `<name>_runs`: what each model call was asked and what it
+answered, as a path from the task through the environment (system prompt and
+tools) to every message. A node's key is its content and its parent's key, so
+two runs that said the same thing are one path, and the tree forks exactly
+where they first differed; what differs per run — tokens, model, request ids,
+timestamps — rides on that run's own edges. Claude Code records a run when
+`CLAUDE_CODE_ENABLE_TELEMETRY=1` and `OTEL_LOG_RAW_API_BODIES=file:<dir>` are
+set (version 2.1.274 or later, for the `index.jsonl` the import reads); the
+bodies hold the whole conversation, so the directory is as sensitive as the
+transcript. Text that changes between runs without the model seeing a different
+conversation — a billing header, a remaining-token note, a per-session
+scratchpad path, tool-call ids — is normalised before keys are taken. `runs`
+then lists a repository's runs task by task, with how many distinct endings
+each task reached, and `diverge` walks one task's runs together and names the
+first step where they split and what each branch said there. A split at the
+environment names the tool whose definition changed, because a harness that
+served a different tool is not the model answering differently — the
+distinction this plane exists to draw, since a change to an agent is judged
+against the spread of its runs, not against one of them.
 
 ## Routes: where the graph stops being one repository
 

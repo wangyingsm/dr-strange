@@ -1302,6 +1302,7 @@ dependencies = [
  "dr-strange-log",
  "dr-strange-net",
  "dr-strange-parser",
+ "dr-strange-replay",
  "ignore",
  "libc",
  "mimalloc",
@@ -1344,6 +1345,19 @@ dependencies = [
  "pyo3-async-runtimes",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "dr-strange-replay"
+version = "2.35.2"
+dependencies = [
+ "ahash",
+ "dr-strange-core",
+ "regex",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1397,6 +1411,7 @@ dependencies = [
  "dr-strange-mcp",
  "dr-strange-net",
  "dr-strange-parser",
+ "dr-strange-replay",
  "dr-strange-web",
  "libc",
  "mimalloc",

@@ -1,0 +1,25 @@
+{
+ "id": "msg_fixture039",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture041",
+   "name": "Bash",
+   "input": {
+    "command": "ls -la data && for f in data/*; do echo \"== $f\"; head -5 \"$f\"; wc -l \"$f\"; done",
+    "description": "List data directory and preview CSV files"
+   }
+  }
+ ],
+ "stop_reason": "tool_use",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 155,
+  "cache_read_input_tokens": 38972,
+  "cache_creation_input_tokens": 11326
+ }
+}

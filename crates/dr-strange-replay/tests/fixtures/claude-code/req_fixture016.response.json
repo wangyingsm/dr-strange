@@ -1,0 +1,30 @@
+{
+ "id": "msg_fixture015",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "thinking",
+   "thinking": "",
+   "signature": "fixture-signature-5"
+  },
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture017",
+   "name": "Bash",
+   "input": {
+    "command": "python3 -I -c \"\nimport csv\nbase='/tmp/claude-1000/s/111111111111/scratchpad/fixture/data/'\ntotals={}\nfor r in ['north','south','west']:\n    t=0.0\n    with open(base+r+'.csv',newline='') as f:\n        for row in csv.DictReader(f):\n            t+=int(row['units'])*float(row['unit_price'])\n    totals[r]=round(t,2)\n    print(r, round(t,2))\nprint('top:', max(totals,key=totals.get))\n\"",
+    "description": "Compute revenue totals per region with python3"
+   }
+  }
+ ],
+ "stop_reason": "tool_use",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 372,
+  "cache_read_input_tokens": 49983,
+  "cache_creation_input_tokens": 547
+ }
+}

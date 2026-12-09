@@ -11,6 +11,7 @@ members = [
     "crates/dr-strange-net",
     "crates/dr-strange-parser",
     "crates/dr-strange-py",
+    "crates/dr-strange-replay",
     "benchmarks/drsg-bench",
 ]
 # The e2e fixture: a crate for the verbs to answer about, never built here.
@@ -84,6 +85,7 @@ dr-strange-web = { path = "crates/dr-strange-web", version = "2.35.2" }
 # the policy is for.
 dr-strange-net = { path = "crates/dr-strange-net", version = "2.35.2" }
 dr-strange-parser = { path = "crates/dr-strange-parser", version = "2.35.2" }
+dr-strange-replay = { path = "crates/dr-strange-replay", version = "2.35.2" }
 # The workspace-standard hash map/set (fast keyed hashing, DoS-resistant via
 # per-process random seed): use ahash::{AHashMap, AHashSet} instead of std's
 # SipHash-backed collections everywhere.

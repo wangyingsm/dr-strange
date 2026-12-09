@@ -27,6 +27,9 @@
 | `digest <文件\|目录\|url> --plane [--mode]` | 导入一篇文档、一个代码仓库，或一个页面及其链接 |
 | `ops traces --from <导出文件> \| --url <实例> --plane [--apply]` | 把 OpenTelemetry 的 span 折叠成它们所见证的服务依赖：写入 `<plane>_ops` 中的 `CALLS`，并标注 `origin: observed`。`--from` 读一份 OTLP/JSON 导出，`--url` 从 OpenObserve 拉取一个时间窗（`--org`、`--stream`、`--since 1h`、`--limit`，凭据由 `--token-env` 指定的环境变量提供，默认 `DRSG_OTEL_TOKEN`）。与 `digest` 一样，默认只做预演 |
 | `ops deploys --from <导出文件\|-> --format k8s\|github\|gitlab\|generic --plane [--env] [--project] [--workload] [--apply]` | 把发布记录导入 `<plane>_ops`：每次发布一个 `DeployEvent`，以 `DEPLOYED` 连到其工作负载，以 `USES_IMAGE` 连到它发布的镜像，以 `SUPERSEDES` 连到被它取代的那次发布。`k8s` 读取 `kubectl get rs,controllerrevisions -o json`，并需要 `--env`；`github` 读取 `gh api`（REST，或文档给出的 GraphQL 查询）；`gitlab` 读取 `glab api`，并需要 `--project`；代码托管平台的部署不指名工作负载，因此由 `--workload` 说明是哪一个。`generic` 读取流水线自行写出的记录——`{id, workload, environment, commit, status, at}`，可以是单个对象、数组或每行一个——用于自身不保留发布记录的目标；当没有清单声明其指名的工作负载时，会创建该工作负载（`origin: reported`）。导入是幂等的，默认只做预演。`--server <url>` 经由正在运行的 `drsg serve` 导入，而不写 `--db`——该数据库已被服务器锁定；令牌取自 `DRSG_TOKEN` |
+| `replay import <导出目录> --from claude-code --plane [--apply]` | 把录制的智能体运行折叠进 `<plane>_runs`：每次运行是一条 `Task → Env → Msg…` 路径，节点以内容和父节点为键，因此说了相同内容的运行共享节点，树在它们第一次不同处分叉；每次调用的模型、令牌数和请求 id 记在该运行自己的 `NEXT` 边上。`claude-code` 读取 Claude Code 的 `OTEL_LOG_RAW_API_BODIES=file:<dir>` 写出的目录；导出中无法归位的调用会被跳过并列出。按运行幂等，默认只做预演 |
+| `replay runs --plane [--task]` | 已导入的运行，按任务列出：每个任务有多少次运行、多少个环境、多少种不同的结局，以及每次运行的调用数、模型和令牌数。`--plane` 可以是代码平面，也可以是它的 `_runs` 平面 |
+| `replay diverge <任务> --plane` | 某个任务的各次运行在哪里分开，以及每个分支在那里说了什么——共享的步骤计数，每个分支列出走它的运行和其消息摘录；在环境处分开时，会指名定义不同的工具。`<任务>` 是 `replay runs` 给出的键，或任务文本中包含的文字 |
 | `search <查询> --plane` | 语义查找：嵌入查询文本，返回最近的节点 |
 | `context \| describe \| trace \| impact \| fathom <名称> --plane` | 已图化代码平面上的智能体动词 |
 | `impact <名称> --plane [--depth] [--across [attached\|all]] [--report]` | `--across` 把半径扩到本仓库之外：本平面所附着的那些平面，或本实例持有的每一个平面。`--report` 渲染为可直接贴进合并请求的 Markdown；没有任何东西到达该符号时，什么都不输出 |
