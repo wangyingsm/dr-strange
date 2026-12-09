@@ -19,5 +19,6 @@ mod path;
 pub mod runs;
 pub mod sig;
 pub mod stats;
+pub mod wire;
 
 pub use error::{Error, Result};

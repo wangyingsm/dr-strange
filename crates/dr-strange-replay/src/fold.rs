@@ -17,11 +17,11 @@ use dr_strange_core::{
     PropValue, Properties,
 };
 
-use crate::anthropic::Usage;
 use crate::canon::{Message, NodeKey};
 use crate::claude_code::{Export, Skipped, Thread};
 use crate::error::Result;
 use crate::sig::Signatures;
+use crate::wire::{Request, Usage};
 
 /// The edge from a node to the next one on a run's path.
 pub const NEXT: &str = "NEXT";
@@ -380,7 +380,7 @@ impl Batch {
 }
 
 /// Whether a later request names a system prompt or tools other than the first's.
-fn changes_env(req: &crate::anthropic::Request, first: &crate::anthropic::Request) -> bool {
+fn changes_env(req: &Request, first: &Request) -> bool {
     let system = req.system.as_ref().filter(|m| !m.blocks.is_empty());
     let changed_system = system.is_some_and(|m| Some(m) != first.system.as_ref());
     let changed_tools = !req.tools.is_empty() && req.tools != first.tools;

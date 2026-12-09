@@ -17,10 +17,11 @@ use std::path::Path;
 use ahash::AHashMap;
 use serde_json::Value;
 
-use crate::anthropic::{self, Request, Response};
+use crate::anthropic;
 use crate::canon::{Block, CallIds, Role};
 use crate::error::{Error, Result};
 use crate::noise::Noise;
+use crate::wire::{Request, Response};
 
 /// What every Claude Code reminder part starts with.
 const REMINDER: &str = "<system-reminder>";
