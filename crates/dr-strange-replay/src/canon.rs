@@ -233,6 +233,16 @@ impl NodeKey {
         NodeKey(format!("{kind}:{}", enc.finish()))
     }
 
+    /// A key that names its node rather than hashing it: `<kind>:<name>`.
+    pub fn named(kind: &str, name: &str) -> Self {
+        NodeKey(format!("{kind}:{name}"))
+    }
+
+    /// A key as the plane stores it.
+    pub(crate) fn stored(key: String) -> Self {
+        NodeKey(key)
+    }
+
     /// The key of `msg` reached from `parent`.
     pub fn child(parent: &NodeKey, msg: &Message) -> Self {
         let mut enc = Encoder::default();

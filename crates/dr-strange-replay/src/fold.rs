@@ -14,14 +14,14 @@
 use ahash::AHashSet;
 use dr_strange_core::{
     BulkEdge, BulkNode, Database, Error as StoreError, OnConflict, PlaneHandle, PropDesc,
-    PropValue, Properties,
+    PropValue, Properties, WriteTxn,
 };
 
 use crate::canon::{Message, NodeKey};
 use crate::claude_code::{Export, Skipped, Thread};
 use crate::error::Result;
 use crate::sig::Signatures;
-use crate::wire::{Request, Usage};
+use crate::wire::{Request, Response, Usage};
 
 /// The edge from a node to the next one on a run's path.
 pub const NEXT: &str = "NEXT";
@@ -33,7 +33,7 @@ pub const ENDS: &str = "ENDS";
 const TASK: &[&str] = &["Task"];
 const ENV: &[&str] = &["Env"];
 const MSG: &[&str] = &["Msg"];
-const RUN: &[&str] = &["Run"];
+pub(crate) const RUN: &[&str] = &["Run"];
 
 /// The plane a repository's runs are folded into.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,8 @@ pub struct Source(&'static str);
 impl Source {
     /// Claude Code's raw API body export.
     pub const CLAUDE_CODE: Source = Source("claude-code");
+    /// Calls recorded as they passed through `drsg serve`.
+    pub const PROXY: Source = Source("proxy");
 
     /// The source as stored.
     pub fn as_str(self) -> &'static str {
@@ -196,41 +198,25 @@ pub fn fold(db: &Database, plane: &RunsPlane, import: &Import<'_>, mode: Mode) -
         Some(handle) => handle,
         None => db.create_plane(plane.as_str(), props([("kind", s("runs"))]))?,
     };
-    let (node_heads, node_props): (Vec<_>, Vec<_>) = batch
-        .nodes
-        .into_iter()
-        .map(|n| ((n.key, n.labels), n.props))
-        .unzip();
-    let nodes = node_heads
-        .iter()
-        .zip(node_props)
-        .map(|((key, labels), props)| BulkNode {
-            external_key: Some(key.as_str()),
-            labels,
-            props,
-        })
-        .collect();
-    let (edge_heads, edge_props): (Vec<_>, Vec<_>) = batch
-        .edges
-        .into_iter()
-        .map(|e| ((e.src, e.dst, e.ty), e.props))
-        .unzip();
-    let edges = edge_heads
-        .iter()
-        .zip(edge_props)
-        .map(|((src, dst, ty), props)| BulkEdge {
-            src_key: src.as_str(),
-            dst_key: dst.as_str(),
-            ty,
-            props,
-        })
-        .collect();
     let mut txn = handle.write()?;
-    let stats = txn.bulk_upsert(nodes, edges, OnConflict::Skip)?;
+    let (nodes, edges) = batch.upsert(&mut txn)?;
     txn.commit()?;
-    folded.nodes = stats.nodes;
-    folded.edges = stats.edges;
+    folded.nodes = nodes;
+    folded.edges = edges;
     Ok(folded)
+}
+
+/// Opens `plane`, creating it when it does not exist.
+pub(crate) fn open_or_create<'db>(
+    db: &'db Database,
+    plane: &RunsPlane,
+) -> Result<PlaneHandle<'db>> {
+    match db.plane(plane.as_str()) {
+        Err(StoreError::NotFound(_)) => {
+            Ok(db.create_plane(plane.as_str(), props([("kind", s("runs"))]))?)
+        }
+        other => Ok(other?),
+    }
 }
 
 /// A run's key: its source, its session and its first request.
@@ -242,8 +228,8 @@ fn run_key(source: Source, thread: &Thread) -> Option<NodeKey> {
     ))
 }
 
-struct Node {
-    key: NodeKey,
+pub(crate) struct Node {
+    pub(crate) key: NodeKey,
     labels: &'static [&'static str],
     props: Properties,
 }
@@ -257,14 +243,55 @@ struct Edge {
 
 /// Nodes and edges for one write, each node queued once however many runs share it.
 #[derive(Default)]
-struct Batch {
+pub(crate) struct Batch {
     seen: AHashSet<NodeKey>,
-    nodes: Vec<Node>,
+    pub(crate) nodes: Vec<Node>,
     edges: Vec<Edge>,
 }
 
 impl Batch {
-    fn node(&mut self, key: &NodeKey, labels: &'static [&'static str], props: Properties) {
+    /// Writes the batch, keeping every node the plane already holds; returns
+    /// the nodes and edges created.
+    pub(crate) fn upsert(self, txn: &mut WriteTxn<'_>) -> Result<(u64, u64)> {
+        let (node_heads, node_props): (Vec<_>, Vec<_>) = self
+            .nodes
+            .into_iter()
+            .map(|n| ((n.key, n.labels), n.props))
+            .unzip();
+        let nodes = node_heads
+            .iter()
+            .zip(node_props)
+            .map(|((key, labels), props)| BulkNode {
+                external_key: Some(key.as_str()),
+                labels,
+                props,
+            })
+            .collect();
+        let (edge_heads, edge_props): (Vec<_>, Vec<_>) = self
+            .edges
+            .into_iter()
+            .map(|e| ((e.src, e.dst, e.ty), e.props))
+            .unzip();
+        let edges = edge_heads
+            .iter()
+            .zip(edge_props)
+            .map(|((src, dst, ty), props)| BulkEdge {
+                src_key: src.as_str(),
+                dst_key: dst.as_str(),
+                ty,
+                props,
+            })
+            .collect();
+        let stats = txn.bulk_upsert(nodes, edges, OnConflict::Skip)?;
+        Ok((stats.nodes, stats.edges))
+    }
+
+    pub(crate) fn node(
+        &mut self,
+        key: &NodeKey,
+        labels: &'static [&'static str],
+        props: Properties,
+    ) {
         if self.seen.insert(key.clone()) {
             self.nodes.push(Node {
                 key: key.clone(),
@@ -274,7 +301,13 @@ impl Batch {
         }
     }
 
-    fn edge(&mut self, src: &NodeKey, dst: &NodeKey, ty: &'static str, props: Properties) {
+    pub(crate) fn edge(
+        &mut self,
+        src: &NodeKey,
+        dst: &NodeKey,
+        ty: &'static str,
+        props: Properties,
+    ) {
         self.edges.push(Edge {
             src: src.clone(),
             dst: dst.clone(),
@@ -292,23 +325,8 @@ impl Batch {
             }
             p
         };
-        let task_text = thread.task().unwrap_or_default();
-        let task = NodeKey::of("task", &[&task_text]);
-        self.node(&task, TASK, props([("text", s(&task_text))]));
-
         let first = &thread.exchanges[0].request;
-        let system = first
-            .system
-            .as_ref()
-            .map(Message::content)
-            .unwrap_or_default();
-        let tools = format!("[{}]", first.tools.join(","));
-        let env = NodeKey::of("env", &[task.as_str(), &system, &tools]);
-        self.node(
-            &env,
-            ENV,
-            props([("system", s(&system)), ("tools", s(&tools))]),
-        );
+        let (task, env) = self.opening(&thread.task().unwrap_or_default(), first);
         self.edge(&task, &env, NEXT, hop(&first.system_rules));
 
         let mut at = env;
@@ -329,16 +347,12 @@ impl Batch {
                 cache_write: total.cache_write + u.cache_write,
             };
             let mut call = hop(&ex.response.rules);
-            if let Some(sig) = import.signatures.of(&ex.response.message) {
-                call.extend(props([("sig", s(sig.as_str()))]));
-            }
-            call.extend(props([
-                ("request_id", s(&ex.request_id)),
-                ("at", s(&ex.at)),
-                ("stop_reason", opt(ex.response.stop_reason.as_deref())),
-                ("model", opt(ex.response.model.as_deref())),
-            ]));
-            call.extend(usage(u));
+            call.extend(answer(
+                import.signatures,
+                &ex.response,
+                &ex.request_id,
+                &ex.at,
+            ));
             at = self.msg(&at, &ex.response.message, call);
         }
 
@@ -364,7 +378,26 @@ impl Batch {
         self.edge(run, &at, ENDS, Properties::new());
     }
 
-    fn msg(&mut self, parent: &NodeKey, msg: &Message, hop: Properties) -> NodeKey {
+    /// Queues a run's task and environment, returning their keys.
+    pub(crate) fn opening(&mut self, task_text: &str, first: &Request) -> (NodeKey, NodeKey) {
+        let task = NodeKey::of("task", &[task_text]);
+        self.node(&task, TASK, props([("text", s(task_text))]));
+        let env = env_key(&task, first);
+        let system = first
+            .system
+            .as_ref()
+            .map(Message::content)
+            .unwrap_or_default();
+        let tools = format!("[{}]", first.tools.join(","));
+        self.node(
+            &env,
+            ENV,
+            props([("system", s(&system)), ("tools", s(&tools))]),
+        );
+        (task, env)
+    }
+
+    pub(crate) fn msg(&mut self, parent: &NodeKey, msg: &Message, hop: Properties) -> NodeKey {
         let key = NodeKey::child(parent, msg);
         self.node(
             &key,
@@ -379,15 +412,47 @@ impl Batch {
     }
 }
 
+/// The key of the environment `request` runs `task` in.
+pub(crate) fn env_key(task: &NodeKey, request: &Request) -> NodeKey {
+    let system = request
+        .system
+        .as_ref()
+        .map(Message::content)
+        .unwrap_or_default();
+    let tools = format!("[{}]", request.tools.join(","));
+    NodeKey::of("env", &[task.as_str(), &system, &tools])
+}
+
+/// An answer hop's own properties: its signature, ids, time, model and cost.
+pub(crate) fn answer(
+    signatures: &Signatures,
+    response: &Response,
+    request_id: &str,
+    at: &str,
+) -> Properties {
+    let mut call = Properties::new();
+    if let Some(sig) = signatures.of(&response.message) {
+        call.extend(props([("sig", s(sig.as_str()))]));
+    }
+    call.extend(props([
+        ("request_id", s(request_id)),
+        ("at", s(at)),
+        ("stop_reason", opt(response.stop_reason.as_deref())),
+        ("model", opt(response.model.as_deref())),
+    ]));
+    call.extend(usage(response.usage));
+    call
+}
+
 /// Whether a later request names a system prompt or tools other than the first's.
-fn changes_env(req: &Request, first: &Request) -> bool {
+pub(crate) fn changes_env(req: &Request, first: &Request) -> bool {
     let system = req.system.as_ref().filter(|m| !m.blocks.is_empty());
     let changed_system = system.is_some_and(|m| Some(m) != first.system.as_ref());
     let changed_tools = !req.tools.is_empty() && req.tools != first.tools;
     changed_system || changed_tools
 }
 
-fn usage(u: Usage) -> Properties {
+pub(crate) fn usage(u: Usage) -> Properties {
     props([
         ("input_tokens", int(u.input)),
         ("output_tokens", int(u.output)),
@@ -396,21 +461,21 @@ fn usage(u: Usage) -> Properties {
     ])
 }
 
-fn props<const N: usize>(pairs: [(&str, PropValue); N]) -> Properties {
+pub(crate) fn props<const N: usize>(pairs: [(&str, PropValue); N]) -> Properties {
     pairs
         .into_iter()
         .map(|(k, v)| (k.to_string(), PropDesc::new(v)))
         .collect()
 }
 
-fn s(v: &str) -> PropValue {
+pub(crate) fn s(v: &str) -> PropValue {
     PropValue::Str(v.to_string())
 }
 
-fn opt(v: Option<&str>) -> PropValue {
+pub(crate) fn opt(v: Option<&str>) -> PropValue {
     v.map_or(PropValue::Null, s)
 }
 
-fn int(v: u64) -> PropValue {
+pub(crate) fn int(v: u64) -> PropValue {
     PropValue::Int(i64::try_from(v).unwrap_or(i64::MAX))
 }
