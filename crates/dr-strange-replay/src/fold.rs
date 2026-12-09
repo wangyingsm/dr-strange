@@ -13,7 +13,8 @@
 
 use ahash::AHashSet;
 use dr_strange_core::{
-    BulkEdge, BulkNode, Database, Error as StoreError, OnConflict, PropDesc, PropValue, Properties,
+    BulkEdge, BulkNode, Database, Error as StoreError, OnConflict, PlaneHandle, PropDesc,
+    PropValue, Properties,
 };
 
 use crate::anthropic::Usage;
@@ -41,6 +42,23 @@ impl RunsPlane {
     /// The runs plane of the code plane `name`: `<name>_runs`.
     pub fn of(name: &str) -> Self {
         Self(format!("{name}_runs"))
+    }
+
+    /// The plane a reader named: a runs plane as it is, a code plane's beside it.
+    pub fn named(name: &str) -> Self {
+        if name.ends_with("_runs") {
+            Self(name.to_string())
+        } else {
+            Self::of(name)
+        }
+    }
+
+    /// Opens the plane, saying how to fill it when it does not exist.
+    pub fn open<'db>(&self, db: &'db Database) -> Result<PlaneHandle<'db>> {
+        match db.plane(&self.0) {
+            Err(StoreError::NotFound(_)) => Err(crate::Error::NoRuns(self.0.clone())),
+            other => Ok(other?),
+        }
     }
 
     /// The plane's name.

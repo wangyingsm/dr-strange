@@ -11,5 +11,6 @@ pub mod claude_code;
 pub mod error;
 pub mod fold;
 pub mod noise;
+pub mod runs;
 
 pub use error::{Error, Result};

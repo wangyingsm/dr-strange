@@ -1,0 +1,145 @@
+//! `runs`: what a `_runs` plane holds, task by task.
+//!
+//! Each task lists its runs oldest first, with each run's calls, model and
+//! tokens, and says how many distinct environments and endings its runs
+//! reached — one ending for every run is a task the model answers the same way
+//! each time, as many endings as runs is one where no two runs agreed.
+
+use ahash::{AHashMap, AHashSet};
+use dr_strange_core::{Dir, NodeId, NodeRecord, PlaneHandle, PropValue};
+
+use crate::error::Result;
+use crate::fold::{ENDS, NEXT, OF};
+
+/// Runs listed per task before the rest are only counted.
+const RUNS_SHOWN: usize = 20;
+/// Characters of a task's first line shown.
+const TASK_CHARS: usize = 100;
+
+/// One run, as the listing shows it.
+struct Run {
+    key: String,
+    node: NodeRecord,
+    ending: Option<NodeId>,
+}
+
+/// Every task in `plane` and its runs; with `task`, only tasks whose text or
+/// key contains it.
+pub fn runs(plane: &PlaneHandle<'_>, task: Option<&str>) -> Result<String> {
+    let name = plane.name()?;
+    let mut by_task: AHashMap<NodeId, Vec<Run>> = AHashMap::new();
+    for node in plane.query().scan_label("Run").nodes()? {
+        let Some(of) = plane
+            .neighbors(node.id, Dir::Out, Some(OF))?
+            .first()
+            .copied()
+        else {
+            continue;
+        };
+        let ending = plane
+            .neighbors(node.id, Dir::Out, Some(ENDS))?
+            .first()
+            .map(|n| n.node);
+        by_task.entry(of.node).or_default().push(Run {
+            key: node.external_key.clone().unwrap_or_default(),
+            node,
+            ending,
+        });
+    }
+
+    let mut tasks = Vec::new();
+    for (id, runs) in by_task {
+        let Some(node) = plane.node(id)? else {
+            continue;
+        };
+        let text = text(&node, "text");
+        let key = node.external_key.unwrap_or_default();
+        if task.is_some_and(|t| !text.contains(t) && !key.contains(t)) {
+            continue;
+        }
+        let envs = plane.neighbors(id, Dir::Out, Some(NEXT))?;
+        let envs: AHashSet<NodeId> = envs.iter().map(|n| n.node).collect();
+        tasks.push((key, text, envs.len(), runs));
+    }
+    tasks.sort_by(|a, b| b.3.len().cmp(&a.3.len()).then_with(|| a.0.cmp(&b.0)));
+
+    let total: usize = tasks.iter().map(|t| t.3.len()).sum();
+    let mut out = format!(
+        "`{name}`: {total} run(s) of {} task(s){}\n",
+        tasks.len(),
+        task.map(|t| format!(" matching `{t}`")).unwrap_or_default()
+    );
+    for (key, text, envs, mut runs) in tasks {
+        runs.sort_by_key(|r| text_of(r, "started"));
+        let endings: AHashSet<Option<NodeId>> = runs.iter().map(|r| r.ending).collect();
+        out.push_str(&format!(
+            "\n{key} · {} run(s), {envs} environment(s), {} ending(s)\n  {}\n",
+            runs.len(),
+            endings.len(),
+            headline(&text)
+        ));
+        for run in runs.iter().take(RUNS_SHOWN) {
+            out.push_str(&line(run));
+        }
+        if runs.len() > RUNS_SHOWN {
+            out.push_str(&format!("  … {} more\n", runs.len() - RUNS_SHOWN));
+        }
+    }
+    out.push_str(if total == 0 {
+        "\nnext: import runs with `drsg replay import <export> --apply`\n"
+    } else {
+        "\nnext: `diverge <task key>` shows where a task's runs split\n"
+    });
+    Ok(out)
+}
+
+fn line(run: &Run) -> String {
+    let p = |k| text(&run.node, k);
+    let changed = int(&run.node, "env_changes");
+    format!(
+        "  {} {} {} · {} call(s) · {} · tokens in {} out {} cache read {} write {}{}\n",
+        run.key,
+        p("source"),
+        p("started"),
+        int(&run.node, "calls"),
+        p("model"),
+        int(&run.node, "input_tokens"),
+        int(&run.node, "output_tokens"),
+        int(&run.node, "cache_read_tokens"),
+        int(&run.node, "cache_write_tokens"),
+        if changed > 0 {
+            format!(" · system or tools changed {changed}×")
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// A task's first line, cut to a width a listing can hold.
+fn headline(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default();
+    let cut: String = first.chars().take(TASK_CHARS).collect();
+    if cut.len() < first.len() || text.lines().nth(1).is_some() {
+        format!("{cut} …")
+    } else {
+        cut
+    }
+}
+
+fn text_of(run: &Run, key: &str) -> String {
+    text(&run.node, key)
+}
+
+fn text(node: &NodeRecord, key: &str) -> String {
+    match node.properties.get(key).map(|p| &p.value) {
+        Some(PropValue::Str(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+fn int(node: &NodeRecord, key: &str) -> i64 {
+    match node.properties.get(key).map(|p| &p.value) {
+        Some(PropValue::Int(n)) => *n,
+        _ => 0,
+    }
+}

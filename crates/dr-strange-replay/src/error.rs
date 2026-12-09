@@ -27,6 +27,9 @@ pub enum Error {
         /// Where and why parsing failed.
         source: serde_json::Error,
     },
+    /// No runs have been imported into the plane asked about.
+    #[error("no plane `{0}`: import runs into it with `drsg replay import <export> --apply`")]
+    NoRuns(String),
     /// The database refused a read or a write.
     #[error(transparent)]
     Store(#[from] dr_strange_core::Error),
