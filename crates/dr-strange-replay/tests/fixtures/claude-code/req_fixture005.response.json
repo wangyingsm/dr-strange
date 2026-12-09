@@ -1,0 +1,25 @@
+{
+ "id": "msg_fixture004",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture006",
+   "name": "Bash",
+   "input": {
+    "command": "ls -la data && wc -l data/*",
+    "description": "List data directory and count lines per file"
+   }
+  }
+ ],
+ "stop_reason": "tool_use",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 126,
+  "cache_read_input_tokens": 49335,
+  "cache_creation_input_tokens": 218
+ }
+}

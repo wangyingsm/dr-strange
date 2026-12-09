@@ -1,0 +1,25 @@
+{
+ "id": "msg_fixture018",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "thinking",
+   "thinking": "",
+   "signature": "fixture-signature-6"
+  },
+  {
+   "type": "text",
+   "text": "South earned the most revenue, at **$2,744.50**.\n\n| Region | Total revenue |\n|--------|---------------|\n| south  | 2,744.50 |\n| west   | 2,400.90 |\n| north  | 1,763.50 |\n\nThe totals were computed with python3 from `data/north.csv`, `data/south.csv` and `data/west.csv`, summing `units * unit_price` per row."
+  }
+ ],
+ "stop_reason": "end_turn",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 208,
+  "cache_read_input_tokens": 50530,
+  "cache_creation_input_tokens": 425
+ }
+}

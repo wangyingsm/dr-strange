@@ -1,0 +1,25 @@
+{
+ "id": "msg_fixture037",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "thinking",
+   "thinking": "",
+   "signature": "fixture-signature-12"
+  },
+  {
+   "type": "text",
+   "text": "South earned the most, with total revenue of **2,744.50**.\n\n| Region | Total revenue |\n|---|---|\n| north | 1,763.50 |\n| south | 2,744.50 |\n| west | 2,400.90 |\n\nI read the three files in `data/` (`north.csv`, `south.csv`, `west.csv`) and summed `units * unit_price` per file with python3. Each file has the columns `month,product,units,unit_price`."
+  }
+ ],
+ "stop_reason": "end_turn",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 260,
+  "cache_read_input_tokens": 53477,
+  "cache_creation_input_tokens": 477
+ }
+}

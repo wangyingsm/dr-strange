@@ -1,0 +1,30 @@
+{
+ "id": "msg_fixture045",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "thinking",
+   "thinking": "",
+   "signature": "fixture-signature-15"
+  },
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture047",
+   "name": "Glob",
+   "input": {
+    "pattern": "data/*",
+    "path": "/tmp/claude-1000/s/333333333333/scratchpad/fixture"
+   }
+  }
+ ],
+ "stop_reason": "tool_use",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 145,
+  "cache_read_input_tokens": 52388,
+  "cache_creation_input_tokens": 259
+ }
+}

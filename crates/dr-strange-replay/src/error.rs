@@ -11,6 +11,22 @@ pub enum Error {
         /// What was missing or wrong.
         what: String,
     },
+    /// A file could not be read.
+    #[error("{}: {source}", path.display())]
+    Io {
+        /// The file.
+        path: std::path::PathBuf,
+        /// Why.
+        source: std::io::Error,
+    },
+    /// A file is not valid JSON.
+    #[error("{}: {source}", path.display())]
+    Json {
+        /// The file.
+        path: std::path::PathBuf,
+        /// Where and why parsing failed.
+        source: serde_json::Error,
+    },
     /// A normalisation rule's pattern does not compile.
     #[error("normalisation pattern `{pattern}`: {source}")]
     Pattern {

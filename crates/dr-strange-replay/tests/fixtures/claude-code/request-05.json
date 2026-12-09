@@ -1,0 +1,53 @@
+{
+ "model": "claude-haiku-5-5",
+ "thread": {
+  "type": "continue",
+  "previous_message_id": "msg_fixture010"
+ },
+ "max_tokens": 128000,
+ "stream": true,
+ "metadata": {
+  "user_id": "{\"device_id\": \"0000000000000000000000000000000000000000000000000000000000000000\", \"account_uuid\": \"00000000-0000-4000-8000-000000000000\", \"session_id\": \"00000000-0000-4000-8000-000000000001\"}"
+ },
+ "system": [
+  {
+   "type": "text",
+   "text": "x-anthropic-billing-header: cc_version=2.1.339.951; cc_entrypoint=sdk-cli; cch=00000; cc_prev_req=req_fixture016; cc_prompt_id=fixture-prompt-1; cc_turn_origin=sdk;"
+  }
+ ],
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "tool_use_id": "toolu_fixture012",
+     "type": "tool_result",
+     "content": "1\tmonth,product,units,unit_price\n2\tJan,widget,120,4.50\n3\tFeb,widget,95,4.50\n4\tMar,gadget,40,19.90\n5\t"
+    },
+    {
+     "tool_use_id": "toolu_fixture013",
+     "type": "tool_result",
+     "content": "1\tmonth,product,units,unit_price\n2\tJan,gizmo,8,64.00\n3\tFeb,gadget,61,19.90\n4\tMar,widget,150,4.50\n5\t"
+    },
+    {
+     "tool_use_id": "toolu_fixture014",
+     "type": "tool_result",
+     "content": "1\tmonth,product,units,unit_price\n2\tJan,gadget,55,19.90\n3\tFeb,widget,210,4.20\n4\tMar,gizmo,12,64.00\n5\t"
+    }
+   ]
+  },
+  {
+   "role": "system",
+   "content": [
+    {
+     "type": "text",
+     "text": "<total_tokens>14949757 tokens left</total_tokens>",
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "1h"
+     }
+    }
+   ]
+  }
+ ]
+}

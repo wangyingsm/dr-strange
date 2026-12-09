@@ -1,0 +1,40 @@
+{
+ "id": "msg_fixture010",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture012",
+   "name": "Read",
+   "input": {
+    "file_path": "/tmp/claude-1000/s/111111111111/scratchpad/fixture/data/north.csv"
+   }
+  },
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture013",
+   "name": "Read",
+   "input": {
+    "file_path": "/tmp/claude-1000/s/111111111111/scratchpad/fixture/data/west.csv"
+   }
+  },
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture014",
+   "name": "Read",
+   "input": {
+    "file_path": "/tmp/claude-1000/s/111111111111/scratchpad/fixture/data/south.csv"
+   }
+  }
+ ],
+ "stop_reason": "tool_use",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 258,
+  "cache_read_input_tokens": 49754,
+  "cache_creation_input_tokens": 229
+ }
+}

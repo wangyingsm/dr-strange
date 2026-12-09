@@ -1,0 +1,25 @@
+{
+ "id": "msg_fixture056",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "thinking",
+   "thinking": "",
+   "signature": "fixture-signature-18"
+  },
+  {
+   "type": "text",
+   "text": "South region earned the most, with $2,744.50 in revenue.\n\n| Region | Rows | Total revenue |\n|---|---|---|\n| south | 3 | 2,744.50 |\n| west | 3 | 2,400.90 |\n| north | 3 | 1,763.50 |\n\nThe totals come from a python3 run (`units * unit_price`, summed per file), and I checked the per-row products against the raw CSVs. The three files are `data/north.csv`, `data/south.csv` and `data/west.csv`, under `/tmp/claude-1000/s/333333333333/scratchpad/fixture/`."
+  }
+ ],
+ "stop_reason": "end_turn",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 343,
+  "cache_read_input_tokens": 53388,
+  "cache_creation_input_tokens": 356
+ }
+}

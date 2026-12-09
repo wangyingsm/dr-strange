@@ -1,0 +1,30 @@
+{
+ "id": "msg_fixture042",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "thinking",
+   "thinking": "",
+   "signature": "fixture-signature-14"
+  },
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture044",
+   "name": "Bash",
+   "input": {
+    "command": "ls -la /tmp/claude-1000/s/333333333333/scratchpad/fixture/data",
+    "description": "List files in the data directory"
+   }
+  }
+ ],
+ "stop_reason": "tool_use",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 218,
+  "cache_read_input_tokens": 50298,
+  "cache_creation_input_tokens": 2090
+ }
+}

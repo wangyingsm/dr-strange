@@ -1,0 +1,30 @@
+{
+ "id": "msg_fixture023",
+ "type": "message",
+ "role": "assistant",
+ "model": "claude-haiku-5-5",
+ "content": [
+  {
+   "type": "thinking",
+   "thinking": "",
+   "signature": "fixture-signature-8"
+  },
+  {
+   "type": "tool_use",
+   "id": "toolu_fixture025",
+   "name": "Bash",
+   "input": {
+    "command": "ls -la data && wc -l data/*.csv && head -5 data/*.csv",
+    "description": "List data directory and preview CSV files"
+   }
+  }
+ ],
+ "stop_reason": "tool_use",
+ "stop_sequence": null,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 197,
+  "cache_read_input_tokens": 50298,
+  "cache_creation_input_tokens": 2201
+ }
+}
