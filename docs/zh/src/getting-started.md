@@ -298,6 +298,10 @@ no_proxy = ".internal, 192.168.1.10"        # NO_PROXY 形式的绕行清单；�
 replace = [                                 # 按顺序应用，在内置规则之后
   { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
 ]
+
+[replay.signature.Bash]                     # 某个工具的调用如何签名；从不改变键
+ignore = ["description"]                    # 不计入签名的参数
+args = ["strip-whitespace"]                 # 改写：strip-whitespace、strip-trailing-zeros
 ```
 
 **`[fetch]` 改变的是服务端的网络姿态**，在启用其中任何一项之前值得先读一读。当 URL

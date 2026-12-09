@@ -6419,8 +6419,7 @@ mod runs_tests {
         fold::fold(
             &db,
             &plane,
-            fold::Source::CLAUDE_CODE,
-            &export,
+            &fold::Import::plain(fold::Source::CLAUDE_CODE, &export),
             fold::Mode::Apply,
         )
         .unwrap();

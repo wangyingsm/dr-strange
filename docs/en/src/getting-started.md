@@ -332,6 +332,10 @@ no_proxy = ".internal, 192.168.1.10"        # NO_PROXY-style bypass list; overri
 replace = [                                 # applied in order, after the built-in rules
   { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
 ]
+
+[replay.signature.Bash]                     # how a call to one tool is signed; never changes a key
+ignore = ["description"]                    # arguments left out of the signature
+args = ["strip-whitespace"]                 # rewrites: strip-whitespace, strip-trailing-zeros
 ```
 
 **`[fetch]` changes the server's network posture**, and is worth reading before

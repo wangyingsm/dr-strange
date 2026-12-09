@@ -6,7 +6,7 @@ use dr_strange_core::Database;
 use dr_strange_replay::canon::Block;
 use dr_strange_replay::claude_code::{self, Export};
 use dr_strange_replay::diverge::diverge;
-use dr_strange_replay::fold::{Mode, RunsPlane, Source, fold};
+use dr_strange_replay::fold::{Import, Mode, RunsPlane, Source, fold};
 
 fn export() -> Export {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
@@ -16,7 +16,13 @@ fn export() -> Export {
 fn answer(export: &Export, task: &str) -> String {
     let db = Database::in_memory().unwrap();
     let plane = RunsPlane::of("fixture");
-    fold(&db, &plane, Source::CLAUDE_CODE, export, Mode::Apply).unwrap();
+    fold(
+        &db,
+        &plane,
+        &Import::plain(Source::CLAUDE_CODE, export),
+        Mode::Apply,
+    )
+    .unwrap();
     diverge(&plane.open(&db).unwrap(), task).unwrap()
 }
 

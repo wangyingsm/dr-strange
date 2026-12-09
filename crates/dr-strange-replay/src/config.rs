@@ -1,6 +1,8 @@
 //! The `[replay]` section of `drsg.toml`: what only the user knows about their
 //! runs. Every field has a default, so an absent section is a valid one.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 /// The whole `[replay]` section.
@@ -9,6 +11,38 @@ use serde::Deserialize;
 pub struct Config {
     /// Text the user knows is noise (ROADMAP §19, level 2).
     pub normalise: Normalise,
+    /// `[replay.signature.<tool>]`: how a call to that tool is signed.
+    pub signature: BTreeMap<String, ToolSignature>,
+}
+
+/// How one tool's calls are signed; for `sig` only, never for a node key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolSignature {
+    /// Rewrites applied to every argument value.
+    pub args: Vec<ArgRule>,
+    /// Top-level arguments left out of the signature.
+    pub ignore: Vec<String>,
+}
+
+/// One rewrite of an argument value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArgRule {
+    /// Removes all whitespace from string values.
+    StripWhitespace,
+    /// Writes decimals without trailing zeros: `2.50` as `2.5`, `3.0` as `3`.
+    StripTrailingZeros,
+}
+
+impl ArgRule {
+    /// The name it is written under in `drsg.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ArgRule::StripWhitespace => "strip-whitespace",
+            ArgRule::StripTrailingZeros => "strip-trailing-zeros",
+        }
+    }
 }
 
 /// `[replay.normalise]`.
@@ -70,6 +104,25 @@ mod tests {
         let rules = &cfg.normalise.replace;
         assert_eq!((rules[0].name(), rules[0].with.as_str()), ("date", "$DATE"));
         assert_eq!((rules[1].name(), rules[1].with.as_str()), ("x+", ""));
+    }
+
+    #[test]
+    fn a_tools_signature_names_its_rewrites_and_the_arguments_it_ignores() {
+        let cfg = parse(
+            r#"
+            [signature.calc]
+            args = ["strip-whitespace", "strip-trailing-zeros"]
+            [signature.Bash]
+            ignore = ["description"]
+            "#,
+        );
+        let calc = &cfg.signature["calc"];
+        assert_eq!(
+            calc.args,
+            [ArgRule::StripWhitespace, ArgRule::StripTrailingZeros]
+        );
+        assert_eq!(cfg.signature["Bash"].ignore, ["description"]);
+        assert!(toml::from_str::<Config>("[signature.x]\nargs = [\"trim\"]").is_err());
     }
 
     #[test]

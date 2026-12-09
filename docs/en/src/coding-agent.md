@@ -261,7 +261,12 @@ only you know of, such as a date your agent writes into its prompt, goes in
 `[replay.normalise]` in `drsg.toml`: each `replace` rule's matches become its
 `with`, taken literally. Such a rule changes keys, so one too broad merges
 states the model saw differently; each run records the rule set it was
-imported under, and each hop the rules that changed its message. `runs`
+imported under, and each hop the rules that changed its message. Each answer
+also gets a signature, `sig`, on the run's hop into it: the tools it called with
+their arguments, in order, or `answer` when it called none, its prose left out.
+Two runs whose exact states never meet can still be aligned step by step on it.
+`[replay.signature.<tool>]` leaves arguments out of one tool's signature or
+rewrites them; it never changes a key. `runs`
 then lists a repository's runs task by task, with how many distinct endings
 each task reached, and `diverge` walks one task's runs together and names the
 first step where they split and what each branch said there. A split at the

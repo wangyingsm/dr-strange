@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use dr_strange_core::Database;
 use dr_strange_replay::claude_code;
-use dr_strange_replay::fold::{Mode, RunsPlane, Source, fold};
+use dr_strange_replay::fold::{Import, Mode, RunsPlane, Source, fold};
 use dr_strange_replay::runs::runs;
 
 fn imported() -> Database {
@@ -14,8 +14,7 @@ fn imported() -> Database {
     fold(
         &db,
         &RunsPlane::of("fixture"),
-        Source::CLAUDE_CODE,
-        &export,
+        &Import::plain(Source::CLAUDE_CODE, &export),
         Mode::Apply,
     )
     .unwrap();

@@ -4753,7 +4753,7 @@ pub fn replay_import(
     apply: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
-    use dr_strange_replay::{claude_code, fold};
+    use dr_strange_replay::{claude_code, fold, sig::Signatures};
     let (export, source) = match import.format {
         RunFormat::ClaudeCode => (
             claude_code::read(
@@ -4769,7 +4769,13 @@ pub fn replay_import(
     } else {
         fold::Mode::Preview
     };
-    let folded = fold::fold(db, &plane, source, &export, mode)?;
+    let signatures = Signatures::new(import.config.signature.clone());
+    let import = fold::Import {
+        source,
+        export: &export,
+        signatures: &signatures,
+    };
+    let folded = fold::fold(db, &plane, &import, mode)?;
     out.write_all(folded.render(&plane, &export.skipped).as_bytes())?;
     Ok(())
 }

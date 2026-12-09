@@ -14,5 +14,6 @@ pub mod error;
 pub mod fold;
 pub mod noise;
 pub mod runs;
+pub mod sig;
 
 pub use error::{Error, Result};

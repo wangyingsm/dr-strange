@@ -21,6 +21,7 @@ use crate::anthropic::Usage;
 use crate::canon::{Message, NodeKey};
 use crate::claude_code::{Export, Skipped, Thread};
 use crate::error::Result;
+use crate::sig::Signatures;
 
 /// The edge from a node to the next one on a run's path.
 pub const NEXT: &str = "NEXT";
@@ -81,6 +82,28 @@ impl Source {
     }
 }
 
+/// What one fold takes in: an export, where it came from, and how its steps are signed.
+#[derive(Debug, Clone, Copy)]
+pub struct Import<'a> {
+    /// What recorded it.
+    pub source: Source,
+    /// The runs read.
+    pub export: &'a Export,
+    /// The `[replay.signature]` rules each answer's `sig` is taken under.
+    pub signatures: &'a Signatures,
+}
+
+impl<'a> Import<'a> {
+    /// An import whose steps are signed with no rules of the user's.
+    pub fn plain(source: Source, export: &'a Export) -> Self {
+        Self {
+            source,
+            export,
+            signatures: Signatures::none_ref(),
+        }
+    }
+}
+
 /// Whether a fold writes, or only says what it would write.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -130,14 +153,8 @@ impl Folded {
     }
 }
 
-/// Folds every thread of `export` into `plane`, creating the plane on apply.
-pub fn fold(
-    db: &Database,
-    plane: &RunsPlane,
-    source: Source,
-    export: &Export,
-    mode: Mode,
-) -> Result<Folded> {
+/// Folds every thread of an import into `plane`, creating the plane on apply.
+pub fn fold(db: &Database, plane: &RunsPlane, import: &Import<'_>, mode: Mode) -> Result<Folded> {
     let existing = match db.plane(plane.as_str()) {
         Ok(handle) => Some(handle),
         Err(StoreError::NotFound(_)) => None,
@@ -154,15 +171,15 @@ pub fn fold(
         mode,
         ..Folded::default()
     };
-    for thread in &export.threads {
-        let Some(run) = run_key(source, thread) else {
+    for thread in &import.export.threads {
+        let Some(run) = run_key(import.source, thread) else {
             continue;
         };
         if held(&run)? {
             folded.present += 1;
             continue;
         }
-        batch.run(&run, source, thread, export.rules.as_deref());
+        batch.run(&run, import, thread);
         folded.added += 1;
     }
     if folded.added == 0 {
@@ -266,7 +283,8 @@ impl Batch {
         });
     }
 
-    fn run(&mut self, run: &NodeKey, source: Source, thread: &Thread, rules: Option<&str>) {
+    fn run(&mut self, run: &NodeKey, import: &Import<'_>, thread: &Thread) {
+        let source = import.source;
         let hop = |fired: &[String]| {
             let mut p = props([("run", s(run.as_str())), ("source", s(source.as_str()))]);
             if !fired.is_empty() {
@@ -311,6 +329,9 @@ impl Batch {
                 cache_write: total.cache_write + u.cache_write,
             };
             let mut call = hop(&ex.response.rules);
+            if let Some(sig) = import.signatures.of(&ex.response.message) {
+                call.extend(props([("sig", s(sig.as_str()))]));
+            }
             call.extend(props([
                 ("request_id", s(&ex.request_id)),
                 ("at", s(&ex.at)),
@@ -332,8 +353,11 @@ impl Batch {
             ("model", opt(last.response.model.as_deref())),
         ]);
         summary.extend(usage(total));
-        if let Some(rules) = rules {
+        if let Some(rules) = &import.export.rules {
             summary.extend(props([("rules", s(rules))]));
+        }
+        if let Some(sig_rules) = import.signatures.fingerprint() {
+            summary.extend(props([("sig_rules", s(&sig_rules))]));
         }
         self.node(run, RUN, summary);
         self.edge(run, &task, OF, Properties::new());
