@@ -20,6 +20,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
+statrs = { version = "0.19.1", default-features = false }
 toml = "1.1"
 
 [lints]

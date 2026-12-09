@@ -17,5 +17,6 @@ pub mod noise;
 mod path;
 pub mod runs;
 pub mod sig;
+pub mod stats;
 
 pub use error::{Error, Result};
