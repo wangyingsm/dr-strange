@@ -65,6 +65,16 @@ impl CallIds {
             .or_insert_with(|| CallId(format!("c{next}")))
             .clone()
     }
+
+    /// How many distinct ids have been seen.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether no id has been seen.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// One part of a message's content, in canonical form.
