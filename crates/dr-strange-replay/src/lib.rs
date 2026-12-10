@@ -16,6 +16,7 @@ pub mod error;
 pub mod fold;
 pub mod gemini;
 pub mod live;
+pub mod lookup;
 pub mod noise;
 pub mod openai;
 mod path;

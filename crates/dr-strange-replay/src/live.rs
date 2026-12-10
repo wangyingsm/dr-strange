@@ -326,7 +326,11 @@ fn proxy_runs(handle: &PlaneHandle<'_>, declared: Option<&str>) -> Result<Vec<No
 
 /// A run's name: its key without the `run:proxy:` prefix.
 fn name_of(run: &NodeRecord) -> String {
-    let key = run.external_key.as_deref().unwrap_or_default();
+    run_name(run.external_key.as_deref().unwrap_or_default())
+}
+
+/// A run key as a person names it: a proxy run by its name, any other whole.
+pub(crate) fn run_name(key: &str) -> String {
     let prefix = format!("{KIND}:{}:", Source::PROXY.as_str());
     key.strip_prefix(&prefix).unwrap_or(key).to_string()
 }
