@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 struct Seen {
     line: String,
     headers: Vec<(String, String)>,
+    body: Value,
 }
 
 impl Seen {
@@ -64,6 +65,7 @@ fn stub_raw(content_type: &'static str, body: String) -> (String, Arc<Mutex<Vec<
             log.lock().unwrap().push(Seen {
                 line: line.trim_end().to_string(),
                 headers,
+                body: serde_json::from_slice(&request).unwrap_or(Value::Null),
             });
             write!(
                 stream,
@@ -528,6 +530,117 @@ async fn a_responses_stream_is_recorded_and_replayed_whole_or_streamed() {
         1,
         "both replays came from the plane"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responses_thread_is_recorded_whole_and_replayed_under_ids_of_its_own() {
+    let answer = json!({"id": "resp_1", "object": "response", "model": "m",
+        "status": "completed", "output": [{"type": "message", "id": "msg_1",
+            "role": "assistant", "content": [{"type": "output_text", "text": "Hi."}]}],
+        "usage": {"input_tokens": 3, "output_tokens": 2}});
+    let (upstream, seen) = stub(answer);
+    let (base, db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/responses/v1/responses");
+    let after =
+        |id: &str, text: &str| json!({"model": "m", "previous_response_id": id, "input": text});
+    let first = json!({"model": "m", "input": "greet"});
+
+    post(&client, &url("record"), &first).await;
+    let next = post(&client, &url("record"), &after("resp_1", "again")).await;
+    assert_eq!(header(&next, "x-drsg-served").as_deref(), Some("live"));
+    assert_eq!(
+        seen.lock().unwrap()[1].body["previous_response_id"],
+        "resp_1",
+        "a provider's own id is sent on as it came"
+    );
+    assert_eq!(
+        live_runs(&db, "proxy").len(),
+        1,
+        "the continue joined the run"
+    );
+    assert_eq!(live_runs(&db, "proxy")[0].1, 2);
+
+    let opened = once_recorded(&client, &url("strict"), &first).await;
+    let issued = opened.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(issued.starts_with("resp_drsg"), "{issued}");
+    let replayed = post(&client, &url("strict"), &after(&issued, "again")).await;
+    assert_eq!(
+        replayed.status(),
+        200,
+        "the continue resolves to the whole call"
+    );
+    assert_eq!(
+        header(&replayed, "x-drsg-served").as_deref(),
+        Some("replay")
+    );
+    let reissued = replayed.json::<Value>().await.unwrap()["id"].clone();
+    assert_ne!(reissued, json!(issued));
+    assert_eq!(seen.lock().unwrap().len(), 2, "both came from the plane");
+
+    let went_live = post(&client, &url("replay"), &after(&issued, "something new")).await;
+    assert_eq!(header(&went_live, "x-drsg-served").as_deref(), Some("live"));
+    let sent = seen.lock().unwrap()[2].body.clone();
+    assert!(sent.get("previous_response_id").is_none(), "{sent}");
+    assert_eq!(sent["input"].as_array().unwrap().len(), 3, "{sent}");
+
+    let unheld = post(&client, &url("strict"), &after("resp_gone", "again")).await;
+    assert_eq!(unheld.status(), 422);
+    let why = unheld.json::<Value>().await.unwrap();
+    assert!(
+        why["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not hold"),
+        "{why}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_anthropic_thread_continue_is_replayed_from_the_whole_conversation() {
+    let answer = json!({"id": "msg_up", "type": "message", "role": "assistant", "model": "m",
+        "content": [{"type": "text", "text": "Hello."}], "stop_reason": "end_turn",
+        "usage": {"input_tokens": 3, "output_tokens": 2}});
+    let (upstream, seen) = stub(answer);
+    let (base, db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/anthropic/v1/messages");
+    let create = json!({"model": "m", "thread": {"type": "create"}, "system": "be brief",
+        "max_tokens": 9, "messages": [{"role": "user", "content": "hi"}]});
+    let next = |id: &str| {
+        json!({"model": "m", "max_tokens": 9,
+        "thread": {"type": "continue", "previous_message_id": id},
+        "messages": [{"role": "user", "content": "again"}]})
+    };
+
+    post(&client, &url("record"), &create).await;
+    post(&client, &url("record"), &next("msg_up")).await;
+    assert_eq!(live_runs(&db, "proxy")[0].1, 2);
+
+    let opened = once_recorded(&client, &url("strict"), &create).await;
+    let issued = opened.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(issued.starts_with("msg_drsg"), "{issued}");
+    let replayed = post(&client, &url("strict"), &next(&issued)).await;
+    assert_eq!(replayed.status(), 200);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "the replays came from the plane"
+    );
+
+    post(&client, &url("record"), &next(&issued)).await;
+    let sent = seen.lock().unwrap()[2].body.clone();
+    assert_eq!(sent["thread"], json!({"type": "create"}), "{sent}");
+    assert_eq!(sent["system"], "be brief");
+    assert_eq!(sent["messages"].as_array().unwrap().len(), 3, "{sent}");
 }
 
 /// One OTLP/JSON log record of a Claude Code body event.

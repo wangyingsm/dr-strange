@@ -32,6 +32,7 @@ pub mod runs;
 pub mod sig;
 pub mod sse;
 pub mod stats;
+pub mod thread;
 pub mod wire;
 
 pub use error::{Error, Result};
