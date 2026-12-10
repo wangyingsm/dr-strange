@@ -13,6 +13,11 @@
 //! only, and only requests no browser page could have sent: a loopback `Host`
 //! (no DNS rebinding) and no `Origin`. Keys are forwarded, never recorded:
 //! only bodies reach the plane.
+//!
+//! A threaded call (Responses `previous_response_id`, Anthropic's `thread`
+//! continue) is made whole from the answered calls the relay holds, so it is
+//! recorded and looked up as the full conversation. A replayed answer gets an
+//! id of the relay's own, and a continue of one is sent on whole.
 
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
@@ -36,6 +41,7 @@ use dr_strange_replay::lookup::{self, Ask, Lookup, Miss};
 use dr_strange_replay::mirror::{Dialect, Mirror};
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::sig::Signatures;
+use dr_strange_replay::thread::{self, Threaded, Threads};
 use dr_strange_replay::{claude_code, sse, wire};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -58,6 +64,7 @@ pub(crate) struct Relay {
     network: Network,
     declared: Mutex<AHashMap<String, String>>,
     mirrors: Mutex<AHashMap<(String, Dialect), Mirror>>,
+    threads: Mutex<Threads>,
 }
 
 impl Relay {
@@ -69,12 +76,20 @@ impl Relay {
             options,
             declared: Mutex::new(AHashMap::new()),
             mirrors: Mutex::new(AHashMap::new()),
+            threads: Mutex::new(Threads::default()),
         })
     }
 
     /// The OTLP routes' mirrors, one per plane named and agent.
     pub(crate) fn mirrors(&self) -> MutexGuard<'_, AHashMap<(String, Dialect), Mirror>> {
         self.mirrors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The answered calls a threaded call may continue.
+    fn threads(&self) -> MutexGuard<'_, Threads> {
+        self.threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -287,7 +302,7 @@ async fn relay(
         headers: parts.headers,
         body,
     };
-    match tokio::task::spawn_blocking(move || answer(&state, &incoming)).await {
+    match tokio::task::spawn_blocking(move || answer(&state, incoming)).await {
         Ok(out) => out.into_response(),
         Err(e) => {
             tracing::error!(error = %e, "replay relay task failed");
@@ -320,19 +335,24 @@ impl IntoResponse for Reply {
 }
 
 /// Answers one call: from the plane, from the model, or with a refusal.
-fn answer(state: &Arc<AppState>, call: &Incoming) -> Reply {
+fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
     let relay = &state.relay;
-    let Some(model) = recordable(call) else {
-        return Reply::Whole(forward(relay, call).unwrap_or_else(|e| e));
+    let Some(model) = recordable(&incoming) else {
+        return Reply::Whole(forward(relay, &incoming).unwrap_or_else(|e| e));
     };
-    let Ok(body) = serde_json::from_slice::<Value>(&call.body) else {
+    let Ok(mut body) = serde_json::from_slice::<Value>(&incoming.body) else {
         let bad = error(
-            call.format,
+            incoming.format,
             StatusCode::BAD_REQUEST,
             "the request body is not JSON",
         );
         return Reply::Whole(bad);
     };
+    let whole = match made_whole(relay, &mut incoming, &mut body) {
+        Ok(whole) => whole,
+        Err(refusal) => return Reply::Whole(refusal),
+    };
+    let call = &incoming;
     let noise = match noise(&relay.options.config) {
         Ok(n) => n,
         Err(e) => {
@@ -362,28 +382,13 @@ fn answer(state: &Arc<AppState>, call: &Incoming) -> Reply {
         format: call.format,
         route: call.plane.clone(),
         served: Served::Live,
+        whole,
     };
     if call.policy != Policy::Record {
         match replayed(&recorded, call) {
             Ok(Some(raw)) => {
                 recorded.served = Served::Replay;
-                let run = record(state, &recorded, raw.as_bytes());
-                let mut headers = told(run.as_deref(), Served::Replay);
-                let body = match (streamed, serde_json::from_str::<Value>(&raw)) {
-                    (Some(sse), Ok(whole)) => {
-                        headers.push(content_type(call.format, Some(sse)));
-                        sse::playback(call.format, &whole, sse).into_bytes()
-                    }
-                    _ => {
-                        headers.push(content_type(call.format, None));
-                        raw.into_bytes()
-                    }
-                };
-                return Reply::Whole(Outgoing {
-                    status: StatusCode::OK,
-                    headers,
-                    body,
-                });
+                return Reply::Whole(served(state, &recorded, call, raw, streamed));
             }
             Ok(None) => {}
             Err(refusal) => return Reply::Whole(refusal),
@@ -401,9 +406,103 @@ fn answer(state: &Arc<AppState>, call: &Incoming) -> Reply {
     };
     if out.status.is_success() {
         let run = record(state, &recorded, &out.body);
+        if let Ok(answer) = serde_json::from_slice::<Value>(&out.body) {
+            let id = call.format.response_id(&answer).unwrap_or_default();
+            keep(relay, &recorded, &id, &answer, false);
+        }
         out.headers.extend(told(run.as_deref(), Served::Live));
     }
     Reply::Whole(out)
+}
+
+/// The whole call a threaded call stands for, made the body that is read,
+/// and the body sent on when a provider could not resolve it; `None` for a
+/// format with no threads.
+fn made_whole(
+    relay: &Relay,
+    incoming: &mut Incoming,
+    body: &mut Value,
+) -> Result<Option<Value>, Outgoing> {
+    if !thread::threaded(incoming.format) {
+        return Ok(None);
+    }
+    let resolved = relay.threads().resolve(incoming.format, body);
+    match resolved {
+        Threaded::Whole => {}
+        Threaded::Continued { whole, forward } => {
+            if let Some(alone) = forward {
+                incoming.body = Bytes::from(alone.to_string());
+            }
+            *body = whole;
+        }
+        Threaded::Unknown(id) => return Err(unheld(relay, incoming, &id)),
+    }
+    Ok(Some(body.clone()))
+}
+
+/// A recorded answer served: recorded as a run of its own, under an id of
+/// the relay's own when its format is threaded, whole or as a stream.
+fn served(
+    state: &Arc<AppState>,
+    recorded: &Recorded,
+    call: &Incoming,
+    raw: String,
+    streamed: Option<bool>,
+) -> Outgoing {
+    let relay = &state.relay;
+    let run = record(state, recorded, raw.as_bytes());
+    let mut headers = told(run.as_deref(), Served::Replay);
+    let answer = serde_json::from_str::<Value>(&raw).map(|mut answer| {
+        if recorded.whole.is_some() {
+            let id = relay.threads().issue(call.format);
+            answer["id"] = Value::String(id.clone());
+            keep(relay, recorded, &id, &answer, true);
+        }
+        answer
+    });
+    let body = match (streamed, answer) {
+        (Some(sse), Ok(answer)) => {
+            headers.push(content_type(call.format, Some(sse)));
+            sse::playback(call.format, &answer, sse).into_bytes()
+        }
+        (None, Ok(answer)) if recorded.whole.is_some() => {
+            headers.push(content_type(call.format, None));
+            answer.to_string().into_bytes()
+        }
+        _ => {
+            headers.push(content_type(call.format, None));
+            raw.into_bytes()
+        }
+    };
+    Outgoing {
+        status: StatusCode::OK,
+        headers,
+        body,
+    }
+}
+
+/// A continue of an answer the relay does not hold: a strict or pinned
+/// replay refuses it; otherwise it is sent on as it came and not recorded,
+/// since the conversation it belongs to is not known.
+fn unheld(relay: &Relay, call: &Incoming, id: &str) -> Outgoing {
+    if matches!(call.policy, Policy::Strict | Policy::Pin(_)) {
+        let why = format!(
+            "this call continues `{id}`, an answer this server does not hold; \
+             start the conversation through this route to replay it"
+        );
+        return error(call.format, StatusCode::UNPROCESSABLE_ENTITY, &why);
+    }
+    tracing::warn!(plane = %call.plane, previous = %id, "a continue of an unheld answer was relayed unrecorded");
+    forward(relay, call).unwrap_or_else(|e| e)
+}
+
+/// Holds an answered threaded call for a continue to name.
+fn keep(relay: &Relay, r: &Recorded, id: &str, answer: &Value, issued: bool) {
+    if let Some(whole) = &r.whole {
+        relay
+            .threads()
+            .hold(id, whole.clone(), answer.clone(), issued);
+    }
 }
 
 /// The recorded answer to serve, `None` to ask the model, or a strict refusal.
@@ -468,6 +567,8 @@ fn stream(state: &Arc<AppState>, call: &Incoming, recorded: Recorded) -> Result<
         match sse::assemble(recorded.format, &kept) {
             Ok(whole) => {
                 record(&state, &recorded, whole.to_string().as_bytes());
+                let id = recorded.format.response_id(&whole).unwrap_or_default();
+                keep(&state.relay, &recorded, &id, &whole, false);
             }
             Err(e) => {
                 tracing::warn!(plane = %recorded.route, error = %e, "a relayed stream was not recorded");
@@ -487,6 +588,8 @@ struct Recorded {
     format: Format,
     route: String,
     served: Served,
+    /// The whole call, for a threaded format: what a continue builds on.
+    whole: Option<Value>,
 }
 
 /// Folds an answer into its run; a failure is logged, never the caller's.

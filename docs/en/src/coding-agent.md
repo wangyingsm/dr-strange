@@ -299,6 +299,14 @@ when each side has at least five runs. These are the numbers that separate a
 change from jitter: in the runs this plane was designed on, seven of ten
 against two of five looked like a regression and was not (p = 0.33).
 
+`replay forget <run>…` removes runs, named as `runs` lists them or by key: each
+run's own steps and its `Run` node go, and so does every message on its path
+that no other run reaches. The task, the environment and every message another
+run passes through are kept, so forgetting a run never changes what the runs
+left behind say. Like `import` and `check`, it reports what it would remove —
+steps, nodes, and the shared nodes it keeps — until `--apply`; the MCP `forget`
+verb takes `apply` the same way.
+
 Runs need not wait for an export. `drsg serve` relays a model API under
 `/replay/`, and an agent whose base URL points there runs unchanged: it sends
 nothing it would not send in production, and each call it makes is folded into
@@ -331,6 +339,16 @@ a query-string credential in a base URL is mangled by most official SDKs, and
 an agent that sent a header only a test needs would no longer be the agent in
 production. `[replay.upstream]` moves a provider, to a local OpenAI-compatible
 server for instance.
+
+A threaded call names an earlier answer and carries only what is new since:
+OpenAI Responses by `previous_response_id`, Anthropic's thread form by a
+`thread` of type `continue`. The relay keeps the calls it has answered, so it
+records and looks up such a call as the whole conversation it stands for. A
+replayed answer is given an id the relay issues, because no provider ever saw
+it; a continue of that id resolves here, and if it misses and goes to the
+model it is sent as the whole conversation, without the id. A continue of an
+answer this server never saw — one from before a restart, say — is refused by
+`strict` and `pin:`, and relayed unrecorded by `record` and `replay`.
 
 An agent that reports its own calls is recorded without moving its base URL.
 Each agent's runs carry its name as their `source`, and a live run continues

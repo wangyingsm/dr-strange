@@ -4887,6 +4887,27 @@ pub fn replay_check(
     Ok(())
 }
 
+/// `drsg replay forget`: removes runs, keeping what other runs share.
+#[cfg(feature = "replay")]
+pub fn replay_forget(
+    db: &Database,
+    plane: &str,
+    runs: &[String],
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_strange_replay::{fold, forget};
+    let plane = fold::RunsPlane::named(plane);
+    let mode = if apply {
+        fold::Mode::Apply
+    } else {
+        fold::Mode::Preview
+    };
+    let forgotten = forget::forget(db, &plane, runs, mode)?;
+    out.write_all(forgotten.render(&plane).as_bytes())?;
+    Ok(())
+}
+
 /// The export `--from` names, or standard input for `-`.
 #[cfg(feature = "digest")]
 fn read_export(from: &str) -> Result<String> {
@@ -5493,6 +5514,40 @@ pub fn restore(db: &Database, in_path: &Path, out: &mut dyn Write) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn replay_forget_previews_then_removes_a_run_and_names_an_unknown_one() {
+        let db = Database::in_memory().unwrap();
+        let import = RunImport {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dr-strange-replay/tests/fixtures/claude-code"),
+            format: RunFormat::ClaudeCode,
+            config: Default::default(),
+        };
+        cap(|o| replay_import(&db, &import, "code", true, o));
+        let run = db
+            .plane("code_runs")
+            .unwrap()
+            .query()
+            .scan_label("Run")
+            .nodes()
+            .unwrap()[0]
+            .external_key
+            .clone()
+            .unwrap();
+        let names = [run.clone(), "nope".to_string()];
+        let dry = cap(|o| replay_forget(&db, "code", &names, false, o));
+        assert!(
+            dry.starts_with("would forget 1 run(s) in `code_runs`"),
+            "{dry}"
+        );
+        assert!(dry.contains("no run named `nope`"), "{dry}");
+        let done = cap(|o| replay_forget(&db, "code", &names[..1], true, o));
+        assert!(done.starts_with("forgot 1 run(s)"), "{done}");
+        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        assert!(listed.contains("2 run(s)"), "{listed}");
+    }
 
     #[test]
     #[cfg(feature = "replay")]

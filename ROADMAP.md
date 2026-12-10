@@ -1575,7 +1575,14 @@ that export their own account of one are compared, never replayed. Real
 runs verified pi (both paths), Codex and OpenCode's spans; Claude Code's route
 was checked against its real R1 export; CodeBuddy's formats were read from its
 bundle, never run. `opencode run` drops its last span, so
-OpenCode is recorded through the proxy. R5 is next.
+OpenCode is recorded through the proxy. R5 shipped (2026-12-11): threaded
+calls — Responses `previous_response_id` and Anthropic's `thread` continue —
+are made whole on the proxy from the calls it has answered, and a replayed
+answer carries an id the relay issued, so a continue of it resolves, and is
+sent to the model whole when it misses; `replay forget` (CLI and MCP) removes
+runs through the core API, keeping every node another run reaches. The
+interactive `ask` policy is deferred: a miss follows the policy in the path.
+R6 is next.
 
 **Goal.** An agent's behaviour is a sample from a distribution: the same task
 run twice takes different paths. A developer comparing one run before a change
@@ -1626,7 +1633,7 @@ proxy; then Claude Code's own telemetry folded into a plane):
   The mirror is the default — credentials never pass through drsg and it works
   for subscription users — but only the proxy and the SDK transport can replay.
 - **On a miss**: fall through to the live model and record the branch (default),
-  `fail` for CI, and an interactive `ask` later.
+  `fail` for CI, and an interactive `ask` later (deferred from R5).
 - **Verbs** (MCP + CLI, not `openrpc.json`): `runs`, `diverge <run> <run>`
   (where two runs part, and whether the split was the environment, the input
   or the model), and `compare` — pass rate per check, trajectory distribution,
@@ -1643,7 +1650,7 @@ proxy; then Claude Code's own telemetry folded into a plane):
 | R2 | `sig`, configured normalisation, checks, `compare` and its statistics |
 | R3 | ✅ the replay routes on `serve`: Chat Completions, Messages and Gemini, then SSE; record, replay, `strict`, `pin` |
 | R4 | ✅ the OTLP logs and traces routes; Claude Code, Codex, pi, OpenCode and CodeBuddy (WorkBuddy); OpenAI Responses |
-| R5 | threaded-API replay; the `ask` policy; `forget` |
+| R5 | ✅ threaded-API replay (Responses, Anthropic `thread`); `forget`; the `ask` policy deferred |
 | R6 | tool-result replay (SDK middleware, an MCP proxy); the LLM tier; the `_git` join; a tree view in the web UI |
 
 R1 and R2 need neither network nor model, and are the whole value for a
