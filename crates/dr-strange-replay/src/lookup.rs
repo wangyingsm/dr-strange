@@ -333,6 +333,7 @@ mod tests {
             db,
             &Recorder {
                 plane: &plane,
+                source: crate::fold::Source::PROXY,
                 declared: Some(run),
                 signatures: Signatures::none_ref(),
                 rules: None,

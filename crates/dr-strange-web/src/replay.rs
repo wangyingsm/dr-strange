@@ -30,7 +30,7 @@ use dr_strange_core::Database;
 use dr_strange_net::{Destination, Network, NetworkConfig};
 use dr_strange_replay::canon::CallIds;
 use dr_strange_replay::config::Config;
-use dr_strange_replay::fold::RunsPlane;
+use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
 use dr_strange_replay::lookup::{self, Ask, Lookup, Miss};
 use dr_strange_replay::noise::Noise;
@@ -489,6 +489,7 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
         let rules = r.noise.fingerprint();
         let recorder = Recorder {
             plane: &r.plane,
+            source: Source::PROXY,
             declared: declared.as_deref(),
             signatures: &signatures,
             rules: rules.as_deref(),
