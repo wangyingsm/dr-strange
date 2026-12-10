@@ -12,15 +12,19 @@
 
 use dr_strange_core::{Database, Dir, NodeRecord, PlaneHandle, Properties};
 
-use crate::canon::{Message, NodeKey};
+use serde_json::Value;
+
+use crate::canon::{CallIds, Message, NodeKey};
 use crate::claude_code::task_of;
 use crate::error::Result;
 use crate::fold::{
     self, Batch, ENDS, NEXT, OF, RUN, RunsPlane, Source, answer, int, opt, props, s, usage,
 };
+use crate::noise::Noise;
 use crate::runs;
 use crate::sig::Signatures;
 use crate::wire::{Request, Response, Usage};
+use crate::{anthropic, gemini, openai};
 
 /// The wire format a call was made in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +38,43 @@ pub enum Format {
 }
 
 impl Format {
+    /// The format a route names: `anthropic`, `openai` or `gemini`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "anthropic" => Some(Format::Anthropic),
+            "openai" => Some(Format::OpenAi),
+            "gemini" => Some(Format::Gemini),
+            _ => None,
+        }
+    }
+
+    /// Reads a request body in this format.
+    pub fn request(self, body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request> {
+        match self {
+            Format::Anthropic => anthropic::request(body, ids, noise),
+            Format::OpenAi => openai::request(body, ids, noise),
+            Format::Gemini => gemini::request(body, ids, noise),
+        }
+    }
+
+    /// Reads a response body in this format, in the conversation `ids` belongs to.
+    pub fn response(self, body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Response> {
+        match self {
+            Format::Anthropic => anthropic::response(body, ids, noise),
+            Format::OpenAi => openai::response(body, ids, noise),
+            Format::Gemini => gemini::response(body, ids, noise),
+        }
+    }
+
+    /// The id a response body gives itself, if any.
+    pub fn response_id(self, body: &Value) -> Option<String> {
+        let field = match self {
+            Format::Anthropic | Format::OpenAi => "id",
+            Format::Gemini => "responseId",
+        };
+        body.get(field).and_then(Value::as_str).map(str::to_string)
+    }
+
     /// The format as stored on an answer's hop.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -557,6 +598,42 @@ mod tests {
         assert_eq!(text("served"), "live");
         assert_eq!(text("request_id"), "id-2026-12-10T10:00:00Z");
         assert!(text("raw").contains("\"a1\""));
+    }
+
+    #[test]
+    fn each_format_reads_its_own_bodies_and_names_its_answers_id() {
+        let noise = Noise::none();
+        let bodies = [
+            (
+                Format::Anthropic,
+                json!({"messages": [user("hi")]}),
+                json!({"id": "msg_1", "content": "a"}),
+            ),
+            (
+                Format::OpenAi,
+                json!({"messages": [user("hi")]}),
+                json!({"id": "chatcmpl-1", "choices": [{"message": {"role": "assistant", "content": "a"}}]}),
+            ),
+            (
+                Format::Gemini,
+                json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}),
+                json!({"responseId": "r1", "candidates": [{"content": {"parts": [{"text": "a"}]}}]}),
+            ),
+        ];
+        for (format, request, response) in bodies {
+            assert_eq!(Format::parse(format.as_str()), Some(format));
+            let mut ids = CallIds::default();
+            let read = format.request(&request, &mut ids, &noise).unwrap();
+            assert_eq!(read.messages.len(), 1, "{format:?}");
+            let answer = format.response(&response, &mut ids, &noise).unwrap();
+            assert_eq!(
+                answer.message.role,
+                crate::canon::Role::Assistant,
+                "{format:?}"
+            );
+            assert!(format.response_id(&response).is_some(), "{format:?}");
+        }
+        assert_eq!(Format::parse("cohere"), None);
     }
 
     #[test]
