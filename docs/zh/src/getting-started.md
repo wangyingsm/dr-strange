@@ -299,6 +299,9 @@ replace = [                                 # 按顺序应用，在内置规则�
   { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
 ]
 
+[replay.upstream]                           # `serve` 的 replay 路由把调用发往何处；均可省略
+openai = "http://127.0.0.1:11434"           # 默认：Anthropic、OpenAI 与 Gemini 的公开 API
+
 [replay.signature.Bash]                     # 某个工具的调用如何签名；从不改变键
 ignore = ["description"]                    # 不计入签名的参数
 args = ["strip-whitespace"]                 # 改写：strip-whitespace、strip-trailing-zeros

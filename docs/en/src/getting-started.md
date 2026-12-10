@@ -333,6 +333,9 @@ replace = [                                 # applied in order, after the built-
   { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
 ]
 
+[replay.upstream]                           # where `serve`'s replay routes send a call; each optional
+openai = "http://127.0.0.1:11434"           # defaults: the public Anthropic, OpenAI and Gemini APIs
+
 [replay.signature.Bash]                     # how a call to one tool is signed; never changes a key
 ignore = ["description"]                    # arguments left out of the signature
 args = ["strip-whitespace"]                 # rewrites: strip-whitespace, strip-trailing-zeros

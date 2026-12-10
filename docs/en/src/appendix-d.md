@@ -51,6 +51,8 @@ using `curl -f` fails and logs why.
 | GET, POST | `/cypher/history` | read | — | JSON |
 | GET, POST | `/cypher/history/{id}` | read | — | JSON |
 | POST | `/ops/deploys` | write | a rollout export | JSON |
+| POST | `/replay/{plane}/run/{name}`, `/replay/{plane}/run` | loopback | — | JSON |
+| any | `/replay/{plane}/{policy}/{format}/…` | loopback | a model API call | the provider's answer |
 | POST | `/export` | read | — | JSON lines, as a download |
 | POST | `/digest/extract` | read | a file | JSON lines |
 | POST | `/digest/fetch` | read | — | JSON lines |
@@ -136,6 +138,28 @@ than ignored. **400** is the request (a missing parameter, a body not in that
 format or not UTF-8), **401** the token, **422** the store (a code plane the
 database does not hold). `ci/README.md` in the repository has the step for
 Kubernetes, GitHub, GitLab, Jenkins and a pipeline's own records.
+
+### `/replay/{plane}/{policy}/{format}/…`
+
+A model API relayed and recorded ([Chapter 10](./coding-agent.md)). The rest of
+the path is the provider's own: an agent's base URL ends at `{format}`, which is
+`anthropic`, `openai` or `gemini`, and `{policy}` is `record`, `replay`,
+`strict` or `pin:<run>`. The query string and a fixed set of headers — the
+provider's key and version headers, `content-type`, `accept`, `user-agent` —
+go to the provider named in `[replay.upstream]`; `content-type`,
+`request-id`, `x-request-id` and `retry-after` come back, with
+`x-drsg-served` (`live` or `replay`) and, where it is known, `x-drsg-run`.
+A call no format reads, such as `count_tokens`, is relayed and not recorded.
+The provider's own status is relayed as it is; **422** is a `strict` call with
+no recorded answer, in the format's own error shape (not 409, which every
+official SDK retries); **502** a provider that did not answer.
+
+`POST /replay/{plane}/run/{name}` names the runs that follow on that plane;
+`POST /replay/{plane}/run` clears the name. Each answers `{plane, run}`.
+
+Every replay route is outside the token: it answers a loopback peer with a
+loopback `Host` and no `Origin`, and is **403** to anything else, whatever
+token it presents.
 
 ### `POST /export`
 

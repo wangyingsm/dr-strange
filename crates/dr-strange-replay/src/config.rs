@@ -15,6 +15,30 @@ pub struct Config {
     pub signature: BTreeMap<String, ToolSignature>,
     /// `[[replay.check]]`: assertions over a finished run.
     pub check: Vec<CheckRule>,
+    /// `[replay.upstream]`: where `drsg serve` sends a call it does not replay.
+    pub upstream: Upstream,
+}
+
+/// The base URL of each provider's API, under which a call's own path is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Upstream {
+    /// Anthropic Messages.
+    pub anthropic: String,
+    /// OpenAI Chat Completions.
+    pub openai: String,
+    /// Gemini `generateContent`.
+    pub gemini: String,
+}
+
+impl Default for Upstream {
+    fn default() -> Self {
+        Self {
+            anthropic: "https://api.anthropic.com".into(),
+            openai: "https://api.openai.com".into(),
+            gemini: "https://generativelanguage.googleapis.com".into(),
+        }
+    }
 }
 
 /// One `[[replay.check]]`: a name and exactly one assertion.
@@ -157,6 +181,14 @@ mod tests {
         assert_eq!(cfg.check[0].final_matches.as_deref(), Some("(?i)south"));
         assert!(cfg.check[1].grounded_numbers);
         assert!(toml::from_str::<Config>("[[check]]\nname = \"x\"\ncommand = \"a.sh\"").is_err());
+    }
+
+    #[test]
+    fn upstreams_default_to_the_public_apis_and_each_may_be_moved() {
+        assert_eq!(parse("").upstream.openai, "https://api.openai.com");
+        let cfg = parse("[upstream]\nopenai = \"http://127.0.0.1:11434\"");
+        assert_eq!(cfg.upstream.openai, "http://127.0.0.1:11434");
+        assert_eq!(cfg.upstream.anthropic, "https://api.anthropic.com");
     }
 
     #[test]

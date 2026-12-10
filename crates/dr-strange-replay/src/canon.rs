@@ -65,6 +65,16 @@ impl CallIds {
             .or_insert_with(|| CallId(format!("c{next}")))
             .clone()
     }
+
+    /// How many distinct ids have been seen.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether no id has been seen.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// One part of a message's content, in canonical form.
@@ -221,6 +231,16 @@ impl NodeKey {
             enc.field(part.as_bytes());
         }
         NodeKey(format!("{kind}:{}", enc.finish()))
+    }
+
+    /// A key that names its node rather than hashing it: `<kind>:<name>`.
+    pub fn named(kind: &str, name: &str) -> Self {
+        NodeKey(format!("{kind}:{name}"))
+    }
+
+    /// A key as the plane stores it.
+    pub(crate) fn stored(key: String) -> Self {
+        NodeKey(key)
     }
 
     /// The key of `msg` reached from `parent`.

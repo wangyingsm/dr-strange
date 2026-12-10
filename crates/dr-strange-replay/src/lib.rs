@@ -14,10 +14,16 @@ pub mod config;
 pub mod diverge;
 pub mod error;
 pub mod fold;
+pub mod gemini;
+pub mod live;
+pub mod lookup;
 pub mod noise;
+pub mod openai;
 mod path;
 pub mod runs;
 pub mod sig;
+pub mod sse;
 pub mod stats;
+pub mod wire;
 
 pub use error::{Error, Result};

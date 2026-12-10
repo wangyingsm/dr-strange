@@ -299,6 +299,39 @@ when each side has at least five runs. These are the numbers that separate a
 change from jitter: in the runs this plane was designed on, seven of ten
 against two of five looked like a regression and was not (p = 0.33).
 
+Runs need not wait for an export. `drsg serve` relays a model API under
+`/replay/`, and an agent whose base URL points there runs unchanged: it sends
+nothing it would not send in production, and each call it makes is folded into
+`<plane>_runs` as it is answered. Anthropic Messages, OpenAI Chat Completions
+and Gemini `generateContent` are read, streamed or not.
+
+```console
+$ ANTHROPIC_BASE_URL=http://127.0.0.1:7700/replay/myrepo/replay/anthropic claude
+$ OPENAI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/strict/openai/v1 python agent.py
+$ GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/record/gemini python gemini_agent.py
+```
+
+The base URL carries the policy. `record` asks the model every time. `replay`
+serves the answer most recorded runs gave at that exact state, and asks the
+model where the conversation leaves the recorded tree, recording the new
+branch; `pin:<run>` serves one run's answers instead. `strict` refuses a call it
+has no answer for, naming what was recorded where the conversation left the
+tree, which is how a test shows that a change to an agent did not take a new
+path. A state is exact: another system prompt or tool list is another input,
+and is never served a recorded answer. One recording serves both kinds of
+client — an answer is kept whole, and played back as a stream when the call
+asks for one. A call continues the run whose last answer its conversation
+extends, and otherwise starts a run; `POST /replay/<plane>/run/<name>` names
+the runs that follow, for a harness that labels its own, and
+`POST /replay/<plane>/run` returns to telling them apart by conversation.
+The routes forward the caller's own API key and record bodies only, never
+headers. For that reason they answer this machine alone — a loopback peer, a
+loopback `Host`, no browser `Origin` — and no token opens them from elsewhere:
+a query-string credential in a base URL is mangled by most official SDKs, and
+an agent that sent a header only a test needs would no longer be the agent in
+production. `[replay.upstream]` moves a provider, to a local OpenAI-compatible
+server for instance.
+
 ## Routes: where the graph stops being one repository
 
 A call edge needs a callee the parser can see. An HTTP request has none: a page

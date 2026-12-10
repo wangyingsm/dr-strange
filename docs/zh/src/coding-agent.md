@@ -250,6 +250,32 @@ Claude Code 会录下运行（导入所读取的 `index.jsonl` 需要 2.1.274 �
 这些数字把一次改动与抖动区分开：在设计这个平面所依据的运行中，十次中七次对五次中
 两次看起来像是退化，实际并不是（p = 0.33）。
 
+运行不必等待导出。`drsg serve` 在 `/replay/` 下中继模型 API，智能体只需把 base URL
+指向那里，其余一概不变：它发出的内容与生产环境中完全相同，每一次调用在得到应答时
+即折叠进 `<plane>_runs`。可读取的格式为 Anthropic Messages、OpenAI Chat Completions
+与 Gemini `generateContent`，流式与非流式均可。
+
+```console
+$ ANTHROPIC_BASE_URL=http://127.0.0.1:7700/replay/myrepo/replay/anthropic claude
+$ OPENAI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/strict/openai/v1 python agent.py
+$ GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/record/gemini python gemini_agent.py
+```
+
+策略写在 base URL 中。`record` 每次都询问模型。`replay` 在完全相同的状态下返回多数
+已录制运行给出的回答；对话一旦离开已录制的树，便询问模型并把新分支录制下来；
+`pin:<run>` 则改为返回某一次运行的回答。`strict` 拒绝没有录制回答的调用，并指出对话
+离开树的位置上录制了什么，测试正是借此证明对智能体的改动没有走上新的路径。状态必须
+完全相同：不同的系统提示或工具列表就是不同的输入，绝不会得到录制的回答。一份录制
+同时服务两类客户端——回答以完整形式保存，调用要求流式时再以流的形式回放。若一次调用
+的对话延续了某次运行的最后一个回答，它便延续那次运行，否则开始一次新运行；
+`POST /replay/<plane>/run/<name>` 为其后的运行命名，供自行标注运行的测试框架使用，
+`POST /replay/<plane>/run` 则恢复为按对话区分运行。这些路由会把调用方自己的 API 密钥
+转发给提供方，录制的只有请求体与应答体，从不包括请求头。也正因如此，它们只应答本机——
+回环地址的对端、回环的 `Host`、不带浏览器 `Origin`——任何令牌都无法从别处打开它们：
+base URL 中的查询串凭据会被多数官方 SDK 拼坏，而一个为了测试才发送某个请求头的智能体，
+也就不再是生产环境中的那个智能体。`[replay.upstream]` 可以改变提供方的地址，例如指向
+本地一个兼容 OpenAI 的服务。
+
 ## 路由：图不再止于一个仓库的地方
 
 一条调用边需要解析器看得见的被调用方，而一次 HTTP 请求没有：页面调用

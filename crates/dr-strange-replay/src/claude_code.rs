@@ -17,10 +17,11 @@ use std::path::Path;
 use ahash::AHashMap;
 use serde_json::Value;
 
-use crate::anthropic::{self, Request, Response};
-use crate::canon::{Block, CallIds, Role};
+use crate::anthropic;
+use crate::canon::{Block, CallIds, Message, Role};
 use crate::error::{Error, Result};
 use crate::noise::Noise;
+use crate::wire::{Request, Response};
 
 /// What every Claude Code reminder part starts with.
 const REMINDER: &str = "<system-reminder>";
@@ -52,22 +53,22 @@ pub struct Thread {
 impl Thread {
     /// The task the user gave: the first user message's text, reminders left out.
     pub fn task(&self) -> Option<String> {
-        let first = self.exchanges.first()?;
-        let user = first
-            .request
-            .messages
-            .iter()
-            .find(|m| m.role == Role::User)?;
-        let parts: Vec<&str> = user
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                Block::Text(t) if !t.starts_with(REMINDER) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
-        (!parts.is_empty()).then(|| parts.join("\n"))
+        task_of(&self.exchanges.first()?.request.messages)
     }
+}
+
+/// A conversation's task: its first user message's text, reminders left out.
+pub fn task_of(messages: &[Message]) -> Option<String> {
+    let user = messages.iter().find(|m| m.role == Role::User)?;
+    let parts: Vec<&str> = user
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Text(t) if !t.starts_with(REMINDER) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 /// A model call the reader left out, and why.

@@ -11,53 +11,9 @@ use serde_json::Value;
 use crate::canon::{Block, CallIds, Message, Role, sorted_json};
 use crate::error::{Error, Result};
 use crate::noise::Noise;
+use crate::wire::{Request, Response, Usage};
 
 const FORMAT: &str = "Anthropic Messages";
-
-/// A request body, canonicalised.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Request {
-    /// The model asked for.
-    pub model: Option<String>,
-    /// The `system` field as a system message, when the request had one.
-    pub system: Option<Message>,
-    /// Each tool definition as sorted JSON, the list itself sorted.
-    pub tools: Vec<String>,
-    /// The `messages` field, in order.
-    pub messages: Vec<Message>,
-    /// For each message, the user's normalisation rules that changed it.
-    pub rules: Vec<Vec<String>>,
-    /// The user's normalisation rules that changed the system prompt.
-    pub system_rules: Vec<String>,
-}
-
-/// What a response reports it cost.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Usage {
-    /// Input tokens billed at the full rate.
-    pub input: u64,
-    /// Output tokens, thinking included.
-    pub output: u64,
-    /// Input tokens read from the prompt cache.
-    pub cache_read: u64,
-    /// Input tokens written to the prompt cache.
-    pub cache_write: u64,
-}
-
-/// A response body, canonicalised.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Response {
-    /// The model that answered.
-    pub model: Option<String>,
-    /// Why it stopped (`end_turn`, `tool_use`, …).
-    pub stop_reason: Option<String>,
-    /// The answer.
-    pub message: Message,
-    /// Its token counts.
-    pub usage: Usage,
-    /// The user's normalisation rules that changed the answer.
-    pub rules: Vec<String>,
-}
 
 /// Reads a request body. `ids` carries the conversation's positional call ids.
 pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request> {
