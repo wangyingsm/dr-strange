@@ -51,6 +51,7 @@ pub fn assemble(format: Format, stream: &[u8]) -> Result<Value> {
     match format {
         Format::Anthropic => anthropic(&events(&text)),
         Format::OpenAi => openai(&events(&text)),
+        Format::Responses => responses(&events(&text)),
         Format::Gemini => {
             let chunks: Vec<Value> = match serde_json::from_str::<Value>(text.trim()) {
                 Ok(Value::Array(chunks)) => chunks,
@@ -70,6 +71,7 @@ pub fn playback(format: Format, body: &Value, sse: bool) -> String {
     match format {
         Format::Anthropic => anthropic_stream(body),
         Format::OpenAi => openai_stream(body),
+        Format::Responses => responses_stream(body),
         Format::Gemini if sse => format!("data: {body}\r\n\r\n"),
         Format::Gemini => format!("[{body}]"),
     }
@@ -225,6 +227,41 @@ fn openai(events: &[Event]) -> Result<Value> {
     }
     out["choices"] = Value::Array(choices);
     Ok(out)
+}
+
+/// The response a Responses stream closes with; its output from the finished
+/// items when the closing event left it empty.
+fn responses(events: &[Event]) -> Result<Value> {
+    let mut response: Option<Value> = None;
+    let mut done: Vec<(usize, Value)> = Vec::new();
+    for event in events {
+        let data = parse(&event.data)?;
+        match data.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "error" | "response.failed" => {
+                return Err(broken(&format!("the stream ended in an error: {data}")));
+            }
+            "response.output_item.done" => {
+                if let Some(item) = data.get("item") {
+                    done.push((index_of(&data, "output_index"), item.clone()));
+                }
+            }
+            _ => {
+                if let Some(r) = data.get("response").filter(|r| r.is_object()) {
+                    response = Some(r.clone());
+                }
+            }
+        }
+    }
+    let mut response = response.ok_or_else(|| broken("the stream holds no response"))?;
+    let empty = response
+        .get("output")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    if empty && !done.is_empty() {
+        done.sort_by_key(|(at, _)| *at);
+        response["output"] = Value::Array(done.into_iter().map(|(_, item)| item).collect());
+    }
+    Ok(response)
 }
 
 /// Folds one streamed tool-call fragment into the message's calls.
@@ -432,9 +469,82 @@ fn openai_stream(body: &Value) -> String {
     out
 }
 
+/// A Responses body as its event stream: each item opened, its text or
+/// arguments in one delta, closed, then the response's closing event.
+fn responses_stream(body: &Value) -> String {
+    let mut out = String::new();
+    let mut seq = 0u64;
+    let mut send = |mut data: Value| {
+        data["sequence_number"] = json!(seq);
+        seq += 1;
+        let name = data["type"].as_str().unwrap_or_default().to_string();
+        out.push_str(&format!("event: {name}\ndata: {data}\n\n"));
+    };
+    let mut opening = body.clone();
+    opening["status"] = json!("in_progress");
+    opening["output"] = json!([]);
+    send(json!({"type": "response.created", "response": opening}));
+    let items = body.get("output").and_then(Value::as_array);
+    for (at, item) in items.into_iter().flatten().enumerate() {
+        let id = item.get("id").cloned().unwrap_or(Value::Null);
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        let mut added = item.clone();
+        match kind {
+            "message" => added["content"] = json!([]),
+            "function_call" => added["arguments"] = json!(""),
+            _ => {}
+        }
+        send(json!({"type": "response.output_item.added", "output_index": at, "item": added}));
+        if kind == "message" {
+            let parts = item.get("content").and_then(Value::as_array);
+            for (n, part) in parts.into_iter().flatten().enumerate() {
+                let at_part = json!({"output_index": at, "item_id": id, "content_index": n});
+                let mut empty = part.clone();
+                let text = part.get("text").and_then(Value::as_str);
+                if text.is_some() {
+                    empty["text"] = json!("");
+                }
+                let event = |kind: &str, extra: Value| {
+                    let mut e = at_part.clone();
+                    e["type"] = json!(kind);
+                    merge(&mut e, extra.as_object().unwrap_or(&Map::new()));
+                    e
+                };
+                send(event("response.content_part.added", json!({"part": empty})));
+                if let Some(text) = text {
+                    send(event("response.output_text.delta", json!({"delta": text})));
+                    send(event("response.output_text.done", json!({"text": text})));
+                }
+                send(event("response.content_part.done", json!({"part": part})));
+            }
+        } else if kind == "function_call" {
+            let args = item.get("arguments").cloned().unwrap_or(json!(""));
+            send(json!({"type": "response.function_call_arguments.delta",
+                "output_index": at, "item_id": id, "delta": args}));
+            send(json!({"type": "response.function_call_arguments.done",
+                "output_index": at, "item_id": id, "arguments": args}));
+        }
+        send(json!({"type": "response.output_item.done", "output_index": at, "item": item}));
+    }
+    let closing = match body.get("status").and_then(Value::as_str) {
+        Some("incomplete") => "response.incomplete",
+        _ => "response.completed",
+    };
+    send(json!({"type": closing, "response": body}));
+    out
+}
+
 /// A part's `index`, 0 when it names none.
 fn index(v: &Value) -> usize {
     v.get("index")
+        .and_then(Value::as_u64)
+        .and_then(|i| usize::try_from(i).ok())
+        .unwrap_or(0)
+}
+
+/// The number at `key`, 0 when absent.
+fn index_of(v: &Value, key: &str) -> usize {
+    v.get(key)
         .and_then(Value::as_u64)
         .and_then(|i| usize::try_from(i).ok())
         .unwrap_or(0)
@@ -658,6 +768,7 @@ mod tests {
         for (format, body) in [
             (Format::Anthropic, anthropic),
             (Format::OpenAi, openai),
+            (Format::Responses, responses_body()),
             (Format::Gemini, gemini),
         ] {
             for sse in [true, false] {
@@ -670,6 +781,62 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn responses_body() -> Value {
+        json!({"id": "resp_1", "object": "response", "model": "m", "status": "completed",
+            "output": [
+                {"type": "reasoning", "id": "rs_1", "summary": []},
+                {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": "Sure.", "annotations": []}]},
+                {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "calc",
+                    "arguments": "{\"a\":1}", "status": "completed"}
+            ],
+            "usage": {"input_tokens": 5, "output_tokens": 3}})
+    }
+
+    #[test]
+    fn a_responses_stream_adds_up_to_its_closing_response() {
+        let body = responses_body();
+        let played = playback(Format::Responses, &body, true);
+        assert!(played.starts_with("event: response.created\n"));
+        assert!(played.contains("event: response.output_text.delta\n"));
+        assert!(played.contains("\"delta\":\"{\\\"a\\\":1}\""), "{played}");
+        assert_eq!(
+            assemble(Format::Responses, played.as_bytes()).unwrap(),
+            body
+        );
+        let mut cut = body.clone();
+        cut["status"] = json!("incomplete");
+        assert!(playback(Format::Responses, &cut, true).contains("event: response.incomplete\n"));
+    }
+
+    #[test]
+    fn a_responses_stream_whose_close_has_no_output_takes_the_finished_items() {
+        let item = |at: usize, text: &str| {
+            json!({"type": "response.output_item.done", "output_index": at,
+                "item": {"type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": text}]}})
+        };
+        let stream: String = [
+            item(1, "b"),
+            item(0, "a"),
+            json!({"type": "response.completed", "response": {"id": "r", "output": []}}),
+        ]
+        .iter()
+        .map(|d| format!("data: {d}\n\n"))
+        .collect();
+        let body = assemble(Format::Responses, stream.as_bytes()).unwrap();
+        assert_eq!(body["output"][0]["content"][0]["text"], "a");
+        assert_eq!(body["output"][1]["content"][0]["text"], "b");
+        for failed in [
+            json!({"type": "error", "message": "x"}),
+            json!({"type": "response.failed", "response": {"id": "r"}}),
+        ] {
+            let text = format!("data: {failed}\n\n");
+            assert!(assemble(Format::Responses, text.as_bytes()).is_err());
+        }
+        assert!(assemble(Format::Responses, b"").is_err());
     }
 
     #[test]

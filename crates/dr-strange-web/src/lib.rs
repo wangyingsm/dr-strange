@@ -19,6 +19,10 @@ pub mod fetch;
 mod follow;
 mod methods;
 #[cfg(feature = "replay")]
+mod mirror;
+#[cfg(feature = "replay")]
+mod pi;
+#[cfg(feature = "replay")]
 pub mod replay;
 mod rpc;
 mod server;

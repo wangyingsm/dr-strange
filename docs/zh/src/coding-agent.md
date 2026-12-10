@@ -252,8 +252,8 @@ Claude Code 会录下运行（导入所读取的 `index.jsonl` 需要 2.1.274 �
 
 运行不必等待导出。`drsg serve` 在 `/replay/` 下中继模型 API，智能体只需把 base URL
 指向那里，其余一概不变：它发出的内容与生产环境中完全相同，每一次调用在得到应答时
-即折叠进 `<plane>_runs`。可读取的格式为 Anthropic Messages、OpenAI Chat Completions
-与 Gemini `generateContent`，流式与非流式均可。
+即折叠进 `<plane>_runs`。可读取的格式为 Anthropic Messages、OpenAI Chat Completions、
+OpenAI Responses 与 Gemini `generateContent`，流式与非流式均可。
 
 ```console
 $ ANTHROPIC_BASE_URL=http://127.0.0.1:7700/replay/myrepo/replay/anthropic claude
@@ -275,6 +275,35 @@ $ GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/record/gemini pytho
 base URL 中的查询串凭据会被多数官方 SDK 拼坏，而一个为了测试才发送某个请求头的智能体，
 也就不再是生产环境中的那个智能体。`[replay.upstream]` 可以改变提供方的地址，例如指向
 本地一个兼容 OpenAI 的服务。
+
+能够自行上报调用的智能体，无需改动 base URL 即可被记录。每个智能体的运行以其名称作为
+`source`，实时运行只会延续同一来源的运行。
+
+| 智能体 | 方式 | 来源 | 可由 `replay`/`strict` 提供 |
+|---|---|---|---|
+| Claude Code | OTLP 日志，`OTEL_LOG_RAW_API_BODIES=1` | `claude-code` | 是 |
+| CodeBuddy Code | OTLP 追踪，`OTEL_LOG_RAW_API_BODIES=1` | `codebuddy` | 否 |
+| OpenCode（任意 AI SDK 应用） | OTLP 追踪，`experimental.openTelemetry` | `ai-sdk` | 否 |
+| pi | `integrations/pi/drsg-replay.ts` | `pi` | 是 |
+| Codex | 对 `CODEX_ROLLOUT_TRACE_ROOT` 执行 `replay import --from codex` | `codex` | 否 |
+| CodeBuddy Code、pi | `replay import --from codebuddy` / `--from pi` | `codebuddy` / `pi` | 否 |
+
+将导出器指向 `http://127.0.0.1:7700/replay/<plane>/otlp`
+（`OTEL_EXPORTER_OTLP_ENDPOINT`）：`/v1/logs` 与 `/v1/traces` 接受 JSON 或 protobuf
+编码的 OTLP/HTTP，可经 gzip 压缩；被拒绝的内容——在智能体内容上限处被截断的请求体、
+本服务从未见到其开端的线程化调用——以 OTLP 的 `partial_success` 应答，由导出器报告。
+只有当记录下的内容正是客户端收到的请求体时，应答才会被提供：Claude Code 导出响应体，
+pi 的扩展导出提供方自身的流事件，后者按代理组装中继流的方式组装。CodeBuddy Code、
+AI SDK、Codex 以及 pi 的会话文件保存的是智能体对应答的记述；这些运行与其他运行一样
+可以比较和分叉，但不会被重放。pi 的会话文件也不含工具定义，因此从中导入的运行以空的
+工具列表作为键。
+
+有两处限制来自智能体本身。CodeBuddy Code 在 60 KB 处截断内联请求体，且没有设置可以
+提高这一上限；较长的对话请使用 `OTEL_LOG_RAW_API_BODIES=file:<dir>` 记录，再执行
+`replay import --from codebuddy`。`opencode run` 在最后一个 span 导出之前即退出，因此
+每个任务的最后一次调用都会丢失；请改用代理模式记录 OpenCode，即把其提供方的 `baseURL`
+指向 `/replay/<plane>/record/openai/v1`（或 `…/anthropic`），这样每一次调用都会保留，
+且各自带有可供重放的请求体。
 
 ## 路由：图不再止于一个仓库的地方
 

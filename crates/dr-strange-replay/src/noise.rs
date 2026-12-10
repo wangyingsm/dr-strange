@@ -82,12 +82,14 @@ impl Noise {
             .collect()
     }
 
-    /// `text` with the rules applied, or `None` if a rule drops it.
+    /// `text` with the rules applied, or `None` if a rule drops it or nothing
+    /// is left: an empty text is nothing said, which clients drop when they
+    /// send an answer back.
     pub fn clean(&self, text: &str) -> Option<String> {
         if self.dropped.iter().any(|p| text.starts_with(p.as_str())) {
             return None;
         }
-        Some(self.rewrite(text))
+        Some(self.rewrite(text)).filter(|t| !t.is_empty())
     }
 
     /// `text` with the replacements applied; never dropped.

@@ -4730,13 +4730,19 @@ pub fn ops_deploys(
 pub enum RunFormat {
     /// Claude Code's raw API body export (`OTEL_LOG_RAW_API_BODIES=file:<dir>`).
     ClaudeCode,
+    /// Codex's rollout-trace bundles (`CODEX_ROLLOUT_TRACE_ROOT=<dir>`).
+    Codex,
+    /// CodeBuddy Code's raw API body export (`OTEL_LOG_RAW_API_BODIES=file:<dir>`).
+    CodeBuddy,
+    /// pi's session files (`~/.pi/agent/sessions`).
+    Pi,
 }
 
 /// What `replay import` reads.
 #[cfg(feature = "replay")]
 #[derive(Debug, Clone)]
 pub struct RunImport {
-    /// The export: a directory, for Claude Code.
+    /// The export: a directory, for every format.
     pub path: PathBuf,
     /// What wrote it.
     pub format: RunFormat,
@@ -4753,7 +4759,9 @@ pub fn replay_import(
     apply: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
-    use dr_strange_replay::{checks, claude_code, fold, sig::Signatures};
+    use dr_strange_replay::{
+        checks, claude_code, codebuddy, codex, fold, noise::Noise, pi, sig::Signatures,
+    };
     let judges = checks::Checks::new(&import.config.check)?;
     let (export, source) = match import.format {
         RunFormat::ClaudeCode => (
@@ -4762,6 +4770,27 @@ pub fn replay_import(
                 &claude_code::noise()?.with_rules(&import.config.normalise.replace)?,
             )?,
             fold::Source::CLAUDE_CODE,
+        ),
+        RunFormat::Codex => (
+            codex::read(
+                &import.path,
+                &Noise::none().with_rules(&import.config.normalise.replace)?,
+            )?,
+            fold::Source::CODEX,
+        ),
+        RunFormat::CodeBuddy => (
+            codebuddy::read(
+                &import.path,
+                &Noise::none().with_rules(&import.config.normalise.replace)?,
+            )?,
+            fold::Source::CODEBUDDY,
+        ),
+        RunFormat::Pi => (
+            pi::read(
+                &import.path,
+                &Noise::none().with_rules(&import.config.normalise.replace)?,
+            )?,
+            fold::Source::PI,
         ),
     };
     let plane = fold::RunsPlane::of(code_plane);
@@ -5576,13 +5605,20 @@ mod tests {
     #[cfg(feature = "replay")]
     fn replay_import_names_a_directory_it_cannot_read() {
         let db = Database::in_memory().unwrap();
-        let import = RunImport {
-            path: PathBuf::from("/nonexistent/export"),
-            format: RunFormat::ClaudeCode,
-            config: Default::default(),
-        };
-        let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
-        assert!(err.to_string().contains("/nonexistent/export"), "{err}");
+        for format in [
+            RunFormat::ClaudeCode,
+            RunFormat::Codex,
+            RunFormat::CodeBuddy,
+            RunFormat::Pi,
+        ] {
+            let import = RunImport {
+                path: PathBuf::from("/nonexistent/export"),
+                format,
+                config: Default::default(),
+            };
+            let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
+            assert!(err.to_string().contains("/nonexistent/export"), "{err}");
+        }
     }
 
     #[test]

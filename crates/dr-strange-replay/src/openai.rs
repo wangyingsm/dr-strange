@@ -331,4 +331,26 @@ mod tests {
         let no_choice = response(&json!({}), &mut CallIds::default(), &Noise::none()).unwrap_err();
         assert!(no_choice.to_string().contains("choices"));
     }
+
+    #[test]
+    fn an_answer_with_empty_text_is_the_message_the_next_request_sends_back() {
+        let mut ids = CallIds::default();
+        let noise = Noise::none();
+        let call = json!([{"id": "c1", "type": "function",
+            "function": {"name": "read", "arguments": "{\"path\":\"a\"}"}}]);
+        let answer = response(
+            &json!({"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": call}}]}),
+            &mut ids,
+            &noise,
+        )
+        .unwrap();
+        let next = request(
+            &json!({"messages": [{"role": "assistant", "content": null, "tool_calls": call}]}),
+            &mut ids,
+            &noise,
+        )
+        .unwrap();
+        assert_eq!(next.messages[0], answer.message);
+    }
 }

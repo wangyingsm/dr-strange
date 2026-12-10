@@ -7,7 +7,8 @@
 //! state each run recorded one answer; the pinned run's is served when a run is
 //! pinned, else the answer most runs gave, its latest recording. Only an answer
 //! recorded in the call's own wire format can be served, since what is served
-//! is the body the client of that run received.
+//! is the body the client of that run received; one recorded from an agent's
+//! export without such a body is never served.
 
 use ahash::AHashMap;
 use dr_strange_core::{
@@ -172,7 +173,7 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         return match ask.pin {
             Some(pin) => unserved(&format!("run `{pin}` did not reach this point")),
             None => unserved(&format!(
-                "no answer here was recorded in the {} format",
+                "no answer here was recorded in the {} format with a body to serve",
                 ask.format.as_str()
             )),
         };
@@ -182,6 +183,12 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
             "run `{}` answered here in another format than {}",
             run_name(&run_of(edge)),
             ask.format.as_str()
+        ));
+    }
+    if !servable(edge) {
+        return unserved(&format!(
+            "run `{}` answered here, but kept no body a client received to serve",
+            run_name(&run_of(edge))
         ));
     }
     Ok(Lookup::Hit(Hit {
@@ -202,7 +209,7 @@ impl Answer {
     fn latest_in(&self, format: Format) -> Option<&EdgeRecord> {
         self.edges
             .iter()
-            .filter(|e| str_prop(e, "format") == format.as_str())
+            .filter(|e| str_prop(e, "format") == format.as_str() && servable(e))
             .max_by_key(|e| str_prop(e, "at"))
     }
 }
@@ -290,6 +297,11 @@ fn names(key: &str, pin: &str) -> bool {
     key == pin || run_name(key) == pin
 }
 
+/// Whether an answer's hop holds a body a replay can serve.
+fn servable(edge: &EdgeRecord) -> bool {
+    edge.properties.contains_key("raw")
+}
+
 fn str_prop(edge: &EdgeRecord, key: &str) -> String {
     match edge.properties.get(key).map(|p| &p.value) {
         Some(PropValue::Str(s)) => s.clone(),
@@ -322,6 +334,10 @@ mod tests {
     }
 
     fn record(db: &Database, run: &str, convo: Value, answer: &str, at: &str) {
+        record_body(db, run, convo, answer, at, true);
+    }
+
+    fn record_body(db: &Database, run: &str, convo: Value, answer: &str, at: &str, body: bool) {
         let mut ids = CallIds::default();
         let noise = Noise::none();
         let request = openai::request(&json!({"messages": convo}), &mut ids, &noise).unwrap();
@@ -333,6 +349,7 @@ mod tests {
             db,
             &Recorder {
                 plane: &plane,
+                source: crate::fold::Source::PROXY,
                 declared: Some(run),
                 signatures: Signatures::none_ref(),
                 rules: None,
@@ -341,7 +358,7 @@ mod tests {
                 format: Format::OpenAi,
                 request: &request,
                 response: &response,
-                raw: &raw,
+                raw: body.then_some(raw.as_str()),
                 request_id: "r",
                 at,
                 served: Served::Live,
@@ -428,6 +445,39 @@ mod tests {
         let content = r#"[{"type":"text","text":"look"},{"type":"tool_use","name":"ls","call":"c0","input":{}},{"type":"tool_result","call":"c0","error":false,"content":"a"},{"type":"other","kind":"x","value":1}]"#;
         assert_eq!(gist(content), "look · ls(…) · result · …");
         assert_eq!(gist("plain"), "plain");
+    }
+
+    #[test]
+    fn an_answer_kept_without_a_body_is_never_served() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        let q = read(&json!([user("q")]));
+        record_body(
+            &db,
+            "agent",
+            json!([user("q")]),
+            "yes",
+            "2026-12-10T10:00:00Z",
+            false,
+        );
+        let unpinned = miss(lookup(&db, &ask(&p, Format::OpenAi, None), &q).unwrap());
+        assert!(
+            unpinned.reason.contains("body to serve"),
+            "{}",
+            unpinned.reason
+        );
+        let pinned = miss(lookup(&db, &ask(&p, Format::OpenAi, Some("agent")), &q).unwrap());
+        assert!(pinned.reason.contains("kept no body"), "{}", pinned.reason);
+        record(
+            &db,
+            "proxy",
+            json!([user("q")]),
+            "no",
+            "2026-12-10T10:00:01Z",
+        );
+        let served = hit(lookup(&db, &ask(&p, Format::OpenAi, None), &q).unwrap());
+        assert_eq!(served.run, "proxy", "the one with a body is served");
+        assert_eq!(served.of, 2);
     }
 
     #[test]

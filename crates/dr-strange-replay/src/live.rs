@@ -24,7 +24,7 @@ use crate::noise::Noise;
 use crate::runs;
 use crate::sig::Signatures;
 use crate::wire::{Request, Response, Usage};
-use crate::{anthropic, gemini, openai};
+use crate::{anthropic, gemini, openai, responses};
 
 /// The wire format a call was made in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,16 +33,19 @@ pub enum Format {
     Anthropic,
     /// OpenAI Chat Completions.
     OpenAi,
+    /// OpenAI Responses.
+    Responses,
     /// Gemini `generateContent`.
     Gemini,
 }
 
 impl Format {
-    /// The format a route names: `anthropic`, `openai` or `gemini`.
+    /// The format a route names: `anthropic`, `openai`, `responses` or `gemini`.
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "anthropic" => Some(Format::Anthropic),
             "openai" => Some(Format::OpenAi),
+            "responses" => Some(Format::Responses),
             "gemini" => Some(Format::Gemini),
             _ => None,
         }
@@ -53,6 +56,7 @@ impl Format {
         match self {
             Format::Anthropic => anthropic::request(body, ids, noise),
             Format::OpenAi => openai::request(body, ids, noise),
+            Format::Responses => responses::request(body, ids, noise),
             Format::Gemini => gemini::request(body, ids, noise),
         }
     }
@@ -62,6 +66,7 @@ impl Format {
         match self {
             Format::Anthropic => anthropic::response(body, ids, noise),
             Format::OpenAi => openai::response(body, ids, noise),
+            Format::Responses => responses::response(body, ids, noise),
             Format::Gemini => gemini::response(body, ids, noise),
         }
     }
@@ -69,7 +74,7 @@ impl Format {
     /// The id a response body gives itself, if any.
     pub fn response_id(self, body: &Value) -> Option<String> {
         let field = match self {
-            Format::Anthropic | Format::OpenAi => "id",
+            Format::Anthropic | Format::OpenAi | Format::Responses => "id",
             Format::Gemini => "responseId",
         };
         body.get(field).and_then(Value::as_str).map(str::to_string)
@@ -80,6 +85,7 @@ impl Format {
         match self {
             Format::Anthropic => "anthropic",
             Format::OpenAi => "openai",
+            Format::Responses => "responses",
             Format::Gemini => "gemini",
         }
     }
@@ -113,8 +119,9 @@ pub struct Call<'a> {
     pub request: &'a Request,
     /// What was answered.
     pub response: &'a Response,
-    /// The answer's body as the client received it, for a replay to serve.
-    pub raw: &'a str,
+    /// The answer's body as the client received it, for a replay to serve;
+    /// `None` when what was recorded is not a body any client received.
+    pub raw: Option<&'a str>,
     /// The answer's id.
     pub request_id: &'a str,
     /// When it was answered.
@@ -128,6 +135,8 @@ pub struct Call<'a> {
 pub struct Recorder<'a> {
     /// The plane.
     pub plane: &'a RunsPlane,
+    /// What saw the calls: the proxy, or an agent's own export.
+    pub source: Source,
     /// The run name a harness declared, if any.
     pub declared: Option<&'a str>,
     /// The `[replay.signature]` rules each answer is signed under.
@@ -170,7 +179,7 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     let handle = fold::open_or_create(db, rec.plane)?;
     let messages = &call.request.messages;
     let chain = chain(messages);
-    let runs = proxy_runs(&handle, rec.declared)?;
+    let runs = live_runs(&handle, rec.source, rec.declared)?;
     let found = (1..=messages.len()).rev().find_map(|k| {
         runs.iter()
             .filter(|r| runs::text(r, "tail") == chain[k].as_str())
@@ -178,14 +187,23 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
             .map(|r| (k, r))
     });
     let run_name = match found {
-        Some((_, run)) => name_of(run),
-        None => fresh_name(&runs, rec.declared, call.at),
+        Some((_, run)) => name_of(run, rec.source),
+        None => fresh_name(&runs, rec.source, rec.declared, call.at),
     };
-    let run_key = NodeKey::named(KIND, &format!("{}:{run_name}", Source::PROXY.as_str()));
-    let hop = |fired: &[String]| hop(&run_key, fired);
+    let run_key = NodeKey::named(KIND, &format!("{}:{run_name}", rec.source.as_str()));
+    let hop = |fired: &[String]| hop(&run_key, rec.source, fired);
 
     let mut batch = Batch::default();
-    let joint = join(&handle, &mut batch, found, call.request, &run_key)?;
+    let joint = join(
+        &handle,
+        &mut batch,
+        found,
+        call.request,
+        LiveRun {
+            key: &run_key,
+            source: rec.source,
+        },
+    )?;
     let mut at = joint.at.clone();
     for (msg, fired) in messages[joint.held..]
         .iter()
@@ -203,8 +221,10 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     answer_hop.extend(props([
         ("format", s(call.format.as_str())),
         ("served", s(call.served.as_str())),
-        ("raw", s(call.raw)),
     ]));
+    if let Some(raw) = call.raw {
+        answer_hop.extend(props([("raw", s(raw))]));
+    }
     at = batch.msg(&at, &call.response.message, answer_hop);
     batch.edge(&run_key, &at, ENDS, Properties::new());
     let summary = Summary {
@@ -237,7 +257,7 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     }
     txn.commit()?;
     Ok(Appended {
-        run: run_name,
+        run: self::run_name(run_key.as_str()),
         continued: joint.run.is_some(),
         messages: messages.len() - joint.held + 1,
     })
@@ -249,7 +269,7 @@ fn join<'r>(
     batch: &mut Batch,
     found: Option<(usize, &'r NodeRecord)>,
     request: &Request,
-    run_key: &NodeKey,
+    run: LiveRun<'_>,
 ) -> Result<Joint<'r>> {
     let messages = &request.messages;
     Ok(match found {
@@ -267,7 +287,12 @@ fn join<'r>(
         }
         None => {
             let (task, env) = batch.opening(&task_of(messages).unwrap_or_default(), request);
-            batch.edge(&task, &env, NEXT, hop(run_key, &request.system_rules));
+            batch.edge(
+                &task,
+                &env,
+                NEXT,
+                hop(run.key, run.source, &request.system_rules),
+            );
             Joint {
                 run: None,
                 held: 0,
@@ -280,12 +305,16 @@ fn join<'r>(
     })
 }
 
+/// A live run's key and the source that records it.
+#[derive(Clone, Copy)]
+struct LiveRun<'a> {
+    key: &'a NodeKey,
+    source: Source,
+}
+
 /// A hop's properties on `run`, naming the user's rules that changed its message.
-fn hop(run: &NodeKey, fired: &[String]) -> Properties {
-    let mut p = props([
-        ("run", s(run.as_str())),
-        ("source", s(Source::PROXY.as_str())),
-    ]);
+fn hop(run: &NodeKey, source: Source, fired: &[String]) -> Properties {
+    let mut p = props([("run", s(run.as_str())), ("source", s(source.as_str()))]);
     if !fired.is_empty() {
         p.extend(props([("rules", s(&fired.join(",")))]));
     }
@@ -302,7 +331,10 @@ fn stored_key(handle: &PlaneHandle<'_>, run: &NodeRecord, ty: &str) -> Result<No
         Some(key) => Ok(NodeKey::stored(key)),
         None => Err(crate::Error::Malformed {
             format: "runs plane",
-            what: format!("run `{}` has no `{ty}` edge", name_of(run)),
+            what: format!(
+                "run `{}` has no `{ty}` edge",
+                run_name(run.external_key.as_deref().unwrap_or_default())
+            ),
         }),
     }
 }
@@ -329,7 +361,7 @@ impl Summary<'_> {
         };
         let started = before.map_or_else(|| self.call.at.to_string(), |r| runs::text(r, "started"));
         let mut p = props([
-            ("source", s(Source::PROXY.as_str())),
+            ("source", s(self.rec.source.as_str())),
             ("session", s(self.run_name)),
             ("started", s(&started)),
             ("ended", s(self.call.at)),
@@ -353,27 +385,46 @@ impl Summary<'_> {
     }
 }
 
-/// The proxy's runs, only those of `declared`'s name when one is declared.
-fn proxy_runs(handle: &PlaneHandle<'_>, declared: Option<&str>) -> Result<Vec<NodeRecord>> {
+/// The live runs `source` recorded, only those of `declared`'s name when one
+/// is declared. An import's runs share a source but not the named key.
+fn live_runs(
+    handle: &PlaneHandle<'_>,
+    source: Source,
+    declared: Option<&str>,
+) -> Result<Vec<NodeRecord>> {
+    let prefix = format!("{KIND}:{}:", source.as_str());
     Ok(handle
         .query()
         .scan_label("Run")
         .nodes()?
         .into_iter()
-        .filter(|r| runs::text(r, "source") == Source::PROXY.as_str())
-        .filter(|r| declared.is_none_or(|d| base(&name_of(r)) == d))
+        .filter(|r| {
+            r.external_key
+                .as_deref()
+                .is_some_and(|k| k.starts_with(&prefix))
+        })
+        .filter(|r| declared.is_none_or(|d| base(&name_of(r, source)) == d))
         .collect())
 }
 
-/// A run's name: its key without the `run:proxy:` prefix.
-fn name_of(run: &NodeRecord) -> String {
-    run_name(run.external_key.as_deref().unwrap_or_default())
+/// A live run's name: its key without the `run:<source>:` prefix.
+fn name_of(run: &NodeRecord, source: Source) -> String {
+    let key = run.external_key.as_deref().unwrap_or_default();
+    let prefix = format!("{KIND}:{}:", source.as_str());
+    key.strip_prefix(&prefix).unwrap_or(key).to_string()
 }
 
-/// A run key as a person names it: a proxy run by its name, any other whole.
+/// A run key as a person names it: a proxy run by its name, another live run
+/// as `<source>:<name>`, an imported one whole.
 pub(crate) fn run_name(key: &str) -> String {
-    let prefix = format!("{KIND}:{}:", Source::PROXY.as_str());
-    key.strip_prefix(&prefix).unwrap_or(key).to_string()
+    let proxy = format!("{KIND}:{}:", Source::PROXY.as_str());
+    if let Some(name) = key.strip_prefix(&proxy) {
+        return name.to_string();
+    }
+    match key.strip_prefix(&format!("{KIND}:")) {
+        Some(named) if named.contains(':') => named.to_string(),
+        _ => key.to_string(),
+    }
 }
 
 /// A name without its `~n` suffix.
@@ -385,8 +436,8 @@ fn base(name: &str) -> &str {
 
 /// The name a new run takes: the declared one, or its next free `~n`; else
 /// one made from when it started.
-fn fresh_name(runs: &[NodeRecord], declared: Option<&str>, at: &str) -> String {
-    let taken: Vec<String> = runs.iter().map(name_of).collect();
+fn fresh_name(runs: &[NodeRecord], source: Source, declared: Option<&str>, at: &str) -> String {
+    let taken: Vec<String> = runs.iter().map(|r| name_of(r, source)).collect();
     let stem = match declared {
         Some(d) => d.to_string(),
         None => {
@@ -432,6 +483,17 @@ mod tests {
         answer: &str,
         at: &str,
     ) -> Appended {
+        call_from(db, Source::PROXY, declared, convo, answer, at)
+    }
+
+    fn call_from(
+        db: &Database,
+        source: Source,
+        declared: Option<&str>,
+        convo: Value,
+        answer: &str,
+        at: &str,
+    ) -> Appended {
         let mut ids = CallIds::default();
         let noise = Noise::none();
         let request =
@@ -443,6 +505,7 @@ mod tests {
         let plane = RunsPlane::of(PLANE);
         let rec = Recorder {
             plane: &plane,
+            source,
             declared,
             signatures: Signatures::none_ref(),
             rules: None,
@@ -452,7 +515,7 @@ mod tests {
             format: Format::OpenAi,
             request: &request,
             response: &response,
-            raw: &raw,
+            raw: Some(&raw),
             request_id: &format!("id-{at}"),
             at,
             served: Served::Live,
@@ -615,6 +678,11 @@ mod tests {
                 json!({"id": "chatcmpl-1", "choices": [{"message": {"role": "assistant", "content": "a"}}]}),
             ),
             (
+                Format::Responses,
+                json!({"input": [user("hi")]}),
+                json!({"id": "resp_1", "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "a"}]}]}),
+            ),
+            (
                 Format::Gemini,
                 json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}),
                 json!({"responseId": "r1", "candidates": [{"content": {"parts": [{"text": "a"}]}}]}),
@@ -634,6 +702,45 @@ mod tests {
             assert!(format.response_id(&response).is_some(), "{format:?}");
         }
         assert_eq!(Format::parse("cohere"), None);
+    }
+
+    #[test]
+    fn each_source_continues_only_its_own_runs_and_names_them_apart() {
+        let db = Database::in_memory().unwrap();
+        let first = json!([user("hi")]);
+        let proxy = call(&db, None, first.clone(), "hello", "2026-12-10T10:00:00Z");
+        let agent = call_from(
+            &db,
+            Source::CLAUDE_CODE,
+            None,
+            first,
+            "hello",
+            "2026-12-10T10:00:00Z",
+        );
+        assert!(
+            !agent.continued,
+            "a proxy run is not the agent's to continue"
+        );
+        let next = json!([user("hi"), {"role": "assistant", "content": "hello"}, user("more")]);
+        let more = call_from(
+            &db,
+            Source::CLAUDE_CODE,
+            None,
+            next,
+            "ok",
+            "2026-12-10T10:01:00Z",
+        );
+        assert!(more.continued);
+        assert_eq!(more.run, agent.run);
+        assert_eq!(proxy.run, "auto-20261210100000");
+        assert_eq!(agent.run, "claude-code:auto-20261210100000");
+        assert_eq!(run_name("run:claude-code:x"), "claude-code:x");
+        assert_eq!(run_name("run:proxy:x"), "x");
+        assert_eq!(
+            run_name("run:0a1b"),
+            "run:0a1b",
+            "an imported run's key is whole"
+        );
     }
 
     #[test]

@@ -302,8 +302,8 @@ against two of five looked like a regression and was not (p = 0.33).
 Runs need not wait for an export. `drsg serve` relays a model API under
 `/replay/`, and an agent whose base URL points there runs unchanged: it sends
 nothing it would not send in production, and each call it makes is folded into
-`<plane>_runs` as it is answered. Anthropic Messages, OpenAI Chat Completions
-and Gemini `generateContent` are read, streamed or not.
+`<plane>_runs` as it is answered. Anthropic Messages, OpenAI Chat Completions,
+OpenAI Responses and Gemini `generateContent` are read, streamed or not.
 
 ```console
 $ ANTHROPIC_BASE_URL=http://127.0.0.1:7700/replay/myrepo/replay/anthropic claude
@@ -331,6 +331,40 @@ a query-string credential in a base URL is mangled by most official SDKs, and
 an agent that sent a header only a test needs would no longer be the agent in
 production. `[replay.upstream]` moves a provider, to a local OpenAI-compatible
 server for instance.
+
+An agent that reports its own calls is recorded without moving its base URL.
+Each agent's runs carry its name as their `source`, and a live run continues
+only runs of the same source.
+
+| Agent | How | Source | Served by `replay`/`strict` |
+|---|---|---|---|
+| Claude Code | OTLP logs, `OTEL_LOG_RAW_API_BODIES=1` | `claude-code` | yes |
+| CodeBuddy Code | OTLP traces, `OTEL_LOG_RAW_API_BODIES=1` | `codebuddy` | no |
+| OpenCode (any AI SDK app) | OTLP traces, `experimental.openTelemetry` | `ai-sdk` | no |
+| pi | `integrations/pi/drsg-replay.ts` | `pi` | yes |
+| Codex | `replay import --from codex` on `CODEX_ROLLOUT_TRACE_ROOT` | `codex` | no |
+| CodeBuddy Code, pi | `replay import --from codebuddy` / `--from pi` | `codebuddy` / `pi` | no |
+
+Point an exporter at `http://127.0.0.1:7700/replay/<plane>/otlp`
+(`OTEL_EXPORTER_OTLP_ENDPOINT`): `/v1/logs` and `/v1/traces` take OTLP/HTTP in
+JSON or protobuf, gzipped or not, and what they refuse — a body cut at the
+agent's content limit, a threaded call whose start this server never saw — is
+answered as OTLP's `partial_success`, which the exporter reports. An answer is
+served only when what was recorded is the body a client received: Claude Code
+exports the response body, and pi's extension the provider's own stream
+events, which are assembled as the proxy assembles a relayed stream. CodeBuddy
+Code, the AI SDK, Codex and pi's session files keep the agent's account of an
+answer instead; those runs are compared and diverged like any other, but never
+replayed. pi's session files also lack the tool definitions, so a run imported
+from them keys on an empty tool list.
+
+Two limits come from the agents. CodeBuddy Code cuts an inline body at 60 KB,
+with no setting to raise it; record a long conversation with
+`OTEL_LOG_RAW_API_BODIES=file:<dir>` and `replay import --from codebuddy`.
+`opencode run` exits before its last span is exported, so the final call of
+every task is lost; record OpenCode through the proxy instead, by pointing its
+provider's `baseURL` at `/replay/<plane>/record/openai/v1` (or `…/anthropic`),
+which keeps every call, each with a body a replay can serve.
 
 ## Routes: where the graph stops being one repository
 

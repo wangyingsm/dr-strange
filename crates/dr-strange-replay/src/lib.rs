@@ -5,10 +5,13 @@
 //! branching is the model's jitter. This crate reads recorded runs, folds them
 //! into a `<name>_runs` plane, and answers what the tree says.
 
+pub mod ai_sdk;
 pub mod anthropic;
 pub mod canon;
 pub mod checks;
 pub mod claude_code;
+pub mod codebuddy;
+pub mod codex;
 pub mod compare;
 pub mod config;
 pub mod diverge;
@@ -17,9 +20,13 @@ pub mod fold;
 pub mod gemini;
 pub mod live;
 pub mod lookup;
+pub mod mirror;
 pub mod noise;
 pub mod openai;
+pub mod otlp;
 mod path;
+pub mod pi;
+pub mod responses;
 pub mod runs;
 pub mod sig;
 pub mod sse;

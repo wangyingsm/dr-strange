@@ -986,7 +986,10 @@ enum ReplayCmd {
     /// Importing the same export twice writes nothing new. Dry-run by default.
     Import {
         /// The export. For `claude-code`, the directory
-        /// `OTEL_LOG_RAW_API_BODIES=file:<dir>` wrote.
+        /// `OTEL_LOG_RAW_API_BODIES=file:<dir>` wrote, and likewise for
+        /// `codebuddy`; for `codex`, one bundle or the `CODEX_ROLLOUT_TRACE_ROOT`
+        /// directory holding them; for `pi`, one session file or a directory of
+        /// them, such as `~/.pi/agent/sessions`.
         path: PathBuf,
         /// What wrote it.
         #[arg(long, value_enum)]
@@ -1065,6 +1068,12 @@ enum ReplayCmd {
 enum RunFormatArg {
     /// Claude Code's raw API body export.
     ClaudeCode,
+    /// Codex's rollout-trace bundles.
+    Codex,
+    /// CodeBuddy Code's raw API body export.
+    Codebuddy,
+    /// pi's session files.
+    Pi,
 }
 
 #[cfg(feature = "replay")]
@@ -1072,6 +1081,9 @@ impl From<RunFormatArg> for commands::RunFormat {
     fn from(f: RunFormatArg) -> Self {
         match f {
             RunFormatArg::ClaudeCode => commands::RunFormat::ClaudeCode,
+            RunFormatArg::Codex => commands::RunFormat::Codex,
+            RunFormatArg::Codebuddy => commands::RunFormat::CodeBuddy,
+            RunFormatArg::Pi => commands::RunFormat::Pi,
         }
     }
 }

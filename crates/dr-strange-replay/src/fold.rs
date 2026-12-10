@@ -75,6 +75,14 @@ pub struct Source(&'static str);
 impl Source {
     /// Claude Code's raw API body export.
     pub const CLAUDE_CODE: Source = Source("claude-code");
+    /// Codex's rollout-trace bundles.
+    pub const CODEX: Source = Source("codex");
+    /// CodeBuddy Code's raw API bodies.
+    pub const CODEBUDDY: Source = Source("codebuddy");
+    /// The Vercel AI SDK's call spans: OpenCode, and any app on the SDK.
+    pub const AI_SDK: Source = Source("ai-sdk");
+    /// pi's session files.
+    pub const PI: Source = Source("pi");
     /// Calls recorded as they passed through `drsg serve`.
     pub const PROXY: Source = Source("proxy");
 
