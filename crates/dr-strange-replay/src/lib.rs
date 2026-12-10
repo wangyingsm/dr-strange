@@ -18,6 +18,7 @@ pub mod fold;
 pub mod gemini;
 pub mod live;
 pub mod lookup;
+pub mod mirror;
 pub mod noise;
 pub mod openai;
 pub mod otlp;
