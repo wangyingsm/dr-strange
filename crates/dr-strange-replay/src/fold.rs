@@ -75,6 +75,8 @@ pub struct Source(&'static str);
 impl Source {
     /// Claude Code's raw API body export.
     pub const CLAUDE_CODE: Source = Source("claude-code");
+    /// Codex's rollout-trace bundles.
+    pub const CODEX: Source = Source("codex");
     /// Calls recorded as they passed through `drsg serve`.
     pub const PROXY: Source = Source("proxy");
 
