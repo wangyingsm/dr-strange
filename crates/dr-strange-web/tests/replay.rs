@@ -869,4 +869,23 @@ async fn a_call_pi_pushes_is_recorded_whole_and_served_back() {
     assert_eq!(refused.status(), 422);
     let why = refused.json::<Value>().await.unwrap();
     assert!(why["error"].as_str().unwrap().contains("bedrock"), "{why}");
+
+    let not_json = client
+        .post(format!("{base}/replay/demo/pi/v1/calls"))
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_json.status(), 400);
+    let unreadable = post(
+        &client,
+        &format!("{base}/replay/demo/pi/v1/calls"),
+        &json!({"api": "anthropic-messages", "request": {"model": "m"},
+            "events": call["events"]}),
+    )
+    .await;
+    assert_eq!(unreadable.status(), 422, "a request with no messages");
+    let why = unreadable.json::<Value>().await.unwrap();
+    assert!(why["error"].as_str().unwrap().contains("messages"), "{why}");
 }
