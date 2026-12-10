@@ -148,14 +148,14 @@ fn exchange(
 }
 
 /// A conversation still open to a call that continues it.
-struct Open {
+pub(crate) struct Open {
     thread: usize,
     session: String,
     so_far: Vec<Message>,
 }
 
 /// Adds a call to the conversation of its session it continues, else to a new one.
-fn place(
+pub(crate) fn place(
     export: &mut Export,
     open: &mut Vec<Open>,
     session: &str,

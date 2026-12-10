@@ -25,6 +25,7 @@ pub mod noise;
 pub mod openai;
 pub mod otlp;
 mod path;
+pub mod pi;
 pub mod responses;
 pub mod runs;
 pub mod sig;

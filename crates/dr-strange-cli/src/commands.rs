@@ -4734,6 +4734,8 @@ pub enum RunFormat {
     Codex,
     /// CodeBuddy Code's raw API body export (`OTEL_LOG_RAW_API_BODIES=file:<dir>`).
     CodeBuddy,
+    /// pi's session files (`~/.pi/agent/sessions`).
+    Pi,
 }
 
 /// What `replay import` reads.
@@ -4758,7 +4760,7 @@ pub fn replay_import(
     out: &mut dyn Write,
 ) -> Result<()> {
     use dr_strange_replay::{
-        checks, claude_code, codebuddy, codex, fold, noise::Noise, sig::Signatures,
+        checks, claude_code, codebuddy, codex, fold, noise::Noise, pi, sig::Signatures,
     };
     let judges = checks::Checks::new(&import.config.check)?;
     let (export, source) = match import.format {
@@ -4782,6 +4784,13 @@ pub fn replay_import(
                 &Noise::none().with_rules(&import.config.normalise.replace)?,
             )?,
             fold::Source::CODEBUDDY,
+        ),
+        RunFormat::Pi => (
+            pi::read(
+                &import.path,
+                &Noise::none().with_rules(&import.config.normalise.replace)?,
+            )?,
+            fold::Source::PI,
         ),
     };
     let plane = fold::RunsPlane::of(code_plane);
@@ -5600,6 +5609,7 @@ mod tests {
             RunFormat::ClaudeCode,
             RunFormat::Codex,
             RunFormat::CodeBuddy,
+            RunFormat::Pi,
         ] {
             let import = RunImport {
                 path: PathBuf::from("/nonexistent/export"),
