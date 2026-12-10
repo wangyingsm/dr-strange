@@ -20,6 +20,7 @@ pub mod lookup;
 pub mod noise;
 pub mod openai;
 mod path;
+pub mod responses;
 pub mod runs;
 pub mod sig;
 pub mod sse;
