@@ -17,6 +17,7 @@ pub mod config;
 pub mod diverge;
 pub mod error;
 pub mod fold;
+pub mod forget;
 pub mod gemini;
 pub mod live;
 pub mod lookup;

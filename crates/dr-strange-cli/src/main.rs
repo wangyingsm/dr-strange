@@ -1060,6 +1060,22 @@ enum ReplayCmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Forget runs: each one's own hops and its `Run`, and every message on
+    /// its path no other run reaches. What other runs share is kept.
+    /// Dry-run by default.
+    Forget {
+        /// The runs, by the name `runs` lists or by key.
+        #[arg(required = true)]
+        runs: Vec<String>,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Delete them (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 /// What wrote the export `replay import` reads.
@@ -2373,6 +2389,10 @@ fn run_replay(
         ReplayCmd::Check { plane, apply } => {
             let db = commands::open(db_path, cfg)?;
             commands::replay_check(&db, &plane, &cfg.replay, apply, out)
+        }
+        ReplayCmd::Forget { runs, plane, apply } => {
+            let db = commands::open(db_path, cfg)?;
+            commands::replay_forget(&db, &plane, &runs, apply, out)
         }
     }
 }

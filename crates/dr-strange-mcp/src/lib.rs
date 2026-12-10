@@ -862,6 +862,7 @@ planed!(
     DivergeReq,
     Digest,
     FathomReq,
+    ForgetReq,
     GetNode,
     HistoryReq,
     Hybrid,
@@ -1606,6 +1607,20 @@ struct DivergeReq {
     plane: String,
     /// A task key from `runs`, or text the task contains.
     task: String,
+}
+
+/// `forget`'s request: which runs plane, which runs, and whether to delete.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct ForgetReq {
+    /// The code plane, or the runs plane beside it — naming `myrepo` reads
+    /// `myrepo_runs`.
+    #[serde(default = "default_plane")]
+    plane: String,
+    /// The runs, by the name `runs` lists or by key.
+    runs: Vec<String>,
+    /// Delete them; without it, only report what would go.
+    #[serde(default)]
+    apply: bool,
 }
 
 /// `snippet`'s request: one symbol's source.
@@ -2485,6 +2500,19 @@ fn diverge_logic(db: &Database, req: DivergeReq) -> AnyResult<Value> {
     Ok(Value::String(dr_strange_replay::diverge::diverge(
         &plane, &req.task,
     )?))
+}
+
+/// `forget`: runs removed, what other runs share kept.
+fn forget_logic(db: &Database, req: ForgetReq) -> AnyResult<Value> {
+    use dr_strange_replay::fold::{Mode, RunsPlane};
+    let plane = RunsPlane::named(&req.plane);
+    let mode = if req.apply {
+        Mode::Apply
+    } else {
+        Mode::Preview
+    };
+    let forgotten = dr_strange_replay::forget::forget(db, &plane, &req.runs, mode)?;
+    Ok(Value::String(forgotten.render(&plane)))
 }
 
 /// `compare`: two sets of runs against each other.
@@ -4101,6 +4129,19 @@ impl DrStrange {
         Parameters(req): Parameters<CompareReq>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.run_in("compare", req, compare_logic).await
+    }
+
+    #[tool(description = "Remove recorded runs from a runs plane, named as \
+        `runs` lists them or by key. Each run's own hops and its `Run` go, and \
+        so does every message on its path that no other run reaches; the task, \
+        environment and messages other runs share are kept. Without `apply` it \
+        only reports what would go: how many hops and nodes, and how many \
+        shared nodes stay. Names that match no run are listed.")]
+    async fn forget(
+        &self,
+        Parameters(req): Parameters<ForgetReq>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_in("forget", req, forget_logic).await
     }
 
     #[tool(description = "Source text — use this instead of `cat`, `sed -n` or \
@@ -6537,6 +6578,49 @@ mod runs_tests {
         let bad = from_value(jval!({"plane": "repo", "a": "fast"})).unwrap();
         let err = compare_logic(&imported(), bad).unwrap_err().to_string();
         assert!(err.contains("`fast`"), "{err}");
+    }
+
+    #[test]
+    fn forget_reports_first_and_removes_only_with_apply() {
+        let db = imported();
+        let run = db
+            .plane("repo_runs")
+            .unwrap()
+            .query()
+            .scan_label("Run")
+            .nodes()
+            .unwrap()[0]
+            .external_key
+            .clone()
+            .unwrap();
+        let text = |v: Value| match v {
+            Value::String(out) => out,
+            other => panic!("{other:?}"),
+        };
+        let dry = text(
+            forget_logic(
+                &db,
+                from_value(jval!({"plane": "repo", "runs": [run]})).unwrap(),
+            )
+            .unwrap(),
+        );
+        assert!(dry.starts_with("would forget 1 run(s)"), "{dry}");
+        let done = text(
+            forget_logic(
+                &db,
+                from_value(jval!({"plane": "repo", "runs": [run], "apply": true})).unwrap(),
+            )
+            .unwrap(),
+        );
+        assert!(done.starts_with("forgot 1 run(s)"), "{done}");
+        let again = text(
+            forget_logic(
+                &db,
+                from_value(jval!({"plane": "repo", "runs": [run], "apply": true})).unwrap(),
+            )
+            .unwrap(),
+        );
+        assert!(again.contains("no run named"), "{again}");
     }
 
     #[test]
