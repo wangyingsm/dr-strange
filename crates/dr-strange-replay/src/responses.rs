@@ -6,6 +6,10 @@
 //! `output` alike, so an answer and the next request's copy of it key the same.
 //! `instructions` and the leading `system`/`developer` items are the system
 //! prompt. Reasoning items are dropped, as thinking is in the other formats.
+//!
+//! Codex sends two items the public API does not document: `additional_tools`,
+//! whose tools join the request's own, and `configuration_update`, a sampling
+//! setting, dropped as the other formats' settings are not keyed either.
 
 use serde_json::Value;
 
@@ -29,16 +33,17 @@ pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request
     if let Some(text) = body.get("instructions").and_then(Value::as_str) {
         system_blocks.extend(noise.clean(text).map(|t| Block::text(&t)));
     }
-    for item in &items[..leading] {
+    for item in items[..leading].iter().filter(|i| !is_tools(i)) {
         system_blocks.extend(content(item.get("content").unwrap_or(&Value::Null), noise)?);
     }
     let system_rules = noise.take_fired();
     let (messages, rules) = messages(&items[leading..], ids, noise)?;
-    let mut tools: Vec<String> = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|tools| tools.iter().map(sorted_json).collect())
-        .unwrap_or_default();
+    let mut tools: Vec<String> = std::iter::once(body)
+        .chain(items.iter().filter(|i| is_tools(i)))
+        .filter_map(|v| v.get("tools").and_then(Value::as_array))
+        .flatten()
+        .map(sorted_json)
+        .collect();
     tools.sort();
     Ok(Request {
         model: str_field(body, "model"),
@@ -197,8 +202,22 @@ fn part(item: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Part> {
                 )],
             })
         }
-        "reasoning" => Part::Dropped,
-        other => Part::Assistant(vec![Block::other(other, item)]),
+        "reasoning" | "configuration_update" => Part::Dropped,
+        "additional_tools" => Part::Dropped,
+        other => {
+            let block = Block::other(other, item);
+            match item.get("role").and_then(Value::as_str) {
+                Some("user") => Part::Alone(Message {
+                    role: Role::User,
+                    blocks: vec![block],
+                }),
+                Some("system" | "developer") => Part::Alone(Message {
+                    role: Role::System,
+                    blocks: vec![block],
+                }),
+                _ => Part::Assistant(vec![block]),
+            }
+        }
     })
 }
 
@@ -212,13 +231,19 @@ fn call(item: &Value, ids: &mut CallIds, input: &Value, noise: &Noise) -> Result
 }
 
 fn is_system(item: &Value) -> bool {
-    matches!(
-        item.get("type").and_then(Value::as_str),
-        None | Some("message")
-    ) && matches!(
-        item.get("role").and_then(Value::as_str),
-        Some("system" | "developer")
-    )
+    is_tools(item)
+        || matches!(
+            item.get("type").and_then(Value::as_str),
+            None | Some("message")
+        ) && matches!(
+            item.get("role").and_then(Value::as_str),
+            Some("system" | "developer")
+        )
+}
+
+/// Codex's item that carries tools inside the input.
+fn is_tools(item: &Value) -> bool {
+    item.get("type").and_then(Value::as_str) == Some("additional_tools")
 }
 
 /// A `content` field — a string, an array of parts, or null — as blocks.
@@ -400,6 +425,38 @@ mod tests {
             "the search call opens the assistant turn"
         );
         assert!(matches!(&r.messages[1].blocks[1], Block::Other { kind, .. } if kind == "refusal"));
+    }
+
+    #[test]
+    fn codex_tools_in_the_input_are_tools_and_its_settings_are_dropped() {
+        let r = read(json!({"input": [
+            {"type": "additional_tools", "role": "developer",
+                "tools": [{"type": "namespace", "name": "functions"}]},
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "rules"}]},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+            {"type": "configuration_update", "reasoning": "{\"effort\":\"low\"}"},
+            {"type": "additional_tools", "role": "developer",
+                "tools": [{"type": "namespace", "name": "clock"}]}
+        ], "tools": [{"type": "function", "name": "a"}]}));
+        assert_eq!(r.tools.len(), 3);
+        assert!(r.tools[1].contains("clock"), "{:?}", r.tools);
+        assert_eq!(r.system.unwrap().blocks, [Block::text("rules")]);
+        assert_eq!(
+            r.messages.len(),
+            1,
+            "the settings and the later tools are not messages"
+        );
+    }
+
+    #[test]
+    fn an_unknown_item_with_a_role_keeps_it() {
+        let r = read(json!({"input": [
+            {"role": "user", "content": "a"},
+            {"type": "context_note", "role": "developer", "note": "x"},
+            {"type": "attachment", "role": "user", "file": "y"}
+        ]}));
+        let roles: Vec<Role> = r.messages.iter().map(|m| m.role).collect();
+        assert_eq!(roles, [Role::User, Role::System, Role::User]);
     }
 
     #[test]
