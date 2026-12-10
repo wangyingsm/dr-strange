@@ -14,6 +14,7 @@
 //! (no DNS rebinding) and no `Origin`. Keys are forwarded, never recorded:
 //! only bodies reach the plane.
 
+use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,8 +35,10 @@ use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
 use dr_strange_replay::lookup::{self, Ask, Lookup, Miss};
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::sig::Signatures;
-use dr_strange_replay::{claude_code, wire};
+use dr_strange_replay::{claude_code, sse, wire};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 
 use crate::server::AppState;
 
@@ -79,6 +82,8 @@ impl Relay {
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(600);
 /// The largest answer relayed.
 const MAX_ANSWER: u64 = 64 * 1024 * 1024;
+/// Chunks of a live stream held between the provider and a slow caller.
+const STREAM_BUFFER: usize = 64;
 /// Request headers a provider needs; nothing else is forwarded.
 const FORWARDED: &[&str] = &[
     "authorization",
@@ -279,144 +284,223 @@ async fn relay(
     }
 }
 
+/// What a call is answered with: one body, or a stream still arriving.
+enum Reply {
+    Whole(Outgoing),
+    Stream {
+        head: Outgoing,
+        chunks: mpsc::Receiver<std::io::Result<Bytes>>,
+    },
+}
+
+impl IntoResponse for Reply {
+    fn into_response(self) -> Response {
+        match self {
+            Reply::Whole(out) => out.into_response(),
+            Reply::Stream { mut head, chunks } => {
+                head.body.clear();
+                let mut response = head.into_response();
+                *response.body_mut() = Body::from_stream(ReceiverStream::new(chunks));
+                response
+            }
+        }
+    }
+}
+
 /// Answers one call: from the plane, from the model, or with a refusal.
-fn answer(state: &AppState, call: &Incoming) -> Outgoing {
+fn answer(state: &Arc<AppState>, call: &Incoming) -> Reply {
     let relay = &state.relay;
     let Some(model) = recordable(call) else {
-        return forward(relay, call).unwrap_or_else(|e| e);
+        return Reply::Whole(forward(relay, call).unwrap_or_else(|e| e));
     };
-    if streams(call) {
-        return forward(relay, call).unwrap_or_else(|e| e);
-    }
     let Ok(body) = serde_json::from_slice::<Value>(&call.body) else {
-        return error(
+        let bad = error(
             call.format,
             StatusCode::BAD_REQUEST,
             "the request body is not JSON",
         );
+        return Reply::Whole(bad);
     };
     let noise = match noise(&relay.options.config) {
         Ok(n) => n,
         Err(e) => {
-            return error(
+            return Reply::Whole(error(
                 call.format,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &e.to_string(),
-            );
+            ));
         }
     };
     let mut ids = CallIds::default();
     let mut request = match call.format.request(&body, &mut ids, &noise) {
         Ok(r) => r,
-        Err(e) => return error(call.format, StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => return Reply::Whole(error(call.format, StatusCode::BAD_REQUEST, &e.to_string())),
     };
     if request.model.is_none() {
         request.model = model;
     }
     let (db, plane) = runs_plane(state, &call.plane);
+    let streamed = streams(call, &body);
+    let mut recorded = Recorded {
+        db,
+        plane,
+        request,
+        ids,
+        noise,
+        format: call.format,
+        route: call.plane.clone(),
+        served: Served::Live,
+    };
+    if call.policy != Policy::Record {
+        match replayed(&recorded, call) {
+            Ok(Some(raw)) => {
+                recorded.served = Served::Replay;
+                let run = record(state, &recorded, raw.as_bytes());
+                let mut headers = told(run.as_deref(), Served::Replay);
+                let body = match (streamed, serde_json::from_str::<Value>(&raw)) {
+                    (Some(sse), Ok(whole)) => {
+                        headers.push(content_type(call.format, Some(sse)));
+                        sse::playback(call.format, &whole, sse).into_bytes()
+                    }
+                    _ => {
+                        headers.push(content_type(call.format, None));
+                        raw.into_bytes()
+                    }
+                };
+                return Reply::Whole(Outgoing {
+                    status: StatusCode::OK,
+                    headers,
+                    body,
+                });
+            }
+            Ok(None) => {}
+            Err(refusal) => return Reply::Whole(refusal),
+        }
+    }
+    if streamed.is_some() {
+        return match stream(state, call, recorded) {
+            Ok(reply) => reply,
+            Err(failed) => Reply::Whole(failed),
+        };
+    }
+    let mut out = match forward(relay, call) {
+        Ok(out) => out,
+        Err(failed) => return Reply::Whole(failed),
+    };
+    if out.status.is_success() {
+        let run = record(state, &recorded, &out.body);
+        out.headers.extend(told(run.as_deref(), Served::Live));
+    }
+    Reply::Whole(out)
+}
+
+/// The recorded answer to serve, `None` to ask the model, or a strict refusal.
+fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<String>, Outgoing> {
     let pin = match &call.policy {
         Policy::Pin(run) => Some(run.as_str()),
         _ => None,
     };
-    if call.policy != Policy::Record {
-        let ask = Ask {
-            plane: &plane,
-            format: call.format,
-            pin,
-        };
-        match lookup::lookup(&db, &ask, &request) {
-            Ok(Lookup::Hit(hit)) => {
-                let raw = hit.raw.into_bytes();
-                let run = record(
-                    state,
-                    call,
-                    &Recorded {
-                        db: &db,
-                        plane: &plane,
-                        request: &request,
-                        ids,
-                        noise: &noise,
-                        raw: &raw,
-                        served: Served::Replay,
-                    },
-                );
-                return Outgoing {
-                    status: StatusCode::OK,
-                    headers: told(run.as_deref(), Served::Replay),
-                    body: raw,
-                };
-            }
-            Ok(Lookup::Miss(miss)) if call.policy == Policy::Strict => {
-                return refused(call.format, &miss);
-            }
-            Ok(Lookup::Miss(_)) => {}
-            Err(e) => {
-                return error(
-                    call.format,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &e.to_string(),
-                );
-            }
-        }
-    }
-    let mut out = match forward(relay, call) {
-        Ok(out) => out,
-        Err(failed) => return failed,
+    let ask = Ask {
+        plane: &r.plane,
+        format: call.format,
+        pin,
     };
-    if out.status.is_success() {
-        let run = record(
-            state,
-            call,
-            &Recorded {
-                db: &db,
-                plane: &plane,
-                request: &request,
-                ids,
-                noise: &noise,
-                raw: &out.body,
-                served: Served::Live,
-            },
-        );
-        out.headers.extend(told(run.as_deref(), Served::Live));
+    match lookup::lookup(&r.db, &ask, &r.request) {
+        Ok(Lookup::Hit(hit)) => Ok(Some(hit.raw)),
+        Ok(Lookup::Miss(miss)) if call.policy == Policy::Strict => Err(refused(call.format, &miss)),
+        Ok(Lookup::Miss(_)) => Ok(None),
+        Err(e) => Err(error(
+            call.format,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &e.to_string(),
+        )),
     }
-    out
 }
 
-/// One answer to fold, and where.
-struct Recorded<'a> {
-    db: &'a Database,
-    plane: &'a RunsPlane,
-    request: &'a wire::Request,
+/// Relays a live stream to the caller as it arrives, keeping a copy, and
+/// records what it adds up to once it ends. A stream the caller abandons, or
+/// one that ends in an error, is not recorded.
+fn stream(state: &Arc<AppState>, call: &Incoming, recorded: Recorded) -> Result<Reply, Outgoing> {
+    let mut response = send(&state.relay, call)?;
+    let mut head = head(&response);
+    if !head.status.is_success() {
+        head.body = read_whole(call.format, &mut response)?;
+        return Ok(Reply::Whole(head));
+    }
+    head.headers.extend(told(None, Served::Live));
+    let (tx, rx) = mpsc::channel(STREAM_BUFFER);
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut reader = response.body_mut().as_reader();
+        let mut kept = Vec::new();
+        let mut chunk = vec![0; 16 * 1024];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    kept.extend_from_slice(&chunk[..n]);
+                    if tx
+                        .blocking_send(Ok(Bytes::copy_from_slice(&chunk[..n])))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(e));
+                    return;
+                }
+            }
+        }
+        drop(tx);
+        match sse::assemble(recorded.format, &kept) {
+            Ok(whole) => {
+                record(&state, &recorded, whole.to_string().as_bytes());
+            }
+            Err(e) => {
+                tracing::warn!(plane = %recorded.route, error = %e, "a relayed stream was not recorded");
+            }
+        }
+    });
+    Ok(Reply::Stream { head, chunks: rx })
+}
+
+/// One call's answer to fold, and everything needed to fold it.
+struct Recorded {
+    db: Arc<Database>,
+    plane: RunsPlane,
+    request: wire::Request,
     ids: CallIds,
-    noise: &'a Noise,
-    raw: &'a [u8],
+    noise: Noise,
+    format: Format,
+    route: String,
     served: Served,
 }
 
 /// Folds an answer into its run; a failure is logged, never the caller's.
-fn record(state: &AppState, call: &Incoming, r: &Recorded<'_>) -> Option<String> {
+fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
     let mut ids = r.ids.clone();
     let folded = (|| -> anyhow::Result<String> {
-        let body: Value = serde_json::from_slice(r.raw)?;
-        let response = call.format.response(&body, &mut ids, r.noise)?;
-        let raw = String::from_utf8_lossy(r.raw);
+        let body: Value = serde_json::from_slice(raw)?;
+        let response = r.format.response(&body, &mut ids, &r.noise)?;
+        let raw = String::from_utf8_lossy(raw);
         let signatures = Signatures::new(state.relay.options.config.signature.clone());
-        let declared = state.relay.declared(&call.plane);
+        let declared = state.relay.declared(&r.route);
         let rules = r.noise.fingerprint();
         let recorder = Recorder {
-            plane: r.plane,
+            plane: &r.plane,
             declared: declared.as_deref(),
             signatures: &signatures,
             rules: rules.as_deref(),
         };
         let at = dr_strange_core::time::epoch_ms_to_rfc3339(now_ms());
-        let request_id = call.format.response_id(&body).unwrap_or_default();
+        let request_id = r.format.response_id(&body).unwrap_or_default();
         let done = live::append(
-            r.db,
+            &r.db,
             &recorder,
             &Call {
-                format: call.format,
-                request: r.request,
+                format: r.format,
+                request: &r.request,
                 response: &response,
                 raw: &raw,
                 request_id: &request_id,
@@ -429,10 +513,20 @@ fn record(state: &AppState, call: &Incoming, r: &Recorded<'_>) -> Option<String>
     match folded {
         Ok(run) => Some(run),
         Err(e) => {
-            tracing::warn!(plane = %call.plane, error = %e, "a relayed call was not recorded");
+            tracing::warn!(plane = %r.route, error = %e, "a relayed call was not recorded");
             None
         }
     }
+}
+
+/// The `content-type` of an answer: JSON, or a stream (`Some(sse)`), which
+/// for Gemini without `alt=sse` is a JSON array.
+fn content_type(format: Format, stream: Option<bool>) -> (HeaderName, HeaderValue) {
+    let value = match (format, stream) {
+        (Format::Gemini, Some(false)) | (_, None) => "application/json",
+        _ => "text/event-stream",
+    };
+    (header::CONTENT_TYPE, HeaderValue::from_static(value))
 }
 
 /// The headers saying where an answer came from and which run it joined.
@@ -467,14 +561,16 @@ fn recordable(call: &Incoming) -> Option<Option<String>> {
     }
 }
 
-/// Whether the call asks for a stream of events rather than one body.
-fn streams(call: &Incoming) -> bool {
+/// Whether the call asks for a stream: `None` for one body, `Some(sse)` for a
+/// stream, `sse` false only for Gemini's plain JSON-array stream.
+fn streams(call: &Incoming, body: &Value) -> Option<bool> {
     match call.format {
-        Format::Gemini => call.rest.ends_with(":streamGenerateContent"),
-        _ => serde_json::from_slice::<Value>(&call.body)
-            .ok()
-            .and_then(|b| b.get("stream").and_then(Value::as_bool))
-            .unwrap_or(false),
+        Format::Gemini => call.rest.ends_with(":streamGenerateContent").then(|| {
+            call.query
+                .as_deref()
+                .is_some_and(|q| q.split('&').any(|p| p == "alt=sse"))
+        }),
+        _ => (body.get("stream").and_then(Value::as_bool) == Some(true)).then_some(true),
     }
 }
 
@@ -499,6 +595,14 @@ fn runs_plane(state: &AppState, name: &str) -> (Arc<Database>, RunsPlane) {
 
 /// Sends the call to its provider and relays what comes back, whatever it is.
 fn forward(relay: &Relay, call: &Incoming) -> Result<Outgoing, Outgoing> {
+    let mut response = send(relay, call)?;
+    let mut out = head(&response);
+    out.body = read_whole(call.format, &mut response)?;
+    Ok(out)
+}
+
+/// Sends the call to its provider, the named headers only.
+fn send(relay: &Relay, call: &Incoming) -> Result<ureq::http::Response<ureq::Body>, Outgoing> {
     let upstream = &relay.options.config.upstream;
     let base = match call.format {
         Format::Anthropic => &upstream.anthropic,
@@ -536,12 +640,16 @@ fn forward(relay: &Relay, call: &Incoming) -> Result<Outgoing, Outgoing> {
     let request = request
         .body(call.body.to_vec())
         .map_err(|e| unreachable(e.to_string()))?;
-    let mut response = agent.run(request).map_err(|e| {
+    agent.run(request).map_err(|e| {
         unreachable(format!(
             "{} did not answer: {e}",
             parsed.host_str().unwrap_or_default()
         ))
-    })?;
+    })
+}
+
+/// A provider's status and the headers relayed back, with no body yet.
+fn head(response: &ureq::http::Response<ureq::Body>) -> Outgoing {
     let status =
         StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut headers = Vec::new();
@@ -552,17 +660,29 @@ fn forward(relay: &Relay, call: &Incoming) -> Result<Outgoing, Outgoing> {
             }
         }
     }
-    let body = response
+    Outgoing {
+        status,
+        headers,
+        body: Vec::new(),
+    }
+}
+
+fn read_whole(
+    format: Format,
+    response: &mut ureq::http::Response<ureq::Body>,
+) -> Result<Vec<u8>, Outgoing> {
+    response
         .body_mut()
         .with_config()
         .limit(MAX_ANSWER)
         .read_to_vec()
-        .map_err(|e| unreachable(format!("reading the answer: {e}")))?;
-    Ok(Outgoing {
-        status,
-        headers,
-        body,
-    })
+        .map_err(|e| {
+            error(
+                format,
+                StatusCode::BAD_GATEWAY,
+                &format!("reading the answer: {e}"),
+            )
+        })
 }
 
 /// A strict replay's refusal, naming what was recorded where the call left it.

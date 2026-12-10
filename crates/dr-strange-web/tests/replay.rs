@@ -29,6 +29,11 @@ impl Seen {
 
 /// A provider that answers every request with `answer` and keeps what it saw.
 fn stub(answer: Value) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    stub_raw("application/json", answer.to_string())
+}
+
+/// A provider that answers every request with `body` as `content_type`.
+fn stub_raw(content_type: &'static str, body: String) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -54,17 +59,16 @@ fn stub(answer: Value) -> (String, Arc<Mutex<Vec<Seen>>>) {
                 }
                 headers.push((name, value.trim().to_string()));
             }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
+            let mut request = vec![0; length];
+            reader.read_exact(&mut request).unwrap();
             log.lock().unwrap().push(Seen {
                 line: line.trim_end().to_string(),
                 headers,
             });
-            let text = answer.to_string();
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-request-id: up-1\r\nset-cookie: s=1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
-                text.len()
+                "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nx-request-id: up-1\r\nset-cookie: s=1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
             )
             .unwrap();
         }
@@ -86,6 +90,7 @@ fn serve(upstream: &str) -> (String, Arc<Database>) {
     let mut config = Config::default();
     config.upstream.openai = upstream.to_string();
     config.upstream.anthropic = upstream.to_string();
+    config.upstream.gemini = upstream.to_string();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let opts = dr_strange_web::ServeOptions {
@@ -337,4 +342,156 @@ async fn a_call_no_format_reads_is_relayed_and_not_recorded() {
         seen.lock().unwrap()[0].line,
         "GET /v1/models?limit=2 HTTP/1.1"
     );
+}
+
+/// An Anthropic stream: text in two deltas, then the stop.
+fn anthropic_stream() -> String {
+    let events = [
+        (
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_s", "type": "message",
+            "role": "assistant", "model": "m", "content": [], "stop_reason": null,
+            "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "text", "text": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "text_delta", "text": "Hello, "}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "text_delta", "text": "world."}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"output_tokens": 4}}),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ];
+    events
+        .iter()
+        .map(|(name, data)| format!("event: {name}\ndata: {data}\n\n"))
+        .collect()
+}
+
+/// Retries `url` until the plane answers it, for a recording that lands just
+/// after the stream it records has reached the caller.
+async fn once_recorded(client: &reqwest::Client, url: &str, body: &Value) -> reqwest::Response {
+    for _ in 0..80 {
+        let r = post(client, url, body).await;
+        if r.status() == 200 {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the stream was never recorded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_stream_is_relayed_as_sent_and_replayed_whole_or_streamed() {
+    let sent = anthropic_stream();
+    let (upstream, seen) = stub_raw("text/event-stream", sent.clone());
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/anthropic/v1/messages");
+    let ask = |stream: bool| {
+        json!({"model": "m", "max_tokens": 9, "stream": stream,
+        "messages": [{"role": "user", "content": "greet"}]})
+    };
+
+    let live = post(&client, &url("record"), &ask(true)).await;
+    assert_eq!(
+        header(&live, "content-type").as_deref(),
+        Some("text/event-stream")
+    );
+    assert_eq!(header(&live, "x-drsg-served").as_deref(), Some("live"));
+    assert_eq!(
+        live.text().await.unwrap(),
+        sent,
+        "a live stream reaches the caller untouched"
+    );
+
+    let whole = once_recorded(&client, &url("strict"), &ask(false)).await;
+    assert_eq!(
+        header(&whole, "content-type").as_deref(),
+        Some("application/json")
+    );
+    let body = whole.json::<Value>().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "Hello, world.");
+    assert_eq!(body["usage"]["output_tokens"], 4);
+
+    let streamed = post(&client, &url("strict"), &ask(true)).await;
+    assert_eq!(
+        header(&streamed, "content-type").as_deref(),
+        Some("text/event-stream")
+    );
+    let text = streamed.text().await.unwrap();
+    assert!(text.starts_with("event: message_start"), "{text}");
+    assert!(text.contains("Hello, world."), "{text}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "both replays came from the plane"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gemini_answer_replays_as_events_or_as_an_array() {
+    let (upstream, seen) = stub(
+        json!({"responseId": "r1", "modelVersion": "g-1", "candidates": [
+        {"content": {"role": "model", "parts": [{"text": "hi"}]}, "finishReason": "STOP"}]}),
+    );
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let ask = json!({"contents": [{"role": "user", "parts": [{"text": "hello"}]}]});
+    let path = format!("{base}/replay/demo/replay/gemini/v1beta/models/g-1");
+
+    let live = post(
+        &client,
+        &format!("{path}:generateContent?key=AIza-test"),
+        &ask,
+    )
+    .await;
+    assert_eq!(header(&live, "x-drsg-served").as_deref(), Some("live"));
+    assert_eq!(
+        seen.lock().unwrap()[0].line,
+        "POST /v1beta/models/g-1:generateContent?key=AIza-test HTTP/1.1"
+    );
+
+    let events = post(
+        &client,
+        &format!("{path}:streamGenerateContent?alt=sse&key=AIza-test"),
+        &ask,
+    )
+    .await;
+    assert_eq!(header(&events, "x-drsg-served").as_deref(), Some("replay"));
+    assert_eq!(
+        header(&events, "content-type").as_deref(),
+        Some("text/event-stream")
+    );
+    assert!(events.text().await.unwrap().starts_with("data: {"));
+    let array = post(&client, &format!("{path}:streamGenerateContent"), &ask).await;
+    assert_eq!(
+        header(&array, "content-type").as_deref(),
+        Some("application/json")
+    );
+    let chunks = array.json::<Value>().await.unwrap();
+    assert_eq!(
+        chunks[0]["candidates"][0]["content"]["parts"][0]["text"],
+        "hi"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
