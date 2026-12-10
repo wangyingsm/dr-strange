@@ -16,7 +16,7 @@
 
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ahash::AHashMap;
@@ -33,6 +33,7 @@ use dr_strange_replay::config::Config;
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
 use dr_strange_replay::lookup::{self, Ask, Lookup, Miss};
+use dr_strange_replay::mirror::Mirror;
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::sig::Signatures;
 use dr_strange_replay::{claude_code, sse, wire};
@@ -53,9 +54,10 @@ pub struct ReplayOptions {
 
 /// What the replay routes share: their options and the run each plane is told.
 pub(crate) struct Relay {
-    options: ReplayOptions,
+    pub(crate) options: ReplayOptions,
     network: Network,
     declared: Mutex<AHashMap<String, String>>,
+    mirrors: Mutex<AHashMap<String, Mirror>>,
 }
 
 impl Relay {
@@ -66,10 +68,18 @@ impl Relay {
             network: Network::resolve(&options.network)?,
             options,
             declared: Mutex::new(AHashMap::new()),
+            mirrors: Mutex::new(AHashMap::new()),
         })
     }
 
-    fn declared(&self, plane: &str) -> Option<String> {
+    /// The OTLP routes' mirrors, one per plane named.
+    pub(crate) fn mirrors(&self) -> MutexGuard<'_, AHashMap<String, Mirror>> {
+        self.mirrors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn declared(&self, plane: &str) -> Option<String> {
         self.declared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -108,6 +118,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/replay/{plane}/run/", post(clear))
         .route("/replay/{plane}/run/{name}", post(declare))
         .route("/replay/{plane}/{policy}/{format}/{*rest}", any(relay))
+        .merge(crate::mirror::router())
 }
 
 /// How a call is answered.
@@ -168,7 +179,7 @@ async fn clear(
 }
 
 /// Refuses a peer off loopback, a non-loopback `Host`, and any browser page.
-fn guard(request: &Request) -> Result<(), &'static str> {
+pub(crate) fn guard(request: &Request) -> Result<(), &'static str> {
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -190,7 +201,7 @@ fn guard(request: &Request) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn refuse(why: &str) -> Response {
+pub(crate) fn refuse(why: &str) -> Response {
     (StatusCode::FORBIDDEN, why.to_string()).into_response()
 }
 
@@ -577,13 +588,13 @@ fn streams(call: &Incoming, body: &Value) -> Option<bool> {
 }
 
 /// The `[replay.normalise]` rules on top of the built-in ones.
-fn noise(config: &Config) -> dr_strange_replay::Result<Noise> {
+pub(crate) fn noise(config: &Config) -> dr_strange_replay::Result<Noise> {
     claude_code::noise()?.with_rules(&config.normalise.replace)
 }
 
 /// The database and plane a route's runs live in: beside the code plane it
 /// names, wherever that is served from; the host's own database otherwise.
-fn runs_plane(state: &AppState, name: &str) -> (Arc<Database>, RunsPlane) {
+pub(crate) fn runs_plane(state: &AppState, name: &str) -> (Arc<Database>, RunsPlane) {
     let runs = RunsPlane::named(name);
     if let Ok(serving) = state.instance.serving(runs.as_str()) {
         return (serving.db, RunsPlane::named(&serving.plane));

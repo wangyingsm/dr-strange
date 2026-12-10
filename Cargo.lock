@@ -1387,6 +1387,7 @@ dependencies = [
  "dr-strange-parser",
  "dr-strange-replay",
  "ego-tree",
+ "flate2",
  "futures-util",
  "libc",
  "mime_guess",

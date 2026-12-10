@@ -529,3 +529,205 @@ async fn a_responses_stream_is_recorded_and_replayed_whole_or_streamed() {
         "both replays came from the plane"
     );
 }
+
+/// One OTLP/JSON log record of a Claude Code body event.
+fn body_event(name: &str, attributes: &[(&str, Value)]) -> Value {
+    let attributes: Vec<Value> = std::iter::once(("event.name", json!(name)))
+        .chain(attributes.iter().cloned())
+        .map(|(key, value)| json!({"key": key, "value": {"stringValue": value.as_str().map_or_else(|| value.to_string(), str::to_string)}}))
+        .collect();
+    json!({"timeUnixNano": "1765400000000000000", "attributes": attributes})
+}
+
+fn logs_export(records: Vec<Value>) -> Value {
+    json!({"resourceLogs": [{"resource": {"attributes": [
+        {"key": "service.name", "value": {"stringValue": "claude-code"}}]},
+        "scopeLogs": [{"scope": {"name": "com.anthropic.claude_code.events"},
+            "logRecords": records}]}]})
+}
+
+/// The live runs a source recorded, and how many calls each holds.
+fn live_runs(db: &Database, source: &str) -> Vec<(String, i64)> {
+    let Ok(plane) = db.plane("demo_runs") else {
+        return Vec::new();
+    };
+    plane
+        .query()
+        .scan_label("Run")
+        .nodes()
+        .unwrap()
+        .into_iter()
+        .filter(|r| {
+            r.external_key
+                .as_deref()
+                .is_some_and(|k| k.starts_with(&format!("run:{source}:")))
+        })
+        .map(|r| {
+            let calls = match r.properties.get("calls").map(|p| &p.value) {
+                Some(PropValue::Int(n)) => *n,
+                _ => 0,
+            };
+            (r.external_key.unwrap(), calls)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_code_body_events_become_runs_across_batches_and_encodings() {
+    let (base, db) = serve("http://127.0.0.1:9");
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = format!("{base}/replay/demo/otlp/v1/logs");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dr-strange-replay/tests/fixtures/claude-code");
+    let index = std::fs::read_to_string(dir.join("index.jsonl")).unwrap();
+    let file = |name: &Value| std::fs::read_to_string(dir.join(name.as_str().unwrap())).unwrap();
+    let mut requests = Vec::new();
+    let mut responses = Vec::new();
+    for (n, line) in index.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        let id = json!(format!("body-{n}"));
+        requests.push(body_event(
+            "api_request_body",
+            &[
+                ("request_body_id", id.clone()),
+                ("body", json!(file(&entry["request_file"]))),
+            ],
+        ));
+        responses.push(body_event(
+            "claude_code.api_response_body",
+            &[
+                ("request_body_id", id),
+                ("request_id", entry["request_id"].clone()),
+                ("message.id", entry["message_id"].clone()),
+                ("body", json!(file(&entry["response_file"]))),
+            ],
+        ));
+    }
+    let calls = requests.len();
+
+    let first = client
+        .post(&url)
+        .json(&logs_export(requests))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    assert_eq!(first.json::<Value>().await.unwrap(), json!({}));
+    assert!(
+        live_runs(&db, "claude-code").is_empty(),
+        "requests alone wait"
+    );
+
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(logs_export(responses).to_string().as_bytes())
+        .unwrap();
+    let second = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("content-encoding", "gzip")
+        .body(gz.finish().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), 200);
+    assert_eq!(second.json::<Value>().await.unwrap(), json!({}));
+    let runs = live_runs(&db, "claude-code");
+    assert!(!runs.is_empty());
+    assert_eq!(
+        runs.iter().map(|(_, n)| *n).sum::<i64>(),
+        i64::try_from(calls).unwrap(),
+        "every call recorded once: {runs:?}"
+    );
+
+    let cut = body_event(
+        "api_request_body",
+        &[
+            ("request_body_id", json!("cut")),
+            ("body", json!("{\"thread\":")),
+            ("body_truncated", json!("true")),
+            ("body_length", json!("90000")),
+        ],
+    );
+    let answer = body_event(
+        "api_response_body",
+        &[
+            ("request_body_id", json!("cut")),
+            ("request_id", json!("req_cut")),
+            ("body", json!("{}")),
+        ],
+    );
+    let refused = client
+        .post(&url)
+        .json(&logs_export(vec![cut, answer]))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(refused["partialSuccess"]["rejectedLogRecords"], 1);
+    let why = refused["partialSuccess"]["errorMessage"].as_str().unwrap();
+    assert!(
+        why.contains("req_cut") && why.contains("CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"),
+        "{why}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_otlp_routes_refuse_what_is_not_an_export() {
+    let (base, _db) = serve("http://127.0.0.1:9");
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let logs = format!("{base}/replay/demo/otlp/v1/logs");
+    let traces = format!("{base}/replay/demo/otlp/v1/traces");
+    let plain = client
+        .post(&logs)
+        .header("content-type", "text/plain")
+        .body("x")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), 415);
+    let bad = client
+        .post(&logs)
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+    let unzipped = client
+        .post(&logs)
+        .header("content-type", "application/json")
+        .header("content-encoding", "gzip")
+        .body("not gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unzipped.status(), 400);
+    let browser = client
+        .post(&logs)
+        .header("origin", "http://evil.example")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(browser.status(), 403);
+    let spans = client
+        .post(&traces)
+        .header("content-type", "application/x-protobuf")
+        .body(Vec::new())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        spans.status(),
+        200,
+        "an empty protobuf export is a valid one"
+    );
+    assert_eq!(
+        spans.headers()["content-type"].to_str().unwrap(),
+        "application/x-protobuf"
+    );
+}

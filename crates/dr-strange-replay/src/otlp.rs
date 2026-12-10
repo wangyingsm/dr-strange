@@ -33,6 +33,38 @@ impl Encoding {
     }
 }
 
+/// Which signal an export carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    /// `/v1/logs`.
+    Logs,
+    /// `/v1/traces`.
+    Traces,
+}
+
+/// The body an export is answered with: empty when all was taken, else a
+/// `partial_success` naming how many records were rejected and why.
+pub fn export_response(encoding: Encoding, signal: Signal, rejected: i64, why: &str) -> Vec<u8> {
+    match encoding {
+        Encoding::Json => {
+            if rejected == 0 && why.is_empty() {
+                return b"{}".to_vec();
+            }
+            let count = match signal {
+                Signal::Logs => "rejectedLogRecords",
+                Signal::Traces => "rejectedSpans",
+            };
+            let mut partial = Map::new();
+            partial.insert(count.into(), Value::from(rejected));
+            partial.insert("errorMessage".into(), Value::from(why));
+            serde_json::json!({ "partialSuccess": partial })
+                .to_string()
+                .into_bytes()
+        }
+        Encoding::Protobuf => proto::export_response(rejected, why),
+    }
+}
+
 /// Attributes by key.
 pub type Attributes = Map<String, Value>;
 
@@ -482,6 +514,39 @@ mod proto {
         }
     }
 
+    /// Both signals' responses: field 1, a partial success of a count and a message.
+    #[derive(Clone, PartialEq, Message)]
+    struct ExportResponse {
+        #[prost(message, optional, tag = "1")]
+        partial_success: Option<PartialSuccess>,
+    }
+
+    #[derive(Clone, PartialEq, Message)]
+    struct PartialSuccess {
+        #[prost(int64, tag = "1")]
+        rejected: i64,
+        #[prost(string, tag = "2")]
+        error_message: String,
+    }
+
+    pub(super) fn export_response(rejected: i64, why: &str) -> Vec<u8> {
+        ExportResponse {
+            partial_success: (rejected != 0 || !why.is_empty()).then(|| PartialSuccess {
+                rejected,
+                error_message: why.to_string(),
+            }),
+        }
+        .encode_to_vec()
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_response(body: &[u8]) -> Option<(i64, String)> {
+        decode::<ExportResponse>(body)
+            .ok()?
+            .partial_success
+            .map(|p| (p.rejected, p.error_message))
+    }
+
     fn decode<M: Message + Default>(body: &[u8]) -> Result<M> {
         M::decode(body).map_err(|e| malformed(&format!("not an OTLP protobuf message: {e}")))
     }
@@ -710,6 +775,25 @@ mod tests {
         assert_eq!((span.start_ms, span.end_ms), (2, 5));
         assert_eq!(span.events[0].name, "api_request_body");
         assert_eq!(span.events[0].attributes["body"], "{}");
+    }
+
+    #[test]
+    fn a_response_says_what_was_rejected_and_nothing_when_all_was_taken() {
+        assert_eq!(export_response(Encoding::Json, Signal::Logs, 0, ""), b"{}");
+        let logs: Value =
+            serde_json::from_slice(&export_response(Encoding::Json, Signal::Logs, 2, "cut"))
+                .unwrap();
+        assert_eq!(
+            logs,
+            json!({"partialSuccess": {"rejectedLogRecords": 2, "errorMessage": "cut"}})
+        );
+        let spans: Value =
+            serde_json::from_slice(&export_response(Encoding::Json, Signal::Traces, 1, "x"))
+                .unwrap();
+        assert_eq!(spans["partialSuccess"]["rejectedSpans"], 1);
+        assert!(export_response(Encoding::Protobuf, Signal::Logs, 0, "").is_empty());
+        let proto = export_response(Encoding::Protobuf, Signal::Traces, 3, "why");
+        assert_eq!(proto::read_response(&proto), Some((3, "why".into())));
     }
 
     #[test]
