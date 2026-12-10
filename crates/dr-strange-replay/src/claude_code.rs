@@ -23,8 +23,14 @@ use crate::error::{Error, Result};
 use crate::noise::Noise;
 use crate::wire::{Request, Response};
 
-/// What every Claude Code reminder part starts with.
-const REMINDER: &str = "<system-reminder>";
+/// What the context a harness adds to a user's turn starts with: Claude Code's
+/// reminders, and Codex's environment and instructions.
+const CONTEXT: [&str; 4] = [
+    "<system-reminder>",
+    "<environment_context>",
+    "<user_instructions>",
+    "# AGENTS.md instructions",
+];
 
 /// One model call: the request as sent, and the answer.
 #[derive(Debug, Clone)]
@@ -51,24 +57,29 @@ pub struct Thread {
 }
 
 impl Thread {
-    /// The task the user gave: the first user message's text, reminders left out.
+    /// The task the user gave; see [`task_of`].
     pub fn task(&self) -> Option<String> {
         task_of(&self.exchanges.first()?.request.messages)
     }
 }
 
-/// A conversation's task: its first user message's text, reminders left out.
+/// A conversation's task: the text of its first user message that holds more
+/// than the context a harness adds, with that context left out.
 pub fn task_of(messages: &[Message]) -> Option<String> {
-    let user = messages.iter().find(|m| m.role == Role::User)?;
-    let parts: Vec<&str> = user
-        .blocks
+    messages
         .iter()
-        .filter_map(|b| match b {
-            Block::Text(t) if !t.starts_with(REMINDER) => Some(t.as_str()),
-            _ => None,
+        .filter(|m| m.role == Role::User)
+        .find_map(|user| {
+            let parts: Vec<&str> = user
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Text(t) if !CONTEXT.iter().any(|c| t.starts_with(c)) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
         })
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 /// A model call the reader left out, and why.
@@ -225,4 +236,25 @@ fn body(dir: &Path, file: &str) -> std::result::Result<Value, String> {
     let path = dir.join(file);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_is_the_first_user_text_past_what_the_harness_added() {
+        let user = |texts: &[&str]| Message {
+            role: Role::User,
+            blocks: texts.iter().map(|t| Block::text(t)).collect(),
+        };
+        let codex = [
+            user(&["<environment_context>\n  <cwd>/w</cwd>"]),
+            user(&["read note.txt"]),
+        ];
+        assert_eq!(task_of(&codex).as_deref(), Some("read note.txt"));
+        let claude = [user(&["<system-reminder>x</system-reminder>", "fix it"])];
+        assert_eq!(task_of(&claude).as_deref(), Some("fix it"));
+        assert_eq!(task_of(&[user(&["<user_instructions>x"])]), None);
+    }
 }
