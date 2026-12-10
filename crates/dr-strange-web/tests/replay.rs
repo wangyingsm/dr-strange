@@ -777,3 +777,50 @@ async fn codebuddy_span_events_become_a_run_that_is_never_served() {
     let why = strict.text().await.unwrap();
     assert!(why.contains("body to serve"), "{why}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ai_sdk_call_spans_become_a_run_that_is_never_served() {
+    let (base, db) = serve("http://127.0.0.1:9");
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let prompt = json!([{"role": "user", "content": [{"type": "text", "text": "list"}]}]);
+    let attr = |key: &str, value: Value| json!({"key": key, "value": value});
+    let s = |v: &str| json!({"stringValue": v});
+    let export = json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+    "traceId": "01010101010101010101010101010101", "spanId": "0202020202020202",
+    "name": "ai.streamText.doStream",
+    "startTimeUnixNano": "1765400000000000000", "endTimeUnixNano": "1765400001000000000",
+    "attributes": [
+        attr("ai.model.provider", s("openai.chat")),
+        attr("ai.model.id", s("m")),
+        attr("ai.prompt.messages", s(&prompt.to_string())),
+        attr("ai.response.text", s("a.txt")),
+        attr("ai.response.finishReason", s("stop")),
+        attr("ai.response.id", s("r1")),
+        attr("ai.usage.inputTokens", json!({"intValue": "4"})),
+    ]}]}]}]});
+    let taken = client
+        .post(format!("{base}/replay/demo/otlp/v1/traces"))
+        .json(&export)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(taken.status(), 200);
+    assert_eq!(taken.json::<Value>().await.unwrap(), json!({}));
+    assert_eq!(live_runs(&db, "ai-sdk").len(), 1);
+
+    let ask = json!({"model": "m", "messages": [{"role": "user", "content": "list"}]});
+    let strict = post(
+        &client,
+        &format!("{base}/replay/demo/strict/openai/v1/chat/completions"),
+        &ask,
+    )
+    .await;
+    assert_eq!(
+        strict.status(),
+        422,
+        "a call kept without a body is not served"
+    );
+    let why = strict.text().await.unwrap();
+    assert!(why.contains("body to serve"), "{why}");
+}

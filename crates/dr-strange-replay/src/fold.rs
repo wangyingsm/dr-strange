@@ -79,6 +79,8 @@ impl Source {
     pub const CODEX: Source = Source("codex");
     /// CodeBuddy Code's raw API bodies.
     pub const CODEBUDDY: Source = Source("codebuddy");
+    /// The Vercel AI SDK's call spans: OpenCode, and any app on the SDK.
+    pub const AI_SDK: Source = Source("ai-sdk");
     /// Calls recorded as they passed through `drsg serve`.
     pub const PROXY: Source = Source("proxy");
 

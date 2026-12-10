@@ -5,7 +5,8 @@
 //! or protobuf, gzipped or not, so an exporter needs only its endpoint set to
 //! `http://127.0.0.1:<port>/replay/<plane>/otlp`. Claude Code's body events
 //! arrive as logs, recorded under `claude-code`; CodeBuddy Code's arrive as
-//! span events in traces, recorded under `codebuddy`.
+//! span events in traces, recorded under `codebuddy`; and the Vercel AI SDK's
+//! call spans — OpenCode's — arrive as traces too, recorded under `ai-sdk`.
 //! What is refused — a body cut at the content limit, a `continue` this server
 //! never saw begin — is answered as OTLP's `partial_success`, which the
 //! exporter reports. Like the relay, these routes answer loopback only.
@@ -18,6 +19,7 @@ use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use dr_strange_replay::ai_sdk;
 use dr_strange_replay::fold::Source;
 use dr_strange_replay::live::{self, Call, Recorder, Served};
 use dr_strange_replay::mirror::{self, Dialect, Mirror};
@@ -138,53 +140,61 @@ fn take(
             .or_insert_with(|| Mirror::new(dialect, noise.clone()))
             .take(events)
     };
-    let (dialect, taken) = match signal {
+    let batches = match signal {
         Signal::Logs => {
             let logs = otlp::logs(body, encoding).map_err(|e| e.to_string())?;
-            let taken = take_as(Dialect::ClaudeCode, &mirror::body_events(&logs));
-            (Dialect::ClaudeCode, taken)
+            vec![(
+                Source::CLAUDE_CODE,
+                take_as(Dialect::ClaudeCode, &mirror::body_events(&logs)),
+            )]
         }
         Signal::Traces => {
             let spans = otlp::spans(body, encoding).map_err(|e| e.to_string())?;
-            let taken = take_as(Dialect::CodeBuddy, &mirror::span_body_events(&spans));
-            (Dialect::CodeBuddy, taken)
+            vec![
+                (
+                    Source::CODEBUDDY,
+                    take_as(Dialect::CodeBuddy, &mirror::span_body_events(&spans)),
+                ),
+                (Source::AI_SDK, ai_sdk::calls(&spans, &noise)),
+            ]
         }
     };
-    let mut why: Vec<String> = taken
-        .refused
-        .iter()
-        .map(|r| format!("{}: {}", r.id, r.reason))
-        .collect();
     let (db, runs) = runs_plane(state, plane);
     let signatures = Signatures::new(config.signature.clone());
     let declared = state.relay.declared(plane);
     let rules = noise.fingerprint();
-    let recorder = Recorder {
-        plane: &runs,
-        source: match dialect {
-            Dialect::ClaudeCode => Source::CLAUDE_CODE,
-            Dialect::CodeBuddy => Source::CODEBUDDY,
-        },
-        declared: declared.as_deref(),
-        signatures: &signatures,
-        rules: rules.as_deref(),
-    };
-    for call in &taken.calls {
-        let appended = live::append(
-            &db,
-            &recorder,
-            &Call {
-                format: call.format,
-                request: &call.request,
-                response: &call.response,
-                raw: call.raw.as_deref(),
-                request_id: &call.request_id,
-                at: &call.at,
-                served: Served::Live,
-            },
+    let mut why = Vec::new();
+    for (source, taken) in &batches {
+        why.extend(
+            taken
+                .refused
+                .iter()
+                .map(|r| format!("{}: {}", r.id, r.reason)),
         );
-        if let Err(e) = appended {
-            why.push(format!("{}: not recorded: {e}", call.request_id));
+        let recorder = Recorder {
+            plane: &runs,
+            source: *source,
+            declared: declared.as_deref(),
+            signatures: &signatures,
+            rules: rules.as_deref(),
+        };
+        for call in &taken.calls {
+            let appended = live::append(
+                &db,
+                &recorder,
+                &Call {
+                    format: call.format,
+                    request: &call.request,
+                    response: &call.response,
+                    raw: call.raw.as_deref(),
+                    request_id: &call.request_id,
+                    at: &call.at,
+                    served: Served::Live,
+                },
+            );
+            if let Err(e) = appended {
+                why.push(format!("{}: not recorded: {e}", call.request_id));
+            }
         }
     }
     for reason in &why {
