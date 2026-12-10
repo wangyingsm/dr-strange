@@ -9,6 +9,12 @@
 //! unanswered gets pi's "No result provided". What is read is pi's record, not
 //! the body sent: tool definitions are not in the file, so a call's tools are
 //! unknown and empty. pi's extension records the exact requests.
+//!
+//! That extension (`integrations/pi`) pushes each call as it ends: the body
+//! sent, as pi's `before_provider_request` saw it, and the provider's stream
+//! events, as its `provider_stream_event` saw them. [`pushed`] rebuilds the
+//! stream those events came in and assembles it as the proxy assembles a
+//! relayed one, so the answer kept is a wire body a replay can serve.
 
 use std::path::{Path, PathBuf};
 
@@ -20,13 +26,79 @@ use crate::canon::CallIds;
 use crate::claude_code::{Exchange, Export, Skipped};
 use crate::codebuddy::{Open, place};
 use crate::error::{Error, Result};
+use crate::live::Format;
 use crate::noise::Noise;
+use crate::sse;
 
 const COMPACTION_PREFIX: &str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
 const COMPACTION_SUFFIX: &str = "\n</summary>";
 const BRANCH_PREFIX: &str =
     "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n";
 const BRANCH_SUFFIX: &str = "</summary>";
+
+/// The wire format of one of pi's APIs, when it is one replay reads.
+pub fn format_of(api: &str) -> Option<Format> {
+    match api {
+        "anthropic-messages" => Some(Format::Anthropic),
+        "openai-completions" => Some(Format::OpenAi),
+        "openai-responses" | "openai-codex-responses" | "azure-openai-responses" => {
+            Some(Format::Responses)
+        }
+        "google-generative-ai" | "google-gemini-cli" | "google-vertex" => Some(Format::Gemini),
+        _ => None,
+    }
+}
+
+/// A call the extension pushed, as its format's request and whole answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pushed {
+    /// The wire format it was made in.
+    pub format: Format,
+    /// The request body sent.
+    pub request: Value,
+    /// The answer its stream adds up to.
+    pub answer: Value,
+}
+
+/// Reads a pushed call: `{api, request, events}`.
+pub fn pushed(body: &Value) -> std::result::Result<Pushed, String> {
+    let api = s(body, "api");
+    let format =
+        format_of(&api).ok_or_else(|| format!("pi's `{api}` API is not one replay reads"))?;
+    let request = body
+        .get("request")
+        .filter(|r| r.is_object())
+        .ok_or("the call has no request body")?
+        .clone();
+    let events = body
+        .get("events")
+        .and_then(Value::as_array)
+        .filter(|e| !e.is_empty())
+        .ok_or("the call has no stream events")?;
+    let answer =
+        sse::assemble(format, stream(format, events).as_bytes()).map_err(|e| e.to_string())?;
+    Ok(Pushed {
+        format,
+        request,
+        answer,
+    })
+}
+
+/// The stream a provider sent, rebuilt from its parsed events.
+fn stream(format: Format, events: &[Value]) -> String {
+    match format {
+        Format::Gemini => Value::Array(events.to_vec()).to_string(),
+        Format::OpenAi => {
+            let mut out: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+            out.push_str("data: [DONE]\n\n");
+            out
+        }
+        Format::Anthropic | Format::Responses => events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", s(e, "type")))
+            .collect(),
+    }
+}
 
 /// Reads one session file, or every `.jsonl` under a directory, cleaning text
 /// with `noise`.
@@ -522,6 +594,61 @@ mod tests {
             "the edit applies"
         );
         assert_eq!(compacted.messages.len(), 3);
+    }
+
+    #[test]
+    fn a_pushed_call_is_assembled_from_its_stream_events_in_each_format() {
+        let anthropic = pushed(&json!({"api": "anthropic-messages",
+            "request": {"model": "m", "messages": [{"role": "user", "content": "hi"}]},
+            "events": [
+                {"type": "message_start", "message": {"id": "msg_1", "model": "m",
+                    "role": "assistant", "content": [], "usage": {"input_tokens": 3}}},
+                {"type": "content_block_start", "index": 0,
+                    "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": "hello"}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                    "usage": {"output_tokens": 1}},
+                {"type": "message_stop"}]}))
+        .unwrap();
+        assert_eq!(anthropic.format, Format::Anthropic);
+        assert_eq!(anthropic.answer["content"][0]["text"], "hello");
+        assert_eq!(anthropic.answer["stop_reason"], "end_turn");
+
+        let openai = pushed(&json!({"api": "openai-completions",
+            "request": {"model": "m", "messages": []},
+            "events": [
+                {"id": "c1", "model": "m", "choices": [{"index": 0,
+                    "delta": {"role": "assistant", "content": "he"}}]},
+                {"id": "c1", "model": "m", "choices": [{"index": 0,
+                    "delta": {"content": "llo"}, "finish_reason": "stop"}]}]}))
+        .unwrap();
+        assert_eq!(openai.answer["choices"][0]["message"]["content"], "hello");
+
+        let gemini = pushed(
+            &json!({"api": "google-generative-ai", "request": {"contents": []},
+            "events": [{"candidates": [{"content": {"role": "model",
+                "parts": [{"text": "hello"}]}, "finishReason": "STOP"}]}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            gemini.answer["candidates"][0]["content"]["parts"][0]["text"],
+            "hello"
+        );
+    }
+
+    #[test]
+    fn a_pushed_call_without_what_it_needs_is_refused_saying_why() {
+        let refused = |body: Value| pushed(&body).unwrap_err();
+        assert!(refused(json!({"api": "bedrock-converse-stream"})).contains("bedrock"));
+        assert!(refused(json!({"api": "openai-responses"})).contains("request"));
+        assert!(
+            refused(json!({"api": "openai-responses", "request": {}, "events": []}))
+                .contains("stream events")
+        );
+        assert_eq!(format_of("openai-codex-responses"), Some(Format::Responses));
+        assert_eq!(format_of("google-vertex"), Some(Format::Gemini));
     }
 
     #[test]

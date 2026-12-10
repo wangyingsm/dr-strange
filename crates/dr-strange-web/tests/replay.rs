@@ -824,3 +824,49 @@ async fn ai_sdk_call_spans_become_a_run_that_is_never_served() {
     let why = strict.text().await.unwrap();
     assert!(why.contains("body to serve"), "{why}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_pi_pushes_is_recorded_whole_and_served_back() {
+    let (base, db) = serve("http://127.0.0.1:9");
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let ask = json!({"model": "m", "max_tokens": 8,
+        "messages": [{"role": "user", "content": "hi"}]});
+    let call = json!({"api": "anthropic-messages", "request": ask, "at": 1_765_400_000_000_i64,
+        "events": [
+            {"type": "message_start", "message": {"id": "msg_1", "model": "m",
+                "role": "assistant", "content": [], "usage": {"input_tokens": 3}}},
+            {"type": "content_block_start", "index": 0,
+                "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "hello"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 1}},
+            {"type": "message_stop"}]});
+    let pushed = post(&client, &format!("{base}/replay/demo/pi/v1/calls"), &call).await;
+    assert_eq!(pushed.status(), 200);
+    let run = pushed.json::<Value>().await.unwrap()["run"].clone();
+    assert!(run.as_str().is_some_and(|r| r.starts_with("pi:")), "{run}");
+    assert_eq!(live_runs(&db, "pi").len(), 1);
+
+    let strict = post(
+        &client,
+        &format!("{base}/replay/demo/strict/anthropic/v1/messages"),
+        &ask,
+    )
+    .await;
+    assert_eq!(strict.status(), 200);
+    let served = strict.json::<Value>().await.unwrap();
+    assert_eq!(served["content"][0]["text"], "hello");
+
+    let refused = post(
+        &client,
+        &format!("{base}/replay/demo/pi/v1/calls"),
+        &json!({"api": "bedrock-converse-stream"}),
+    )
+    .await;
+    assert_eq!(refused.status(), 422);
+    let why = refused.json::<Value>().await.unwrap();
+    assert!(why["error"].as_str().unwrap().contains("bedrock"), "{why}");
+}

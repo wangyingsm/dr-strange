@@ -119,6 +119,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/replay/{plane}/run/{name}", post(declare))
         .route("/replay/{plane}/{policy}/{format}/{*rest}", any(relay))
         .merge(crate::mirror::router())
+        .merge(crate::pi::router())
 }
 
 /// How a call is answered.
