@@ -170,7 +170,7 @@ fn take(
                 format: Format::Anthropic,
                 request: &call.request,
                 response: &call.response,
-                raw: &call.raw,
+                raw: Some(&call.raw),
                 request_id: &call.request_id,
                 at: &call.at,
                 served: Served::Live,

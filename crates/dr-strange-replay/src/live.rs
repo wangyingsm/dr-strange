@@ -119,8 +119,9 @@ pub struct Call<'a> {
     pub request: &'a Request,
     /// What was answered.
     pub response: &'a Response,
-    /// The answer's body as the client received it, for a replay to serve.
-    pub raw: &'a str,
+    /// The answer's body as the client received it, for a replay to serve;
+    /// `None` when what was recorded is not a body any client received.
+    pub raw: Option<&'a str>,
     /// The answer's id.
     pub request_id: &'a str,
     /// When it was answered.
@@ -220,8 +221,10 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     answer_hop.extend(props([
         ("format", s(call.format.as_str())),
         ("served", s(call.served.as_str())),
-        ("raw", s(call.raw)),
     ]));
+    if let Some(raw) = call.raw {
+        answer_hop.extend(props([("raw", s(raw))]));
+    }
     at = batch.msg(&at, &call.response.message, answer_hop);
     batch.edge(&run_key, &at, ENDS, Properties::new());
     let summary = Summary {
@@ -512,7 +515,7 @@ mod tests {
             format: Format::OpenAi,
             request: &request,
             response: &response,
-            raw: &raw,
+            raw: Some(&raw),
             request_id: &format!("id-{at}"),
             at,
             served: Served::Live,

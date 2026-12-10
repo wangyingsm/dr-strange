@@ -514,7 +514,7 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
                 format: r.format,
                 request: &r.request,
                 response: &response,
-                raw: &raw,
+                raw: Some(&raw),
                 request_id: &request_id,
                 at: &at,
                 served: r.served,
