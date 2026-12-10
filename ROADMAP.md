@@ -1554,7 +1554,17 @@ signature (`sig`) on every answer, with per-tool signing rules; checks
 (`final_matches`, `grounded_numbers`; scripts deferred) stored on each run and
 re-judged by `replay check`; and `compare`, whose sides are filters over run
 properties, with Fisher's exact test, a bootstrap interval and a runs-needed
-estimate, all written in the crate. R3 is next.
+estimate, all written in the crate. R3 shipped (2026-12-10): the proxy is a
+set of routes on `drsg serve` rather than a command of its own, and reads
+Gemini `generateContent` beside Chat Completions and Messages. The agent
+under test changes only its base URL — policy (`record`, `replay`, `strict`,
+`pin:<run>`) is in the path, a run is the one whose last answer a call's
+conversation extends unless `POST /replay/<plane>/run/<name>` names it — and
+the routes answer loopback alone: a query-string token in a base URL is
+mangled by four of six official SDKs, and a header sent only under test would
+no longer be the production agent. Streams are relayed as they arrive and kept
+whole, so one recording serves a streaming and a non-streaming client. R4 is
+next.
 
 **Goal.** An agent's behaviour is a sample from a distribution: the same task
 run twice takes different paths. A developer comparing one run before a change
@@ -1620,7 +1630,7 @@ proxy; then Claude Code's own telemetry folded into a plane):
 |---|---|
 | R1 | the crate, the `_runs` plane, `import --from claude-code`, `runs`, `diverge` |
 | R2 | `sig`, configured normalisation, checks, `compare` and its statistics |
-| R3 | `replay proxy`: Chat Completions and Messages, then SSE; record, replay, `live`/`fail` |
+| R3 | ✅ the replay routes on `serve`: Chat Completions, Messages and Gemini, then SSE; record, replay, `strict`, `pin` |
 | R4 | the OTLP logs route; Claude Code, then Codex, pi, OpenCode and CodeBuddy (WorkBuddy), each against a verified real export |
 | R5 | OpenAI Responses; threaded-API replay; the `ask` policy; `forget` |
 | R6 | tool-result replay (SDK middleware, an MCP proxy); the LLM tier; the `_git` join; a tree view in the web UI |

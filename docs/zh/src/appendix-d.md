@@ -41,6 +41,8 @@ HTTP 状态码，因此使用 `curl -f` 的脚本会失败并在日志中记下�
 | GET、POST | `/cypher/history` | read | — | JSON |
 | GET、POST | `/cypher/history/{id}` | read | — | JSON |
 | POST | `/ops/deploys` | write | 一份发布记录导出 | JSON |
+| POST | `/replay/{plane}/run/{name}`、`/replay/{plane}/run` | 回环 | — | JSON |
+| 任意 | `/replay/{plane}/{policy}/{format}/…` | 回环 | 一次模型 API 调用 | 提供方的应答 |
 | POST | `/export` | read | — | JSON lines，作为下载文件 |
 | POST | `/digest/extract` | read | 一个文件 | JSON lines |
 | POST | `/digest/fetch` | read | — | JSON lines |
@@ -116,6 +118,24 @@ read 访问级别，此后每个方法各自检查。
 UTF-8），**401** 表示令牌有误，**422** 表示存储方面的原因（数据库中不存在该代码平面）。
 仓库中的 `ci/README.md` 给出了 Kubernetes、GitHub、GitLab、Jenkins 以及流水线自行写出
 记录时的步骤。
+
+### `/replay/{plane}/{policy}/{format}/…`
+
+中继并录制一次模型 API 调用（[第 10 章](./coding-agent.md)）。路径的其余部分即提供方
+自己的路径：智能体的 base URL 止于 `{format}`，取值为 `anthropic`、`openai` 或
+`gemini`；`{policy}` 为 `record`、`replay`、`strict` 或 `pin:<run>`。查询串与一组固定
+的请求头——提供方的密钥与版本请求头、`content-type`、`accept`、`user-agent`——会发往
+`[replay.upstream]` 指定的提供方；返回的是 `content-type`、`request-id`、
+`x-request-id` 与 `retry-after`，另加 `x-drsg-served`（`live` 或 `replay`），以及
+已知时的 `x-drsg-run`。任何格式都不读取的调用（例如 `count_tokens`）照样中继，但不录制。
+提供方自己的状态码原样中继；**422** 表示 `strict` 调用没有录制的回答，以该格式自身的
+错误形状返回（不用 409，因为每个官方 SDK 都会重试 409）；**502** 表示提供方没有应答。
+
+`POST /replay/{plane}/run/{name}` 为该平面上其后的运行命名；`POST /replay/{plane}/run`
+清除该名称。两者都应答 `{plane, run}`。
+
+所有 replay 路由都不经令牌：只应答来自回环对端、`Host` 为回环且不带 `Origin` 的请求，
+对其他任何请求一律 **403**，无论出示什么令牌。
 
 ### `POST /export`
 
