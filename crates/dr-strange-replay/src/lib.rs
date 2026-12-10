@@ -22,6 +22,7 @@ pub mod openai;
 mod path;
 pub mod runs;
 pub mod sig;
+pub mod sse;
 pub mod stats;
 pub mod wire;
 
