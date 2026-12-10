@@ -4,7 +4,8 @@
 //! `POST /replay/{plane}/otlp/v1/logs` and `/v1/traces` take OTLP/HTTP, JSON
 //! or protobuf, gzipped or not, so an exporter needs only its endpoint set to
 //! `http://127.0.0.1:<port>/replay/<plane>/otlp`. Claude Code's body events
-//! arrive as logs; each call they complete is recorded under `claude-code`.
+//! arrive as logs, recorded under `claude-code`; CodeBuddy Code's arrive as
+//! span events in traces, recorded under `codebuddy`.
 //! What is refused — a body cut at the content limit, a `continue` this server
 //! never saw begin — is answered as OTLP's `partial_success`, which the
 //! exporter reports. Like the relay, these routes answer loopback only.
@@ -18,8 +19,8 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use dr_strange_replay::fold::Source;
-use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
-use dr_strange_replay::mirror::{self, Mirror};
+use dr_strange_replay::live::{self, Call, Recorder, Served};
+use dr_strange_replay::mirror::{self, Dialect, Mirror};
 use dr_strange_replay::otlp::{self, Encoding, Signal};
 use dr_strange_replay::sig::Signatures;
 
@@ -127,24 +128,27 @@ fn take(
     encoding: Encoding,
     body: &[u8],
 ) -> Result<Outcome, String> {
-    let records = match signal {
-        Signal::Logs => otlp::logs(body, encoding).map_err(|e| e.to_string())?,
-        Signal::Traces => {
-            otlp::spans(body, encoding).map_err(|e| e.to_string())?;
-            return Ok(Outcome {
-                rejected: 0,
-                why: String::new(),
-            });
-        }
-    };
     let config = &state.relay.options.config;
     let noise = noise(config).map_err(|e| e.to_string())?;
-    let taken = {
-        let mut mirrors = state.relay.mirrors();
-        mirrors
-            .entry(plane.to_string())
-            .or_insert_with(|| Mirror::new(noise.clone()))
-            .take(&mirror::body_events(&records))
+    let take_as = |dialect: Dialect, events: &[mirror::BodyEvent<'_>]| {
+        state
+            .relay
+            .mirrors()
+            .entry((plane.to_string(), dialect))
+            .or_insert_with(|| Mirror::new(dialect, noise.clone()))
+            .take(events)
+    };
+    let (dialect, taken) = match signal {
+        Signal::Logs => {
+            let logs = otlp::logs(body, encoding).map_err(|e| e.to_string())?;
+            let taken = take_as(Dialect::ClaudeCode, &mirror::body_events(&logs));
+            (Dialect::ClaudeCode, taken)
+        }
+        Signal::Traces => {
+            let spans = otlp::spans(body, encoding).map_err(|e| e.to_string())?;
+            let taken = take_as(Dialect::CodeBuddy, &mirror::span_body_events(&spans));
+            (Dialect::CodeBuddy, taken)
+        }
     };
     let mut why: Vec<String> = taken
         .refused
@@ -157,7 +161,10 @@ fn take(
     let rules = noise.fingerprint();
     let recorder = Recorder {
         plane: &runs,
-        source: Source::CLAUDE_CODE,
+        source: match dialect {
+            Dialect::ClaudeCode => Source::CLAUDE_CODE,
+            Dialect::CodeBuddy => Source::CODEBUDDY,
+        },
         declared: declared.as_deref(),
         signatures: &signatures,
         rules: rules.as_deref(),
@@ -167,10 +174,10 @@ fn take(
             &db,
             &recorder,
             &Call {
-                format: Format::Anthropic,
+                format: call.format,
                 request: &call.request,
                 response: &call.response,
-                raw: Some(&call.raw),
+                raw: call.raw.as_deref(),
                 request_id: &call.request_id,
                 at: &call.at,
                 served: Served::Live,

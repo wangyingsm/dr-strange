@@ -33,7 +33,7 @@ use dr_strange_replay::config::Config;
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
 use dr_strange_replay::lookup::{self, Ask, Lookup, Miss};
-use dr_strange_replay::mirror::Mirror;
+use dr_strange_replay::mirror::{Dialect, Mirror};
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::sig::Signatures;
 use dr_strange_replay::{claude_code, sse, wire};
@@ -57,7 +57,7 @@ pub(crate) struct Relay {
     pub(crate) options: ReplayOptions,
     network: Network,
     declared: Mutex<AHashMap<String, String>>,
-    mirrors: Mutex<AHashMap<String, Mirror>>,
+    mirrors: Mutex<AHashMap<(String, Dialect), Mirror>>,
 }
 
 impl Relay {
@@ -72,8 +72,8 @@ impl Relay {
         })
     }
 
-    /// The OTLP routes' mirrors, one per plane named.
-    pub(crate) fn mirrors(&self) -> MutexGuard<'_, AHashMap<String, Mirror>> {
+    /// The OTLP routes' mirrors, one per plane named and agent.
+    pub(crate) fn mirrors(&self) -> MutexGuard<'_, AHashMap<(String, Dialect), Mirror>> {
         self.mirrors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

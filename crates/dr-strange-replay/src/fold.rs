@@ -77,6 +77,8 @@ impl Source {
     pub const CLAUDE_CODE: Source = Source("claude-code");
     /// Codex's rollout-trace bundles.
     pub const CODEX: Source = Source("codex");
+    /// CodeBuddy Code's raw API bodies.
+    pub const CODEBUDDY: Source = Source("codebuddy");
     /// Calls recorded as they passed through `drsg serve`.
     pub const PROXY: Source = Source("proxy");
 

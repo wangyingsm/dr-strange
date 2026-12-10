@@ -11,6 +11,10 @@
 //! it names, and not the tools. The whole conversation is rebuilt from the call
 //! that answer closed, which the mirror keeps for a while; a `continue` whose
 //! predecessor it never saw is refused.
+//!
+//! CodeBuddy Code sends the same two events, as span events on its interaction
+//! span. Its requests are whole and in the model's own API; its answers are
+//! its record of one (see [`codebuddy`](crate::codebuddy)), kept but never served.
 
 use std::collections::VecDeque;
 
@@ -18,11 +22,34 @@ use ahash::AHashMap;
 use dr_strange_core::time::epoch_ms_to_rfc3339;
 use serde_json::Value;
 
-use crate::anthropic;
 use crate::canon::CallIds;
+use crate::live::Format;
 use crate::noise::Noise;
-use crate::otlp::{Attributes, Log};
+use crate::otlp::{Attributes, Log, Span};
 use crate::wire::{Request, Response};
+use crate::{anthropic, codebuddy, responses};
+
+/// Whose body events a mirror reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Dialect {
+    /// Claude Code: Anthropic Messages, threaded; its answers are wire bodies.
+    ClaudeCode,
+    /// CodeBuddy Code: whole requests; its answers are its own record of one.
+    CodeBuddy,
+}
+
+impl Dialect {
+    /// What to do about a body cut at the agent's content limit.
+    fn when_cut(self) -> &'static str {
+        match self {
+            Dialect::ClaudeCode => "raise CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH",
+            Dialect::CodeBuddy => {
+                "CodeBuddy's limit is fixed: record with OTEL_LOG_RAW_API_BODIES=file:<dir> \
+                 and `replay import --from codebuddy`"
+            }
+        }
+    }
+}
 
 /// How many answered calls a `continue` can follow.
 const HELD: usize = 512;
@@ -61,6 +88,21 @@ impl Side {
     }
 }
 
+/// The body events among a traces export's span events.
+pub fn span_body_events(spans: &[Span]) -> Vec<BodyEvent<'_>> {
+    spans
+        .iter()
+        .flat_map(|span| &span.events)
+        .filter_map(|event| {
+            Some(BodyEvent {
+                side: Side::of(&event.name)?,
+                at_ms: event.at_ms,
+                attributes: &event.attributes,
+            })
+        })
+        .collect()
+}
+
 /// The body events among a logs export's records.
 pub fn body_events(logs: &[Log]) -> Vec<BodyEvent<'_>> {
     logs.iter()
@@ -77,12 +119,14 @@ pub fn body_events(logs: &[Log]) -> Vec<BodyEvent<'_>> {
 /// A call rebuilt whole.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rebuilt {
+    /// The wire format it was made in.
+    pub format: Format,
     /// The whole conversation it was asked in.
     pub request: Request,
     /// Its answer.
     pub response: Response,
-    /// The answer's body, as sent.
-    pub raw: String,
+    /// The answer's body as the client received it, when the event carried that.
+    pub raw: Option<String>,
     /// The API's id for the request.
     pub request_id: String,
     /// When it was answered (RFC 3339).
@@ -124,6 +168,7 @@ struct Held {
 
 /// The calls of one agent, rebuilt as their events arrive.
 pub struct Mirror {
+    dialect: Dialect,
     noise: Noise,
     pending: AHashMap<String, Pending>,
     held: AHashMap<String, Held>,
@@ -131,9 +176,10 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    /// A mirror that cleans text with `noise`.
-    pub fn new(noise: Noise) -> Self {
+    /// A mirror of `dialect`'s events that cleans text with `noise`.
+    pub fn new(dialect: Dialect, noise: Noise) -> Self {
         Self {
+            dialect,
             noise,
             pending: AHashMap::new(),
             held: AHashMap::new(),
@@ -148,7 +194,7 @@ impl Mirror {
             let id = text(event.attributes, "request_body_id");
             match event.side {
                 Side::Request => {
-                    let body = body(event.attributes);
+                    let body = body(event.attributes, self.dialect);
                     self.pending.insert(
                         id,
                         Pending {
@@ -180,7 +226,11 @@ impl Mirror {
             .remove(id)
             .ok_or_else(|| format!("no request body arrived for `{id}`"))?;
         let request_body = pending.body.map_err(|why| format!("its request {why}"))?;
-        let response_body = body(event.attributes).map_err(|why| format!("its answer {why}"))?;
+        let response_body =
+            body(event.attributes, self.dialect).map_err(|why| format!("its answer {why}"))?;
+        if self.dialect == Dialect::CodeBuddy {
+            return self.whole(&request_body, &response_body, event);
+        }
         let thread = request_body.get("thread");
         let previous = match thread.and_then(|t| t.get("type")).and_then(Value::as_str) {
             Some("continue") => Some(
@@ -243,10 +293,39 @@ impl Mirror {
             },
         );
         Ok(Rebuilt {
+            format: Format::Anthropic,
             request: whole,
             response,
-            raw: response_body.to_string(),
+            raw: Some(response_body.to_string()),
             request_id: text(event.attributes, "request_id"),
+            at: epoch_ms_to_rfc3339(event.at_ms),
+            session: text(event.attributes, "session.id"),
+        })
+    }
+
+    /// A call whose request is whole and whose answer is CodeBuddy's record.
+    fn whole(
+        &self,
+        request_body: &Value,
+        record: &Value,
+        event: &BodyEvent<'_>,
+    ) -> Result<Rebuilt, String> {
+        let format = codebuddy::format_of(request_body)?;
+        let mut ids = CallIds::default();
+        let request = format
+            .request(request_body, &mut ids, &self.noise)
+            .map_err(|e| e.to_string())?;
+        let response = responses::response(&codebuddy::wire_answer(record), &mut ids, &self.noise)
+            .map_err(|e| e.to_string())?;
+        let request_id = Some(text(event.attributes, "request_id"))
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| text(record, "request_id"));
+        Ok(Rebuilt {
+            format,
+            request,
+            response,
+            raw: None,
+            request_id,
             at: epoch_ms_to_rfc3339(event.at_ms),
             session: text(event.attributes, "session.id"),
         })
@@ -268,7 +347,7 @@ impl Mirror {
 }
 
 /// An event's body, or why it has none to read.
-fn body(attributes: &Attributes) -> Result<Value, String> {
+fn body(attributes: &Attributes, dialect: Dialect) -> Result<Value, String> {
     let truncated = match attributes.get("body_truncated") {
         Some(Value::Bool(b)) => *b,
         Some(Value::String(s)) => s == "true",
@@ -277,9 +356,9 @@ fn body(attributes: &Attributes) -> Result<Value, String> {
     if truncated {
         let length = attributes.get("body_length").map(Value::to_string);
         return Err(format!(
-            "body was cut at the content limit (whole: {} characters); \
-             raise CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH",
-            length.as_deref().unwrap_or("unknown")
+            "body was cut at the content limit (whole: {} characters); {}",
+            length.as_deref().unwrap_or("unknown").trim_matches('"'),
+            dialect.when_cut()
         ));
     }
     match attributes.get("body").and_then(Value::as_str) {
@@ -291,11 +370,28 @@ fn body(attributes: &Attributes) -> Result<Value, String> {
     }
 }
 
-fn text(attributes: &Attributes, key: &str) -> String {
-    match attributes.get(key) {
+fn text(attributes: &impl AttributeGet, key: &str) -> String {
+    match attributes.attribute(key) {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Null) | None => String::new(),
         Some(other) => other.to_string(),
+    }
+}
+
+/// A JSON object's field, whether held as attributes or as a value.
+trait AttributeGet {
+    fn attribute(&self, key: &str) -> Option<&Value>;
+}
+
+impl AttributeGet for Attributes {
+    fn attribute(&self, key: &str) -> Option<&Value> {
+        self.get(key)
+    }
+}
+
+impl AttributeGet for Value {
+    fn attribute(&self, key: &str) -> Option<&Value> {
+        self.get(key)
     }
 }
 
@@ -351,7 +447,7 @@ mod tests {
 
     #[test]
     fn a_continue_is_rebuilt_whole_across_batches() {
-        let mut mirror = Mirror::new(Noise::none());
+        let mut mirror = Mirror::new(Dialect::ClaudeCode, Noise::none());
         let create = json!({"model": "m", "thread": {"type": "create"},
             "system": [{"type": "text", "text": "be brief"}],
             "tools": [{"name": "ls", "input_schema": {}}],
@@ -396,12 +492,12 @@ mod tests {
         assert_eq!(two.request.rules.len(), 3);
         assert_eq!(two.request.tools, one.request.tools, "the tools carry over");
         assert_eq!(two.at, "1970-01-01T00:00:04Z");
-        assert!(two.raw.contains("msg_2"));
+        assert!(two.raw.as_deref().is_some_and(|r| r.contains("msg_2")));
     }
 
     #[test]
     fn cut_filed_orphaned_and_unanswered_bodies_are_refused() {
-        let mut mirror = Mirror::new(Noise::none());
+        let mut mirror = Mirror::new(Dialect::ClaudeCode, Noise::none());
         let ask =
             json!({"thread": {"type": "create"}, "messages": [{"role": "user", "content": "hi"}]});
         let mut cut = request("cut", &ask);
@@ -444,7 +540,7 @@ mod tests {
 
     #[test]
     fn a_request_never_answered_is_forgotten_and_old_answers_are_let_go() {
-        let mut mirror = Mirror::new(Noise::none());
+        let mut mirror = Mirror::new(Dialect::ClaudeCode, Noise::none());
         let ask =
             json!({"thread": {"type": "create"}, "messages": [{"role": "user", "content": "hi"}]});
         let a = request("lost", &ask);
@@ -490,7 +586,7 @@ mod tests {
             ));
         }
         let events: Vec<BodyEvent<'_>> = owned.iter().map(|(side, a)| event(*side, 0, a)).collect();
-        let mut mirror = Mirror::new(noise);
+        let mut mirror = Mirror::new(Dialect::ClaudeCode, noise);
         let taken = mirror.take(&events);
         assert!(taken.refused.is_empty(), "{:?}", taken.refused);
         let rebuilt: AHashMap<&str, &Rebuilt> = taken
@@ -512,6 +608,82 @@ mod tests {
         }
         assert_eq!(checked, taken.calls.len());
         assert!(checked > 5, "the fixture holds several continues");
+    }
+
+    #[test]
+    fn codebuddy_span_events_make_whole_calls_kept_without_a_body() {
+        use crate::otlp::SpanEvent;
+        let ask = json!({"model": "m", "messages": [
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": "list"}]});
+        let record = json!({"id": "resp_1", "request_id": "req_1", "model": "m",
+            "output": [{"type": "function_call", "callId": "call_1", "name": "ls",
+                "arguments": "{}"}],
+            "usage": {"inputTokens": 10, "outputTokens": 2}});
+        let event = |name: &str, attributes: Value| SpanEvent {
+            name: name.into(),
+            at_ms: 3_000,
+            attributes: attrs(attributes),
+        };
+        let mut cut = event(
+            "api_request_body",
+            json!({"request_body_id": "b2",
+            "body": "{", "body_truncated": "true", "body_length": "70000"}),
+        );
+        cut.at_ms = 0;
+        let span = Span {
+            name: "codebuddy_code.interaction".into(),
+            trace_id: String::new(),
+            span_id: String::new(),
+            parent_id: String::new(),
+            start_ms: 0,
+            end_ms: 0,
+            attributes: Attributes::new(),
+            events: vec![
+                event(
+                    "api_request_body",
+                    json!({"request_body_id": "b1",
+                    "body": ask.to_string(), "body_length": "9"}),
+                ),
+                event(
+                    "api_response_body",
+                    json!({"request_body_id": "b1",
+                    "body": record.to_string(), "message.id": "resp_1"}),
+                ),
+                cut,
+                event(
+                    "api_response_body",
+                    json!({"request_body_id": "b2", "body": "{}"}),
+                ),
+                event("tool.output", json!({})),
+            ],
+            origin: Default::default(),
+        };
+        let spans = [span];
+        let events = span_body_events(&spans);
+        assert_eq!(events.len(), 4);
+        let mut mirror = Mirror::new(Dialect::CodeBuddy, Noise::none());
+        let taken = mirror.take(&events);
+        let call = &taken.calls[0];
+        assert_eq!(call.format, Format::OpenAi);
+        assert_eq!(call.raw, None, "a record no client received is not served");
+        assert_eq!(
+            call.request_id, "req_1",
+            "from the record when the event has none"
+        );
+        assert!(call.request.system.is_some());
+        assert!(matches!(
+            call.response.message.blocks[0],
+            crate::canon::Block::ToolUse { .. }
+        ));
+        assert_eq!(call.response.usage.output, 2);
+        assert!(
+            taken.refused[0]
+                .reason
+                .contains("replay import --from codebuddy"),
+            "{}",
+            taken.refused[0].reason
+        );
     }
 
     #[test]

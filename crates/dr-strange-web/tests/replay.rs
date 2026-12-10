@@ -731,3 +731,49 @@ async fn the_otlp_routes_refuse_what_is_not_an_export() {
         "application/x-protobuf"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codebuddy_span_events_become_a_run_that_is_never_served() {
+    let (base, db) = serve("http://127.0.0.1:9");
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let ask = json!({"model": "m", "messages": [{"role": "user", "content": "list"}]});
+    let record = json!({"id": "resp_1", "request_id": "req_1", "model": "m",
+        "output": [{"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "a.txt"}]}],
+        "usage": {"inputTokens": 4, "outputTokens": 2}});
+    let attr = |key: &str, value: String| json!({"key": key, "value": {"stringValue": value}});
+    let export = json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+    "traceId": "01010101010101010101010101010101", "spanId": "0202020202020202",
+    "name": "codebuddy_code.interaction", "startTimeUnixNano": "1", "endTimeUnixNano": "2",
+    "events": [
+        {"name": "api_request_body", "timeUnixNano": "1765400000000000000", "attributes": [
+            attr("request_body_id", "b1".into()), attr("body", ask.to_string())]},
+        {"name": "api_response_body", "timeUnixNano": "1765400001000000000", "attributes": [
+            attr("request_body_id", "b1".into()), attr("request_id", "req_1".into()),
+            attr("body", record.to_string())]}
+    ]}]}]}]});
+    let taken = client
+        .post(format!("{base}/replay/demo/otlp/v1/traces"))
+        .json(&export)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(taken.status(), 200);
+    assert_eq!(taken.json::<Value>().await.unwrap(), json!({}));
+    assert_eq!(live_runs(&db, "codebuddy").len(), 1);
+
+    let strict = post(
+        &client,
+        &format!("{base}/replay/demo/strict/openai/v1/chat/completions"),
+        &ask,
+    )
+    .await;
+    assert_eq!(
+        strict.status(),
+        422,
+        "a record no client received is not served"
+    );
+    let why = strict.text().await.unwrap();
+    assert!(why.contains("body to serve"), "{why}");
+}
