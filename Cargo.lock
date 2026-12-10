@@ -1384,6 +1384,7 @@ dependencies = [
  "dr-strange-mcp",
  "dr-strange-net",
  "dr-strange-parser",
+ "dr-strange-replay",
  "ego-tree",
  "futures-util",
  "libc",

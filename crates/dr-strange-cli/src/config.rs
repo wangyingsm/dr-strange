@@ -533,6 +533,13 @@ pub fn serve_options(cfg: &Config, cli_addr: Option<SocketAddr>) -> ServeOptions
         opts.query_timeout = (secs > 0).then(|| std::time::Duration::from_secs(secs));
     }
     opts.retain_commits = retain_commits(cfg);
+    #[cfg(feature = "replay")]
+    {
+        opts.replay = dr_strange_web::replay::ReplayOptions {
+            config: cfg.replay.clone(),
+            network: network_config(cfg),
+        };
+    }
     if let Some(hosts) = &cfg.server.allowed_hosts {
         opts.allowed_hosts = hosts.clone();
     }

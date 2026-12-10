@@ -61,7 +61,7 @@ const CHANGE_FEED_CAPACITY: usize = 1024;
 /// which rejects real PDFs (and digest.write payloads carrying embeddings)
 /// with a plain-text "Failed to buffer the request body" before the handler
 /// ever runs. 64 MiB is generous for a document + its vectors.
-const MAX_BODY: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_BODY: usize = 64 * 1024 * 1024;
 
 /// Everything the request handlers share. `Arc`-wrapped and cheap to clone
 /// into each blocking task.
@@ -124,6 +124,9 @@ pub struct AppState {
     /// Per-peer brute-force throttle on the bearer check — see
     /// [`auth_throttle`].
     pub auth_limiter: FailedAuthLimiter,
+    /// The replay routes' options and declared runs.
+    #[cfg_attr(not(feature = "replay"), allow(dead_code))]
+    pub(crate) relay: Relay,
     /// The completion vocabulary last built, and what it was built from —
     /// see [`AppState::vocab`].
     vocab_cache: Mutex<Option<CachedVocab>>,
@@ -298,6 +301,11 @@ async fn auth_throttle(
     let Some(bearer) = presented_bearer(&request) else {
         return next.run(request).await;
     };
+    // The replay routes carry the agent's own provider key, never this server's token.
+    #[cfg(feature = "replay")]
+    if request.uri().path().starts_with("/replay/") {
+        return next.run(request).await;
+    }
     let client = throttle_key(peer, request.headers());
     let now = Instant::now();
     if let Some(wait) = state.auth_limiter.locked_for(client, now) {
@@ -314,6 +322,24 @@ async fn auth_throttle(
         return too_many_attempts(wait);
     }
     next.run(request).await
+}
+
+/// The replay routes' shared state; nothing in a build without them.
+#[cfg(feature = "replay")]
+pub(crate) type Relay = crate::replay::Relay;
+/// The replay routes' shared state; nothing in a build without them.
+#[cfg(not(feature = "replay"))]
+pub(crate) type Relay = ();
+
+#[cfg(feature = "replay")]
+fn relay(opts: &ServeOptions) -> anyhow::Result<Relay> {
+    crate::replay::Relay::new(opts.replay.clone())
+}
+
+#[cfg(not(feature = "replay"))]
+#[allow(clippy::unnecessary_wraps)]
+fn relay(_: &ServeOptions) -> anyhow::Result<Relay> {
+    Ok(())
 }
 
 /// The address the failed-auth throttle counts a request against.
@@ -671,58 +697,60 @@ fn router(
         ))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), auth_throttle));
-    Router::new()
-        .merge(mcp_router(
-            state.clone(),
-            max_concurrent,
-            embed,
-            source_root,
-            parsers,
-            allowed_hosts,
-            tool_deadline,
-        ))
-        .route("/rpc", post(rpc_http))
-        .route("/ws", get(ws_upgrade))
-        .route("/digest/extract", post(extract_http))
-        // POST for the same reason as /export below: the Origin header the
-        // local-UI check needs is omitted on same-origin GETs.
-        .route("/digest/fetch", post(fetch_http))
-        // POST (not GET): browsers omit the Origin header on same-origin GETs,
-        // so the local-UI Origin check can't see it and a tokenless server
-        // would 401 its own UI. POST always carries Origin.
-        .route("/export", post(export_http))
-        // `serve --follow` (arch/01 §9): the one-shot bootstrap bundle and
-        // the live WAL tail. GET is fine for both — unlike /export/cypher,
-        // callers here are always a follower process carrying an explicit
-        // bearer token, never a same-origin browser GET relying on the
-        // Origin-based local-UI bypass.
-        .route("/snapshot", get(snapshot_http))
-        .route("/ws/wal", get(ws_wal_upgrade))
-        // POST: the query text is the body; kept off /rpc (and thus the OpenRPC
-        // schema / SDKs) as a web-only surface, like /export.
-        .route("/cypher", post(cypher_http))
-        // POST: the export is the body, for a deploy job's `curl`; the same
-        // import `ops.deploys` runs, so the SDKs need nothing new for it.
-        .route("/ops/deploys", post(deploys_http))
-        .route("/cypher/complete", post(complete_http))
-        // GET and POST alike. GET is the shape a script or a curl reaches
-        // for; POST is the only one the browser UI can authorize itself
-        // with, since this server sends `Referrer-Policy: no-referrer` and a
-        // same-origin GET therefore arrives with no proof of where it came
-        // from at all. Same handler, same answer.
-        .route("/cypher/history", get(history_http).post(history_http))
-        .route(
-            "/cypher/history/{id}",
-            get(history_one_http).post(history_one_http),
-        )
-        // Unauthenticated liveness probe for load balancers / orchestrators.
-        .route("/health", get(health))
-        // `.layer` after `.fallback` so the SPA (served by the fallback) is
-        // wrapped too — axum only applies a layer to routes registered before
-        // it, and the fallback is registered here.
-        .fallback(static_handler)
-        .layer(hardening)
-        .with_state(state)
+    let app = Router::new();
+    #[cfg(feature = "replay")]
+    let app = app.merge(crate::replay::router());
+    app.merge(mcp_router(
+        state.clone(),
+        max_concurrent,
+        embed,
+        source_root,
+        parsers,
+        allowed_hosts,
+        tool_deadline,
+    ))
+    .route("/rpc", post(rpc_http))
+    .route("/ws", get(ws_upgrade))
+    .route("/digest/extract", post(extract_http))
+    // POST for the same reason as /export below: the Origin header the
+    // local-UI check needs is omitted on same-origin GETs.
+    .route("/digest/fetch", post(fetch_http))
+    // POST (not GET): browsers omit the Origin header on same-origin GETs,
+    // so the local-UI Origin check can't see it and a tokenless server
+    // would 401 its own UI. POST always carries Origin.
+    .route("/export", post(export_http))
+    // `serve --follow` (arch/01 §9): the one-shot bootstrap bundle and
+    // the live WAL tail. GET is fine for both — unlike /export/cypher,
+    // callers here are always a follower process carrying an explicit
+    // bearer token, never a same-origin browser GET relying on the
+    // Origin-based local-UI bypass.
+    .route("/snapshot", get(snapshot_http))
+    .route("/ws/wal", get(ws_wal_upgrade))
+    // POST: the query text is the body; kept off /rpc (and thus the OpenRPC
+    // schema / SDKs) as a web-only surface, like /export.
+    .route("/cypher", post(cypher_http))
+    // POST: the export is the body, for a deploy job's `curl`; the same
+    // import `ops.deploys` runs, so the SDKs need nothing new for it.
+    .route("/ops/deploys", post(deploys_http))
+    .route("/cypher/complete", post(complete_http))
+    // GET and POST alike. GET is the shape a script or a curl reaches
+    // for; POST is the only one the browser UI can authorize itself
+    // with, since this server sends `Referrer-Policy: no-referrer` and a
+    // same-origin GET therefore arrives with no proof of where it came
+    // from at all. Same handler, same answer.
+    .route("/cypher/history", get(history_http).post(history_http))
+    .route(
+        "/cypher/history/{id}",
+        get(history_one_http).post(history_one_http),
+    )
+    // Unauthenticated liveness probe for load balancers / orchestrators.
+    .route("/health", get(health))
+    // `.layer` after `.fallback` so the SPA (served by the fallback) is
+    // wrapped too — axum only applies a layer to routes registered before
+    // it, and the fallback is registered here.
+    .fallback(static_handler)
+    .layer(hardening)
+    .with_state(state)
 }
 
 /// `GET /health` — a cheap, unauthenticated liveness check. Deliberately does
@@ -1746,6 +1774,7 @@ pub async fn run(
             configured_provider: opts.embed_provider.as_ref().map(|(p, _, _)| p.clone()),
             retain_commits: opts.retain_commits,
             auth_limiter: FailedAuthLimiter::new(),
+            relay: relay(&opts)?,
             vocab_cache: Mutex::new(None),
         });
         return run_app(state, opts, &resync_needed, &follow_lost).await;
@@ -1771,6 +1800,7 @@ pub async fn run(
         configured_provider: opts.embed_provider.as_ref().map(|(p, _, _)| p.clone()),
         retain_commits: opts.retain_commits,
         auth_limiter: FailedAuthLimiter::new(),
+        relay: relay(&opts)?,
         vocab_cache: Mutex::new(None),
     });
     run_app(state, opts, &resync_needed, &follow_lost).await

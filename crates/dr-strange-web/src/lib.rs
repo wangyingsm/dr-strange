@@ -18,6 +18,8 @@ pub mod fetch;
 #[cfg(feature = "native-backend")]
 mod follow;
 mod methods;
+#[cfg(feature = "replay")]
+pub mod replay;
 mod rpc;
 mod server;
 
@@ -149,6 +151,9 @@ pub struct ServeOptions {
     /// of token, and a background task bootstraps from the master's
     /// `/snapshot` then tails its `/ws/wal`.
     pub follow: Option<FollowOptions>,
+    /// The replay routes' settings (ROADMAP §19).
+    #[cfg(feature = "replay")]
+    pub replay: replay::ReplayOptions,
     /// Hostnames (or `host:port` authorities) `/mcp` answers at besides
     /// loopback and the bind address — the `Host` header a proxy or a LAN
     /// client sends. Honoured only when a bearer token is configured; merged
@@ -255,6 +260,8 @@ impl Default for ServeOptions {
             recall_parsers: None,
             on_start: None,
             follow: None,
+            #[cfg(feature = "replay")]
+            replay: replay::ReplayOptions::default(),
             allowed_hosts: Vec::new(),
             mcp_tool_deadline: None,
         }
