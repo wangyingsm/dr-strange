@@ -24,7 +24,7 @@ use crate::noise::Noise;
 use crate::runs;
 use crate::sig::Signatures;
 use crate::wire::{Request, Response, Usage};
-use crate::{anthropic, gemini, openai};
+use crate::{anthropic, gemini, openai, responses};
 
 /// The wire format a call was made in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,16 +33,19 @@ pub enum Format {
     Anthropic,
     /// OpenAI Chat Completions.
     OpenAi,
+    /// OpenAI Responses.
+    Responses,
     /// Gemini `generateContent`.
     Gemini,
 }
 
 impl Format {
-    /// The format a route names: `anthropic`, `openai` or `gemini`.
+    /// The format a route names: `anthropic`, `openai`, `responses` or `gemini`.
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "anthropic" => Some(Format::Anthropic),
             "openai" => Some(Format::OpenAi),
+            "responses" => Some(Format::Responses),
             "gemini" => Some(Format::Gemini),
             _ => None,
         }
@@ -53,6 +56,7 @@ impl Format {
         match self {
             Format::Anthropic => anthropic::request(body, ids, noise),
             Format::OpenAi => openai::request(body, ids, noise),
+            Format::Responses => responses::request(body, ids, noise),
             Format::Gemini => gemini::request(body, ids, noise),
         }
     }
@@ -62,6 +66,7 @@ impl Format {
         match self {
             Format::Anthropic => anthropic::response(body, ids, noise),
             Format::OpenAi => openai::response(body, ids, noise),
+            Format::Responses => responses::response(body, ids, noise),
             Format::Gemini => gemini::response(body, ids, noise),
         }
     }
@@ -69,7 +74,7 @@ impl Format {
     /// The id a response body gives itself, if any.
     pub fn response_id(self, body: &Value) -> Option<String> {
         let field = match self {
-            Format::Anthropic | Format::OpenAi => "id",
+            Format::Anthropic | Format::OpenAi | Format::Responses => "id",
             Format::Gemini => "responseId",
         };
         body.get(field).and_then(Value::as_str).map(str::to_string)
@@ -80,6 +85,7 @@ impl Format {
         match self {
             Format::Anthropic => "anthropic",
             Format::OpenAi => "openai",
+            Format::Responses => "responses",
             Format::Gemini => "gemini",
         }
     }
@@ -613,6 +619,11 @@ mod tests {
                 Format::OpenAi,
                 json!({"messages": [user("hi")]}),
                 json!({"id": "chatcmpl-1", "choices": [{"message": {"role": "assistant", "content": "a"}}]}),
+            ),
+            (
+                Format::Responses,
+                json!({"input": [user("hi")]}),
+                json!({"id": "resp_1", "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "a"}]}]}),
             ),
             (
                 Format::Gemini,

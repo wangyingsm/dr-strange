@@ -495,3 +495,37 @@ async fn a_gemini_answer_replays_as_events_or_as_an_array() {
     );
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responses_stream_is_recorded_and_replayed_whole_or_streamed() {
+    use dr_strange_replay::live::Format;
+    let answer = json!({"id": "resp_1", "object": "response", "model": "m",
+        "status": "completed", "output": [{"type": "message", "id": "msg_1",
+            "role": "assistant", "content": [{"type": "output_text", "text": "Hi."}]}],
+        "usage": {"input_tokens": 3, "output_tokens": 2}});
+    let sent = dr_strange_replay::sse::playback(Format::Responses, &answer, true);
+    let (upstream, seen) = stub_raw("text/event-stream", sent.clone());
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/responses/v1/responses");
+    let ask = |stream: bool| json!({"model": "m", "stream": stream, "input": "greet"});
+
+    let live = post(&client, &url("record"), &ask(true)).await;
+    assert_eq!(header(&live, "x-drsg-served").as_deref(), Some("live"));
+    assert_eq!(live.text().await.unwrap(), sent);
+    assert_eq!(seen.lock().unwrap()[0].line, "POST /v1/responses HTTP/1.1");
+
+    let whole = once_recorded(&client, &url("strict"), &ask(false)).await;
+    let body = whole.json::<Value>().await.unwrap();
+    assert_eq!(body["output"][0]["content"][0]["text"], "Hi.");
+    let streamed = post(&client, &url("strict"), &ask(true)).await;
+    let text = streamed.text().await.unwrap();
+    assert!(text.starts_with("event: response.created"), "{text}");
+    assert!(text.contains("event: response.completed"), "{text}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "both replays came from the plane"
+    );
+}

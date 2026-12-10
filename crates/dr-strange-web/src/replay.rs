@@ -253,7 +253,7 @@ async fn relay(
     let Some(format) = Format::parse(&format) else {
         return (
             StatusCode::NOT_FOUND,
-            format!("`{format}` is not a format: anthropic, openai or gemini"),
+            format!("`{format}` is not a format: anthropic, openai, responses or gemini"),
         )
             .into_response();
     };
@@ -552,6 +552,7 @@ fn recordable(call: &Incoming) -> Option<Option<String>> {
     match call.format {
         Format::Anthropic => (rest == "v1/messages").then_some(None),
         Format::OpenAi => rest.ends_with("chat/completions").then_some(None),
+        Format::Responses => rest.ends_with("responses").then_some(None),
         Format::Gemini => {
             let (_, model) = rest.split_once("models/")?;
             let (model, verb) = model.split_once(':')?;
@@ -606,7 +607,7 @@ fn send(relay: &Relay, call: &Incoming) -> Result<ureq::http::Response<ureq::Bod
     let upstream = &relay.options.config.upstream;
     let base = match call.format {
         Format::Anthropic => &upstream.anthropic,
-        Format::OpenAi => &upstream.openai,
+        Format::OpenAi | Format::Responses => &upstream.openai,
         Format::Gemini => &upstream.gemini,
     };
     let mut url = format!("{}/{}", base.trim_end_matches('/'), call.rest);
@@ -698,7 +699,7 @@ fn error(format: Format, status: StatusCode, message: &str) -> Outgoing {
         Format::Anthropic => {
             json!({"type": "error", "error": {"type": "invalid_request_error", "message": message}})
         }
-        Format::OpenAi => {
+        Format::OpenAi | Format::Responses => {
             json!({"error": {"message": message, "type": "invalid_request_error", "code": "drsg_replay"}})
         }
         Format::Gemini => {
