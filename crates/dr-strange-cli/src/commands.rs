@@ -5022,7 +5022,7 @@ pub fn replay_stamp(db: &Database, stamp: &RunStamp<'_>, out: &mut dyn Write) ->
 
 /// Gives the runs recorded beside `plane` on uncommitted code the commit
 /// whose tree they ran, now that one may exist; a failure is logged.
-#[cfg(feature = "replay")]
+#[cfg(all(feature = "digest", feature = "replay"))]
 fn settle_runs(db: &Database, plane: &str, dir: &Path) {
     let runs = dr_strange_replay::fold::RunsPlane::of(plane);
     match dr_strange_replay::stamp::settle(db, &runs, dir) {
@@ -5039,7 +5039,7 @@ fn settle_runs(db: &Database, plane: &str, dir: &Path) {
 }
 
 /// Nothing to settle in a build without replay.
-#[cfg(not(feature = "replay"))]
+#[cfg(all(feature = "digest", not(feature = "replay")))]
 fn settle_runs(_: &Database, _: &str, _: &Path) {}
 
 /// The export `--from` names, or standard input for `-`.
