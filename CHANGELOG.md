@@ -8,8 +8,10 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [3.0.0] - 2026-12-13
 
-A change to a coding agent is usually judged by running it once and reading the
-result, which cannot tell a regression from the model's jitter. This release
+A change to an agent built on a model API — one that codes, automates a
+workflow, writes, or orchestrates other agents — is usually judged by running it
+once and reading the result, which cannot tell a regression from the model's
+jitter. This release
 adds **`drsg replay`** (ROADMAP §19). It records agent runs into a
 `<plane>_runs` plane as one content-addressed conversation tree per task: runs
 that said the same thing share nodes, and the tree forks where they first
