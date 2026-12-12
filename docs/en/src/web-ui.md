@@ -244,7 +244,7 @@ and narrowed to one label; selecting a node change focuses it in the canvas.
 
 ## Runs
 
-The Runs view reads a `<name>_runs` plane ([Chapter 10](./coding-agent.md)):
+The Runs view reads a `<name>_runs` plane ([Chapter 11](./agent-runs.md)):
 pick the plane, then a task from the filterable list, and its runs are drawn as
 one tree — each turn the runs share once, and a fork, labelled with how many
 runs took each branch, where they first differ. A legend lists the task's runs,

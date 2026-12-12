@@ -328,7 +328,7 @@ allow_private = []                          # see below — normally left empty
 proxy = "http://127.0.0.1:7897"             # or socks5://…; overridden by ALL_PROXY / HTTPS_PROXY / HTTP_PROXY
 no_proxy = ".internal, 192.168.1.10"        # NO_PROXY-style bypass list; overridden by NO_PROXY
 
-[replay.normalise]                          # recorded agent runs (Chapter 10); all optional
+[replay.normalise]                          # recorded agent runs (Chapter 11); all optional
 replace = [                                 # applied in order, after the built-in rules
   { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
 ]

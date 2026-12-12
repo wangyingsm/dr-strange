@@ -1,0 +1,280 @@
+# Agent Runs
+
+An agent built on a model API — one that writes code, automates a workflow,
+drafts text, or orchestrates other agents — changes by its prompt, its tools and
+its model. Such a change is usually judged by running the agent once and
+reading the result, and one run cannot tell a regression from the model's
+jitter: the same agent, asked the same thing, answers differently from run to
+run. This chapter is about telling the two apart.
+
+`drsg replay` records an agent's runs — every model call, and the tool results
+between them — into a `<name>_runs` plane, one conversation tree per task. It
+shows where runs diverge and whether they pass the checks you define; it
+compares two groups of runs with the statistics that separate a change from
+noise; and it serves a recording back in place of the model and the tools, so a
+test can show that a changed agent still takes a recorded path.
+
+Nothing here depends on what the agent does. It needs only to reach its model
+through `drsg serve` — by its base URL, or the `replay` helper in the
+[SDKs](./sdk.md#recording-and-replaying-an-agent) — or to report its own calls,
+or to be one whose recordings `replay import` reads. `<name>` is any plane
+name: beside a repository's code plane ([Chapter 10](./coding-agent.md)) runs
+are also placed in that repository's history, and a plane of its own works the
+same way without it.
+
+## The runs plane
+
+`drsg replay import` folds
+recorded runs into `<name>_runs`: what each model call was asked and what it
+answered, as a path from the task through the environment (system prompt and
+tools) to every message. A node's key is its content and its parent's key, so
+two runs that said the same thing are one path, and the tree forks exactly
+where they first differed; what differs per run — tokens, model, request ids,
+timestamps — rides on that run's own edges. Claude Code records a run when
+`CLAUDE_CODE_ENABLE_TELEMETRY=1` and `OTEL_LOG_RAW_API_BODIES=file:<dir>` are
+set (version 2.1.274 or later, for the `index.jsonl` the import reads); the
+bodies hold the whole conversation, so the directory is as sensitive as the
+transcript. Text that changes between runs without the model seeing a different
+conversation — a billing header, a remaining-token note, a per-session
+scratchpad path, tool-call ids — is normalised before keys are taken. Noise
+only you know of, such as a date your agent writes into its prompt, goes in
+`[replay.normalise]` in `drsg.toml`: each `replace` rule's matches become its
+`with`, taken literally. Such a rule changes keys, so one too broad merges
+states the model saw differently; each run records the rule set it was
+imported under, and each hop the rules that changed its message. Each answer
+also gets a signature, `sig`, on the run's hop into it: the tools it called with
+their arguments, in order, or `answer` when it called none, its prose left out.
+Two runs whose exact states never meet can still be aligned step by step on it.
+`[replay.signature.<tool>]` leaves arguments out of one tool's signature or
+rewrites them; it never changes a key. `runs`
+then lists a plane's runs task by task, with how many distinct endings
+each task reached, and `diverge` walks one task's runs together and names the
+first step where they split and what each branch said there. A split at the
+environment names the tool whose definition changed, because a harness that
+served a different tool is not the model answering differently — the
+distinction this plane exists to draw, since a change to an agent is judged
+against the spread of its runs, not against one of them.
+
+## Checks
+
+What makes a run good is yours to say, in `[[replay.check]]`. `final_matches`
+passes when the final answer matches a regular expression; `grounded_numbers`
+passes when every number in the final answer appears in a tool result or in
+what the user said, written either way (`1,234.50` and `1234.5` are one
+number), and an answer with no numbers passes it. Checks are evaluated from the
+plane, along each run's own path, and each run's verdicts are stored on its
+`Run` node as `checks`; `replay import --apply` judges the runs it imports, and
+`replay check --apply` judges every run again after a check changes.
+
+## Comparing runs
+
+`compare` sets two groups of runs against each other, each picked by filters
+over the runs' own properties: `model=…`, `session=…`, `source=…`, and
+`since=`/`until=` on the start time, joined by `,`, so a group never has to be
+labelled when it is imported. For each check it gives both pass rates and
+Fisher's exact test, and when the difference is undecided, about how many runs a
+side would decide it at that size. It lists the trajectories — each run's
+sequence of step signatures — with how often each side took each, tested one by
+one and corrected for how many were tested; trajectories that call the same
+tools are told apart by the first step where they differ. Model calls, input and
+output tokens get a bootstrap interval of the difference in means, drawn only
+when each side has at least five runs. These are the numbers that separate a
+change from jitter: in the runs this plane was designed on, seven of ten
+against two of five looked like a regression and was not (p = 0.33).
+
+## Forgetting runs
+
+`replay forget <run>…` removes runs, named as `runs` lists them or by key: each
+run's own steps and its `Run` node go, and so does every message on its path
+that no other run reaches. The task, the environment and every message another
+run passes through are kept, so forgetting a run never changes what the runs
+left behind say. Like `import` and `check`, it reports what it would remove —
+steps, nodes, and the shared nodes it keeps — until `--apply`; the MCP `forget`
+verb takes `apply` the same way.
+
+## Recording through the relay
+
+Runs need not wait for an export. `drsg serve` relays a model API under
+`/replay/`, and an agent whose base URL points there runs unchanged: it sends
+nothing it would not send in production, and each call it makes is folded into
+`<plane>_runs` as it is answered. Anthropic Messages, OpenAI Chat Completions,
+OpenAI Responses and Gemini `generateContent` are read, streamed or not.
+
+```console
+$ ANTHROPIC_BASE_URL=http://127.0.0.1:7700/replay/myrepo/replay/anthropic claude
+$ OPENAI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/strict/openai/v1 python agent.py
+$ GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/record/gemini python gemini_agent.py
+```
+
+The base URL carries the policy. `record` asks the model every time. `replay`
+serves the answer most recorded runs gave at that exact state, and asks the
+model where the conversation leaves the recorded tree, recording the new
+branch; `pin:<run>` serves one run's answers instead. `strict` refuses a call it
+has no answer for, naming what was recorded where the conversation left the
+tree, which is how a test shows that a change to an agent did not take a new
+path. A state is exact: another system prompt or tool list is another input,
+and is never served a recorded answer. Each answer keeps the system prompt and
+tools of its own call, so an agent that loads a tool mid-run, as Claude Code
+does through `ToolSearch`, is served from there on when it loads the same one.
+One recording serves both kinds of
+client — an answer is kept whole, and played back as a stream when the call
+asks for one. A call continues the run whose last answer its conversation
+extends, and otherwise starts a run; `POST /replay/<plane>/run/<name>` names
+the runs that follow, for a harness that labels its own, and
+`POST /replay/<plane>/run` returns to telling them apart by conversation.
+The routes forward the caller's own API key and record bodies only, never
+headers. For that reason they answer this machine alone — a loopback peer, a
+loopback `Host`, no browser `Origin` — and no token opens them from elsewhere:
+a query-string credential in a base URL is mangled by most official SDKs, and
+an agent that sent a header only a test needs would no longer be the agent in
+production. `[replay.upstream]` moves a provider, to a local OpenAI-compatible
+server for instance.
+
+A threaded call names an earlier answer and carries only what is new since:
+OpenAI Responses by `previous_response_id`, Anthropic's thread form by a
+`thread` of type `continue`. The relay keeps the calls it has answered, so it
+records and looks up such a call as the whole conversation it stands for. A
+replayed answer is given an id the relay issues, because no provider ever saw
+it; a continue of that id resolves here, and if it misses and goes to the
+model it is sent as the whole conversation, without the id. A continue of an
+answer this server never saw — one from before a restart, say — is refused by
+`strict` and `pin:`, and relayed unrecorded by `record` and `replay`.
+
+## Agents that report their own calls
+
+An agent that reports its own calls is recorded without moving its base URL.
+Each agent's runs carry its name as their `source`, and a live run continues
+only runs of the same source.
+
+| Agent | How | Source | Served by `replay`/`strict` |
+|---|---|---|---|
+| Claude Code | OTLP logs, `OTEL_LOG_RAW_API_BODIES=1` | `claude-code` | yes |
+| CodeBuddy Code | OTLP traces, `OTEL_LOG_RAW_API_BODIES=1` | `codebuddy` | no |
+| OpenCode (any AI SDK app) | OTLP traces, `experimental.openTelemetry` | `ai-sdk` | no |
+| pi | `integrations/pi/drsg-replay.ts` | `pi` | yes |
+| Codex | `replay import --from codex` on `CODEX_ROLLOUT_TRACE_ROOT` | `codex` | no |
+| CodeBuddy Code, pi | `replay import --from codebuddy` / `--from pi` | `codebuddy` / `pi` | no |
+
+Point an exporter at `http://127.0.0.1:7700/replay/<plane>/otlp`
+(`OTEL_EXPORTER_OTLP_ENDPOINT`): `/v1/logs` and `/v1/traces` take OTLP/HTTP in
+JSON or protobuf, gzipped or not, and what they refuse — a body cut at the
+agent's content limit, a threaded call whose start this server never saw — is
+answered as OTLP's `partial_success`, which the exporter reports. An answer is
+served only when what was recorded is the body a client received: Claude Code
+exports the response body, and pi's extension the provider's own stream
+events, which are assembled as the proxy assembles a relayed stream. CodeBuddy
+Code, the AI SDK, Codex and pi's session files keep the agent's account of an
+answer instead; those runs are compared and diverged like any other, but never
+replayed. pi's session files also lack the tool definitions, so a run imported
+from them keys on an empty tool list.
+
+Two limits come from the agents. CodeBuddy Code cuts an inline body at 60 KB,
+with no setting to raise it; record a long conversation with
+`OTEL_LOG_RAW_API_BODIES=file:<dir>` and `replay import --from codebuddy`.
+`opencode run` exits before its last span is exported, so the final call of
+every task is lost; record OpenCode through the proxy instead, by pointing its
+provider's `baseURL` at `/replay/<plane>/record/openai/v1` (or `…/anthropic`),
+which keeps every call, each with a body a replay can serve.
+
+## Tool calls
+
+A replayed model asks for tools, and a replay that ran them would not be one:
+a file read twice is two reads of whatever is there now. `drsg replay mcp`
+stands where the agent's config names a stdio MCP server's command, with the
+server's own command after `--`:
+
+```json
+{ "mcpServers": { "fs": {
+    "command": "drsg",
+    "args": ["replay", "mcp", "--plane", "myrepo", "--name", "fs",
+             "--", "npx", "@modelcontextprotocol/server-filesystem", "."] } } }
+```
+
+Every message passes through unread except a `tools/call`, which it puts to
+`drsg serve` under the policy of the model call the agent last made through
+`/replay`. Under `record` the server answers, and its result is kept as a
+`ToolResult` node under the model answer that asked for it, by a `CALLED` edge
+naming the run. Under `replay` a kept result is served without the server,
+marked `_meta.drsg.replayed_from` with the run it came from; a call the
+recording never made goes to the server and is recorded. Under `strict` such a
+call is refused, as an MCP error naming the tool and the server. A run recorded before any tool
+call was still holds each result as the `tool_result` the agent sent back to the
+model; a replay serves that text and marks it `derived`, because it is the
+agent's copy of the result and not the server's. The server's handshake
+(`initialize` and `tools/list`) is kept too, so with `--stand-in` the shim
+answers it from the plane and starts the server only when a call has no kept
+result — a replay that never touches the tool never starts it. Tools that are
+not an MCP server — functions an agent's own code calls — are recorded and
+replayed by the [SDKs](./sdk.md#recording-and-replaying-an-agent), which wrap
+each function the same way.
+
+## Runs and commits
+
+When an agent's code is kept in git, a run is a measurement of that code as it
+stood, so each run is placed in the repository's history. At its first call it
+is stamped from the repository the code plane beside it was digested from, or
+the one `serve watch --dir` (or `[server].source_root`) names; a runs plane with
+neither is not stamped. `base` is the commit the working tree sat on, `tree`
+the git tree the working tree would commit as, and `rev` the commit whose
+code ran — set only when that is exact, so a run on uncommitted code has a
+`base` and no `rev`. When a later commit's tree is a run's own tree, the run is
+settled on it without being asked: `drsg serve` looks each time it syncs a
+commit. A commit that is not exactly what ran — a partial commit, an edit made
+after the run — settles nothing, and `replay stamp <run>… --rev <rev> --apply`
+says so by hand, marking the run `rev_by: hand`; `tree:<prefix>` names every
+run made on one working tree. An untracked file over 8 MiB is left out of the
+tree, which is then marked partial. `compare` selects on these: `rev=` the
+commit the code was exactly, `base=` the one it was made on, and `dirty=true`
+the runs on uncommitted code, each resolved through `<name>_git`, so a branch,
+a tag or `HEAD~3` names a side:
+
+```console
+$ drsg replay compare rev=v2.3.0 --vs dirty=true --plane myrepo
+```
+
+## Judges
+
+Some outcomes a regular expression cannot judge. A `[[replay.judge]]` puts a
+rubric to a model instead:
+
+```toml
+[[replay.judge]]
+name = "region"
+rubric = "The answer names the region with the highest revenue."
+provider = "ollama"        # any provider `drsg ask` takes; default openai
+model = "gemma4:e4b"
+against = "south"          # the check it is calibrated against; default: all of them
+samples = 3                # asks per run; the majority is the verdict
+min_runs = 20              # calibration needs this many runs judged by both
+min_kappa = 0.6
+```
+
+`replay judge --plane myrepo --apply` shows the model each run's task, what the
+agent was given — its user turns and tool results, the newest kept first, 2,000
+characters each and 20,000 in all — its final answer and the rubric, and reads
+PASS or FAIL off the first line of the reply. Each sample is cached on the run's
+last message, under the model's name and a hash of the prompt, so runs that end
+alike share it, a second run asks only for the samples still missing, and a
+rewritten rubric starts over. A reply that fails or says neither is reported
+and not cached. With more than one sample, the majority is the verdict; an even
+split is no verdict, and the report gives how often repeated asks flipped.
+Without `--apply` it asks nothing and says how many calls applying would make.
+
+A judge is trusted only as far as it agrees with what is already trusted. Each
+report gives its agreement with its check over the runs both judged, and
+Cohen's κ, which discounts the agreement chance alone would give; κ is `n/a`
+when either side gave one verdict to every run, since there is then nothing to
+measure. A judge is *calibrated* once both thresholds are met, and only then
+does `compare` test its verdicts, as a row named `<judge> (judge)`; an
+uncalibrated one is listed with its numbers and left out. The threshold is not
+a formality: on three recorded Claude Code runs, a 4B local model asked
+whether an answer stated a dollar amount said no to one that opened with
+`$2,744.50`, every time, agreeing with the check on one run in three (κ 0.00);
+the same model, asked whether the first sentence contained a `$`, agreed on
+every run (κ 1.00). Run `replay check --apply` before judging, since
+calibration reads the checks' stored verdicts.
+
+## In the web UI
+
+The web UI's [Runs](./web-ui.md#runs) view draws a task's runs as this chapter
+describes them: one tree, each shared turn once, a fork where runs first differ.

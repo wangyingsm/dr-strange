@@ -121,7 +121,7 @@ UTF-8），**401** 表示令牌有误，**422** 表示存储方面的原因（�
 
 ### `/replay/{plane}/{policy}/{format}/…`
 
-中继并录制一次模型 API 调用（[第 10 章](./coding-agent.md)）。路径的其余部分即提供方
+中继并录制一次模型 API 调用（[第 11 章](./agent-runs.md)）。路径的其余部分即提供方
 自己的路径：智能体的 base URL 止于 `{format}`，取值为 `anthropic`、`openai`（Chat
 Completions）、`responses`（OpenAI Responses）或 `gemini`；`{policy}` 为 `record`、`replay`、`strict` 或 `pin:<run>`。查询串与一组固定
 的请求头——提供方的密钥与版本请求头、`content-type`、`accept`、`user-agent`——会发往
@@ -156,7 +156,7 @@ JSON 或 protobuf 编码，可经 gzip 压缩；无法折叠的内容以 OTLP �
 
 ### `POST /runs/compare`
 
-Web 界面 Runs 视图对照两组运行（[第 10 章](./coding-agent.md)）。请求体为
+Web 界面 Runs 视图对照两组运行（[第 11 章](./agent-runs.md)）。请求体为
 `{plane, a, vs, task?}`：`plane` 为代码平面或其 `_runs` 平面，`a` 与 `vs` 为两侧的
 选择器，写法与 `replay compare` 相同，`task` 为任务键或任务所含的文本。应答为
 `{report}`，即以数据形式给出的对照结果——两侧、各检查行及其计数、`p` 与结论、被排除的

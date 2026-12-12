@@ -141,7 +141,7 @@ Kubernetes, GitHub, GitLab, Jenkins and a pipeline's own records.
 
 ### `/replay/{plane}/{policy}/{format}/…`
 
-A model API relayed and recorded ([Chapter 10](./coding-agent.md)). The rest of
+A model API relayed and recorded ([Chapter 11](./agent-runs.md)). The rest of
 the path is the provider's own: an agent's base URL ends at `{format}`, which is
 `anthropic`, `openai` (Chat Completions), `responses` (OpenAI Responses) or
 `gemini`, and `{policy}` is `record`, `replay`,
@@ -184,7 +184,7 @@ token it presents.
 ### `POST /runs/compare`
 
 The web UI's Runs view comparing two groups of runs ([Chapter
-10](./coding-agent.md)). The body is `{plane, a, vs, task?}`: `plane` the code
+11](./agent-runs.md)). The body is `{plane, a, vs, task?}`: `plane` the code
 plane or its `_runs` plane, `a` and `vs` each side's selector as `replay
 compare` takes it, `task` a task key or text it contains. The answer is
 `{report}`, the comparison as data — sides, check rows with their tallies, `p`

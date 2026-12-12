@@ -157,7 +157,7 @@ reconstruct the exact before/after of a change ([Chapter
 
 An agent's own tests can run it against recorded model answers and tool
 results, through `drsg serve`'s `/replay/` routes ([Chapter
-10](./coding-agent.md)). Each SDK has a `Replay` helper with three parts: the
+11](./agent-runs.md)). Each SDK has a `Replay` helper with three parts: the
 base URL to give the agent's provider client, which carries the plane, the
 policy (`record`, `replay`, `strict` or `pin:<run>`) and the API format; a scope
 that names the runs the calls inside it make; and a wrapper for each tool
