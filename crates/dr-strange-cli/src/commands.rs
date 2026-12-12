@@ -4872,6 +4872,78 @@ pub fn replay_compare(
     Ok(())
 }
 
+/// A chat provider asked a judge's prompts.
+#[cfg(feature = "replay")]
+struct ChatJudge(dr_strange_llm::OpenAiProvider);
+
+#[cfg(feature = "replay")]
+impl dr_strange_replay::judge::Model for ChatJudge {
+    fn name(&self) -> String {
+        self.0.model().to_string()
+    }
+
+    fn ask(&self, system: &str, user: &str) -> std::result::Result<String, String> {
+        use dr_strange_llm::Chat;
+        self.0
+            .complete(system, user)
+            .map(|r| r.text)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Puts every run to every `[[replay.judge]]`: a preview tallies the cache and
+/// asks nothing; apply builds each judge's model and asks for what is missing.
+#[cfg(feature = "replay")]
+pub fn replay_judge(
+    db: &Database,
+    plane: &str,
+    config: &dr_strange_replay::config::Config,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_strange_replay::judge::Model;
+    let mut models: ahash::AHashMap<String, Box<dyn Model>> = ahash::AHashMap::new();
+    if apply {
+        for rule in &config.judge {
+            let provider = dr_strange_llm::build_provider(
+                rule.provider.as_deref().unwrap_or("openai"),
+                rule.model.as_deref(),
+                None,
+                None,
+                false,
+            )?;
+            models.insert(rule.name.clone(), Box::new(ChatJudge(provider)));
+        }
+    }
+    replay_judge_with(db, plane, config, &models, out)
+}
+
+/// [`replay_judge`] with the models given: none is a preview.
+#[cfg(feature = "replay")]
+fn replay_judge_with(
+    db: &Database,
+    plane: &str,
+    config: &dr_strange_replay::config::Config,
+    models: &ahash::AHashMap<String, Box<dyn dr_strange_replay::judge::Model>>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_strange_replay::{fold, judge};
+    let judges = judge::Judges::new(&config.judge, &config.check)?;
+    if judges.is_empty() {
+        out.write_all(b"no judges: add a [[replay.judge]] to drsg.toml\n")?;
+        return Ok(());
+    }
+    let plane = fold::RunsPlane::named(plane);
+    let mode = if models.is_empty() {
+        fold::Mode::Preview
+    } else {
+        fold::Mode::Apply
+    };
+    let judged = judge::judge(db, &plane, &judges, models, mode)?;
+    out.write_all(judged.render(&plane).as_bytes())?;
+    Ok(())
+}
+
 /// Judges every run in a runs plane with `[[replay.check]]`, storing the verdicts on apply.
 #[cfg(feature = "replay")]
 pub fn replay_check(
@@ -5700,6 +5772,77 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let err = replay_runs(&db, "code", None, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("drsg replay import"), "{err}");
+    }
+
+    /// Fails every prompt it is asked.
+    #[cfg(feature = "replay")]
+    struct Fails;
+
+    #[cfg(feature = "replay")]
+    impl dr_strange_replay::judge::Model for Fails {
+        fn name(&self) -> String {
+            "fails".into()
+        }
+
+        fn ask(&self, _: &str, _: &str) -> std::result::Result<String, String> {
+            Ok("FAIL\nwrong region".into())
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn replay_judge_previews_then_asks_and_refuses_a_bad_judge() {
+        use dr_strange_replay::config::{CheckRule, Config, JudgeRule};
+        use dr_strange_replay::judge::Model;
+        let config = Config {
+            check: vec![CheckRule {
+                name: "south".into(),
+                final_matches: Some("(?i)south".into()),
+                grounded_numbers: false,
+            }],
+            judge: vec![JudgeRule {
+                name: "right".into(),
+                rubric: "Names the leading region.".into(),
+                against: Some("south".into()),
+                ..JudgeRule::default()
+            }],
+            ..Config::default()
+        };
+        let db = Database::in_memory().unwrap();
+        let import = RunImport {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dr-strange-replay/tests/fixtures/claude-code"),
+            format: RunFormat::ClaudeCode,
+            config: config.clone(),
+            rev: None,
+        };
+        cap(|o| replay_import(&db, &import, "code", true, o));
+
+        let none = cap(|o| replay_judge(&db, "code", &Config::default(), true, o));
+        assert!(none.starts_with("no judges"), "{none}");
+        let preview = cap(|o| replay_judge(&db, "code", &config, false, o));
+        assert!(preview.contains("3 model call(s) needed"), "{preview}");
+
+        let models: ahash::AHashMap<String, Box<dyn Model>> =
+            ahash::AHashMap::from_iter([("right".to_string(), Box::new(Fails) as Box<dyn Model>)]);
+        let applied = cap(|o| replay_judge_with(&db, "code", &config, &models, o));
+        assert!(applied.contains("right: 0/3 passed"), "{applied}");
+        assert!(
+            applied.contains("uncalibrated against south: agreed on 0/3"),
+            "{applied}"
+        );
+        assert!(applied.contains("3 model call(s) made"), "{applied}");
+
+        let clash = Config {
+            judge: vec![JudgeRule {
+                name: "south".into(),
+                rubric: "x".into(),
+                ..JudgeRule::default()
+            }],
+            ..config
+        };
+        let err = replay_judge(&db, "code", &clash, false, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("used by a check"), "{err}");
     }
 
     #[test]

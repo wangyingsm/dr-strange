@@ -1068,6 +1068,22 @@ enum ReplayCmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Ask a model whether each run's outcome meets the rubric of each
+    /// `[[replay.judge]]` in `drsg.toml`, and report how far each judge agrees
+    /// with the checks. Verdicts are cached per model and prompt, so only new
+    /// runs cost a call. Run `replay check --apply` first: calibration reads
+    /// the checks' stored verdicts. Dry-run by default, and a dry run makes no
+    /// call.
+    Judge {
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Ask the model and write the verdicts (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
     /// Forget runs: each one's own hops and its `Run`, and every message on
     /// its path no other run reaches. What other runs share is kept.
     /// Dry-run by default.
@@ -2445,6 +2461,10 @@ fn run_replay(
             let db = commands::open(db_path, cfg)?;
             commands::replay_check(&db, &plane, &cfg.replay, apply, out)
         }
+        ReplayCmd::Judge { plane, apply } => {
+            let db = commands::open(db_path, cfg)?;
+            commands::replay_judge(&db, &plane, &cfg.replay, apply, out)
+        }
         ReplayCmd::Forget { runs, plane, apply } => {
             let db = commands::open(db_path, cfg)?;
             commands::replay_forget(&db, &plane, &runs, apply, out)
@@ -3698,6 +3718,10 @@ mod tests {
             (vec!["replay", "check", "--plane", "repo", "--apply"], |c| {
                 matches!(c, Command::Replay(ReplayCmd::Check { apply: true, .. }))
             }),
+            (
+                vec!["replay", "judge", "--plane", "repo"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Judge { apply: false, plane }) if plane == "repo"),
+            ),
             (
                 vec!["replay", "diverge", "task:ab", "--plane", "repo"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
