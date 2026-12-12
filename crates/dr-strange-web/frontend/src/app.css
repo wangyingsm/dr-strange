@@ -713,12 +713,14 @@ nav button.active {
 }
 .search {
   position: relative;
-  flex: 0 1 auto;
+  /* Shrinks before the nav does, so a narrow window never overlaps the two. */
+  flex: 0 1 26rem;
+  min-width: 8rem;
 }
 .search input {
   font: inherit;
   font-size: 0.9rem;
-  width: 26rem;
+  width: 100%;
   max-width: 34vw;
   background: var(--panel);
   color: var(--fg);
