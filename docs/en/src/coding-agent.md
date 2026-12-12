@@ -326,7 +326,10 @@ branch; `pin:<run>` serves one run's answers instead. `strict` refuses a call it
 has no answer for, naming what was recorded where the conversation left the
 tree, which is how a test shows that a change to an agent did not take a new
 path. A state is exact: another system prompt or tool list is another input,
-and is never served a recorded answer. One recording serves both kinds of
+and is never served a recorded answer. Each answer keeps the system prompt and
+tools of its own call, so an agent that loads a tool mid-run, as Claude Code
+does through `ToolSearch`, is served from there on when it loads the same one.
+One recording serves both kinds of
 client — an answer is kept whole, and played back as a stream when the call
 asks for one. A call continues the run whose last answer its conversation
 extends, and otherwise starts a run; `POST /replay/<plane>/run/<name>` names

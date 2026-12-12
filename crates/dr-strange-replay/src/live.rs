@@ -177,6 +177,8 @@ struct Joint<'r> {
     task: Option<NodeKey>,
     /// The run's environment key.
     env: String,
+    /// This call's own environment key.
+    call_env: NodeKey,
     /// Whether this call names another environment than the run's.
     env_changed: bool,
 }
@@ -228,6 +230,7 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     answer_hop.extend(props([
         ("format", s(call.format.as_str())),
         ("served", s(call.served.as_str())),
+        ("env", s(joint.call_env.as_str())),
     ]));
     if let Some(raw) = call.raw {
         answer_hop.extend(props([("raw", s(raw))]));
@@ -285,12 +288,14 @@ fn join<'r>(
         Some((held, run)) => {
             let env = runs::text(run, "env");
             let task = stored_key(handle, run, OF)?;
+            let call_env = fold::env_key(&task, request);
             Joint {
                 run: Some(run),
                 held,
                 at: stored_key(handle, run, ENDS)?,
                 task: None,
-                env_changed: fold::env_key(&task, request).as_str() != env,
+                env_changed: call_env.as_str() != env,
+                call_env,
                 env,
             }
         }
@@ -306,6 +311,7 @@ fn join<'r>(
                 run: None,
                 held: 0,
                 env: env.as_str().to_string(),
+                call_env: env.clone(),
                 at: env,
                 task: Some(task),
                 env_changed: false,

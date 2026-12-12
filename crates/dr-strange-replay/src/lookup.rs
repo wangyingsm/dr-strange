@@ -1,9 +1,12 @@
 //! A recorded answer for a call, found by walking the call's conversation
 //! down the runs plane.
 //!
-//! A call is at a recorded state when its task, its environment (system prompt
-//! and tools) and every message key the same nodes a recorded run walked: a
-//! different system prompt is a different input, so it never hits. At that
+//! A call is at a recorded state when its task and every message key the same
+//! nodes a recorded run walked, and that run's answer there was made in the
+//! call's own environment (system prompt and tools). A run whose tools changed
+//! mid-way keeps its path under the environment it opened in, so the walk may
+//! begin at any environment the task was opened in; but a different system
+//! prompt is a different input, so an answer made under another never hits. At that
 //! state each run recorded one answer; the pinned run's is served when a run is
 //! pinned, else the answer most runs gave, its latest recording. Only an answer
 //! recorded in the call's own wire format can be served, since what is served
@@ -121,36 +124,40 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         Err(e) => return Err(e.into()),
     };
     let task = NodeKey::of("task", &[&task_of(&request.messages).unwrap_or_default()]);
-    let mut key = fold::env_key(&task, request);
-    let Some(mut node) = handle.node_by_key(key.as_str())?.map(|n| n.id) else {
-        let reason = match handle.node_by_key(task.as_str())? {
-            Some(_) => "this task was recorded with another system prompt or tools",
-            None => "this task was never recorded",
-        };
-        return miss(0, reason, Vec::new());
+    let Some(task_node) = handle.node_by_key(task.as_str())? else {
+        return miss(0, "this task was never recorded", Vec::new());
     };
-    for (held, msg) in request.messages.iter().enumerate() {
-        let next = NodeKey::child(&key, msg);
-        match handle.node_by_key(next.as_str())? {
-            Some(n) => {
-                key = next;
-                node = n.id;
-            }
-            None => {
-                let siblings = siblings(&handle, node)?;
-                return miss(
-                    held,
-                    "the conversation leaves the recorded runs here",
-                    siblings,
-                );
-            }
-        }
+    let env = fold::env_key(&task, request);
+    let walks = starts(&handle, task_node.id, &env)?
+        .into_iter()
+        .map(|start| walk(&handle, start, request))
+        .collect::<Result<Vec<_>>>()?;
+    let ends: Vec<&Walk> = walks.iter().filter(|w| w.held == messages).collect();
+    if ends.is_empty() {
+        let Some(deepest) = walks.iter().rev().max_by_key(|w| w.held) else {
+            return miss(
+                0,
+                "this task was recorded with another system prompt or tools",
+                Vec::new(),
+            );
+        };
+        let siblings = siblings(&handle, deepest.node)?;
+        return miss(
+            deepest.held,
+            "the conversation leaves the recorded runs here",
+            siblings,
+        );
     }
-    let answers = answers(&handle, node)?;
+    let (answers, elsewhere) = made_here(&handle, &ends, &env)?;
     let of: usize = answers.iter().map(|a| a.edges.len()).sum();
     if of == 0 {
-        return miss(messages, "no run was answered at this point", Vec::new());
+        let reason = match elsewhere {
+            0 => "no run was answered at this point",
+            _ => "this task was recorded with another system prompt or tools",
+        };
+        return miss(messages, reason, Vec::new());
     }
+    let node = ends[0].node;
     let pick = match ask.pin {
         Some(pin) => answers.iter().find_map(|a| {
             a.edges
@@ -197,6 +204,87 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         runs: answer.edges.len(),
         of,
     }))
+}
+
+/// How far a call's messages reach from one recorded environment.
+struct Walk {
+    /// The environment's key.
+    start: String,
+    /// How many of the call's messages it holds, in order.
+    held: usize,
+    /// The node the walk stopped at.
+    node: NodeId,
+}
+
+/// The environments `task`'s runs opened in, the call's own `env` first.
+fn starts(handle: &PlaneHandle<'_>, task: NodeId, env: &NodeKey) -> Result<Vec<(String, NodeId)>> {
+    let mut out = Vec::new();
+    for n in handle.neighbors(task, Dir::Out, Some(NEXT))? {
+        if let Some(key) = handle.node(n.node)?.and_then(|e| e.external_key) {
+            out.push((key, n.node));
+        }
+    }
+    out.sort_by_key(|(key, id)| (key != env.as_str(), *id));
+    out.dedup();
+    Ok(out)
+}
+
+/// Walks `request`'s messages down from `start` as far as the plane holds them.
+fn walk(handle: &PlaneHandle<'_>, start: (String, NodeId), request: &Request) -> Result<Walk> {
+    let (env, mut node) = start;
+    let mut key = NodeKey::stored(env.clone());
+    for (held, msg) in request.messages.iter().enumerate() {
+        let next = NodeKey::child(&key, msg);
+        match handle.node_by_key(next.as_str())? {
+            Some(n) => {
+                key = next;
+                node = n.id;
+            }
+            None => {
+                return Ok(Walk {
+                    start: env,
+                    held,
+                    node,
+                });
+            }
+        }
+    }
+    Ok(Walk {
+        start: env,
+        held: request.messages.len(),
+        node,
+    })
+}
+
+/// The answers at the walks' ends made in `env`, and how many were made in another.
+fn made_here(
+    handle: &PlaneHandle<'_>,
+    ends: &[&Walk],
+    env: &NodeKey,
+) -> Result<(Vec<Answer>, usize)> {
+    let mut out = Vec::new();
+    let mut elsewhere = 0;
+    for end in ends {
+        for answer in answers(handle, end.node)? {
+            let (here, other): (Vec<_>, Vec<_>) = answer
+                .edges
+                .into_iter()
+                .partition(|e| made_in(e, &end.start) == env.as_str());
+            elsewhere += other.len();
+            if !here.is_empty() {
+                out.push(Answer { edges: here });
+            }
+        }
+    }
+    Ok((out, elsewhere))
+}
+
+/// The environment an answer was made in: its hop's own, else the one its walk began at.
+fn made_in(edge: &EdgeRecord, start: &str) -> String {
+    match str_prop(edge, "env") {
+        env if env.is_empty() => start.to_string(),
+        env => env,
+    }
 }
 
 /// The runs that answered at one state with one message.
@@ -338,9 +426,13 @@ mod tests {
     }
 
     fn record_body(db: &Database, run: &str, convo: Value, answer: &str, at: &str, body: bool) {
+        record_call(db, run, json!({"messages": convo}), answer, at, body);
+    }
+
+    fn record_call(db: &Database, run: &str, call: Value, answer: &str, at: &str, body: bool) {
         let mut ids = CallIds::default();
         let noise = Noise::none();
-        let request = openai::request(&json!({"messages": convo}), &mut ids, &noise).unwrap();
+        let request = openai::request(&call, &mut ids, &noise).unwrap();
         let raw = json!({"choices": [{"message": {"role": "assistant", "content": answer}}]});
         let response = openai::response(&raw, &mut ids, &noise).unwrap();
         let plane = plane();
@@ -439,6 +531,61 @@ mod tests {
         let text = m.render();
         assert!(text.contains("1 of 3"), "{text}");
         assert!(text.contains("\"yes\""), "{text}");
+    }
+
+    #[test]
+    fn a_call_after_the_tools_changed_mid_run_is_served_only_in_its_own_tools() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        let first = json!([user("q")]);
+        let later = json!([user("q"), {"role": "assistant", "content": "load"}, user("loaded")]);
+        record_call(
+            &db,
+            "a",
+            json!({"messages": first}),
+            "load",
+            "2026-12-10T10:00:00Z",
+            true,
+        );
+        let grown = |convo: &Value| json!({"messages": convo, "tools": [{"name": "fs"}]});
+        record_call(
+            &db,
+            "a",
+            grown(&later),
+            "done",
+            "2026-12-10T10:00:01Z",
+            true,
+        );
+        let read_call =
+            |call: &Value| openai::request(call, &mut CallIds::default(), &Noise::none()).unwrap();
+
+        let served = hit(lookup(
+            &db,
+            &ask(&p, Format::OpenAi, None),
+            &read_call(&grown(&later)),
+        )
+        .unwrap());
+        assert!(served.raw.contains("\"done\""), "{}", served.raw);
+        assert_eq!((served.run.as_str(), served.of), ("a", 1));
+        let opened = hit(lookup(&db, &ask(&p, Format::OpenAi, None), &read(&first)).unwrap());
+        assert!(
+            opened.raw.contains("\"load\""),
+            "the opening call is still served"
+        );
+
+        let before = miss(lookup(&db, &ask(&p, Format::OpenAi, None), &read(&later)).unwrap());
+        assert!(
+            before.reason.contains("system prompt or tools"),
+            "{}",
+            before.reason
+        );
+        let other = json!({"messages": later, "tools": [{"name": "web"}]});
+        let other = miss(lookup(&db, &ask(&p, Format::OpenAi, None), &read_call(&other)).unwrap());
+        assert!(
+            other.reason.contains("system prompt or tools"),
+            "{}",
+            other.reason
+        );
     }
 
     #[test]
