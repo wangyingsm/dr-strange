@@ -70,6 +70,21 @@ pub(crate) struct Relay {
     declared: Mutex<AHashMap<String, String>>,
     mirrors: Mutex<AHashMap<(String, Dialect), Mirror>>,
     threads: Mutex<Threads>,
+    last: Mutex<AHashMap<String, LastAnswer>>,
+}
+
+/// The answer a plane's agent last got, which the tool calls it makes next
+/// answer.
+#[derive(Debug, Clone)]
+pub(crate) struct LastAnswer {
+    /// The answer's node key.
+    pub(crate) answer: String,
+    /// The key of the run it was recorded into.
+    pub(crate) run: String,
+    /// The run a replayed answer came from, or the one pinned.
+    pub(crate) source: Option<String>,
+    /// The policy it was asked under.
+    pub(crate) policy: Policy,
 }
 
 impl Relay {
@@ -87,6 +102,7 @@ impl Relay {
             declared: Mutex::new(AHashMap::new()),
             mirrors: Mutex::new(AHashMap::new()),
             threads: Mutex::new(Threads::default()),
+            last: Mutex::new(AHashMap::new()),
         })
     }
 
@@ -102,6 +118,22 @@ impl Relay {
         self.threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The answer `plane`'s agent last got.
+    pub(crate) fn last(&self, plane: &str) -> Option<LastAnswer> {
+        self.last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(plane)
+            .cloned()
+    }
+
+    fn remember(&self, plane: &str, last: LastAnswer) {
+        self.last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(plane.to_string(), last);
     }
 
     pub(crate) fn declared(&self, plane: &str) -> Option<String> {
@@ -145,11 +177,12 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/replay/{plane}/{policy}/{format}/{*rest}", any(relay))
         .merge(crate::mirror::router())
         .merge(crate::pi::router())
+        .merge(crate::tools::router())
 }
 
 /// How a call is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Policy {
+pub(crate) enum Policy {
     Record,
     Replay,
     Strict,
@@ -393,12 +426,15 @@ fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
         route: call.plane.clone(),
         served: Served::Live,
         whole,
+        policy: call.policy.clone(),
+        source: None,
     };
     if call.policy != Policy::Record {
         match replayed(&recorded, call) {
-            Ok(Some(raw)) => {
+            Ok(Some(hit)) => {
                 recorded.served = Served::Replay;
-                return Reply::Whole(served(state, &recorded, call, raw, streamed));
+                recorded.source = Some(hit.run);
+                return Reply::Whole(served(state, &recorded, call, hit.raw, streamed));
             }
             Ok(None) => {}
             Err(refusal) => return Reply::Whole(refusal),
@@ -516,7 +552,7 @@ fn keep(relay: &Relay, r: &Recorded, id: &str, answer: &Value, issued: bool) {
 }
 
 /// The recorded answer to serve, `None` to ask the model, or a strict refusal.
-fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<String>, Outgoing> {
+fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<lookup::Hit>, Outgoing> {
     let pin = match &call.policy {
         Policy::Pin(run) => Some(run.as_str()),
         _ => None,
@@ -527,7 +563,7 @@ fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<String>, Outgoing> {
         pin,
     };
     match lookup::lookup(&r.db, &ask, &r.request) {
-        Ok(Lookup::Hit(hit)) => Ok(Some(hit.raw)),
+        Ok(Lookup::Hit(hit)) => Ok(Some(hit)),
         Ok(Lookup::Miss(miss)) if call.policy == Policy::Strict => Err(refused(call.format, &miss)),
         Ok(Lookup::Miss(_)) => Ok(None),
         Err(e) => Err(error(
@@ -600,9 +636,14 @@ struct Recorded {
     served: Served,
     /// The whole call, for a threaded format: what a continue builds on.
     whole: Option<Value>,
+    /// The policy the call was asked under.
+    policy: Policy,
+    /// The run a replayed answer came from.
+    source: Option<String>,
 }
 
-/// Folds an answer into its run; a failure is logged, never the caller's.
+/// Folds an answer into its run, remembering it as the plane's last; a
+/// failure is logged, never the caller's.
 fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
     let mut ids = r.ids.clone();
     let folded = (|| -> anyhow::Result<String> {
@@ -636,6 +677,19 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
                 served: r.served,
             },
         )?;
+        let pinned = match &r.policy {
+            Policy::Pin(run) => Some(run.clone()),
+            _ => None,
+        };
+        state.relay.remember(
+            &r.route,
+            LastAnswer {
+                answer: done.answer,
+                run: done.key,
+                source: pinned.or_else(|| r.source.clone()),
+                policy: r.policy.clone(),
+            },
+        );
         Ok(done.run)
     })();
     match folded {
@@ -844,7 +898,7 @@ fn error(format: Format, status: StatusCode, message: &str) -> Outgoing {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

@@ -26,6 +26,8 @@ mod pi;
 pub mod replay;
 mod rpc;
 mod server;
+#[cfg(feature = "replay")]
+mod tools;
 
 pub use auth::{FREE_FAILURES, MAX_LOCKOUT, TRACKED_PEERS};
 pub use rpc::MAX_BATCH;

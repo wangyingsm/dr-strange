@@ -159,6 +159,8 @@ pub struct Appended {
     pub messages: usize,
     /// The answer's node key.
     pub answer: String,
+    /// The run's node key.
+    pub key: String,
 }
 
 const KIND: &str = "run";
@@ -266,6 +268,7 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
         continued: joint.run.is_some(),
         messages: messages.len() - joint.held + 1,
         answer: at.as_str().to_string(),
+        key: run_key.as_str().to_string(),
     })
 }
 

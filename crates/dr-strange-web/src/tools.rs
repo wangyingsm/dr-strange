@@ -1,0 +1,165 @@
+//! The tool route (ROADMAP §19, R6): what an MCP proxy in front of an agent's
+//! tool server asks before a `tools/call`, and tells after.
+//!
+//! `POST /replay/{plane}/tool/{server}` takes one JSON op:
+//!
+//! - `{"op": "call", "tool", "args"}` — what to do with a call, under the
+//!   policy of the answer the plane's agent last got: `serve` a recorded
+//!   result, `forward` it to the real server (with a `ticket` to record the
+//!   result under), or `refuse` it. A `strict` replay never forwards.
+//! - `{"op": "result", "ticket", "tool", "args", "result"}` — the real
+//!   server's result, kept under the answer the ticket names.
+//! - `{"op": "server", "initialize", "tools"}` — the server's handshake, kept.
+//! - `{"op": "handshake"}` — the kept handshake, so a replay can stand in for
+//!   a server it does not start; `null` when none is kept.
+//!
+//! Like the relay, it answers loopback only.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path as AxumPath, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use dr_strange_replay::tools::{self, At, ToolAnswer, ToolCall};
+use serde_json::{Value, json};
+
+use crate::replay::{LastAnswer, Policy, guard, refuse, runs_plane};
+use crate::server::{AppState, MAX_BODY};
+
+/// The tool route.
+pub(crate) fn router() -> Router<Arc<AppState>> {
+    Router::new().route("/replay/{plane}/tool/{server}", post(op))
+}
+
+async fn op(
+    State(state): State<Arc<AppState>>,
+    AxumPath((plane, server)): AxumPath<(String, String)>,
+    request: Request,
+) -> Response {
+    if let Err(why) = guard(&request) {
+        return refuse(why);
+    }
+    let Ok(body) = axum::body::to_bytes(request.into_body(), MAX_BODY).await else {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "the op is too large").into_response();
+    };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+        return (StatusCode::BAD_REQUEST, "the op is not JSON").into_response();
+    };
+    let done = tokio::task::spawn_blocking(move || answer(&state, &plane, &server, &body)).await;
+    match done {
+        Ok(Ok(out)) => Json(out).into_response(),
+        Ok(Err(why)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": why})),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "a tool op task failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "tool task failed").into_response()
+        }
+    }
+}
+
+/// One op's answer, or why it cannot be had.
+fn answer(state: &AppState, plane: &str, server: &str, body: &Value) -> Result<Value, String> {
+    let (db, runs) = runs_plane(state, plane);
+    let field = |key: &str| body.get(key).cloned().unwrap_or(Value::Null);
+    let tool = body.get("tool").and_then(Value::as_str).unwrap_or_default();
+    let args = field("arguments");
+    let args = if args.is_null() { field("args") } else { args };
+    let call = ToolCall {
+        server,
+        tool,
+        args: &args,
+    };
+    let failed = |e: dr_strange_replay::Error| e.to_string();
+    match body.get("op").and_then(Value::as_str) {
+        Some("call") => decide(state, plane, call, |at| {
+            tools::lookup(&db, &runs, at, call).map_err(failed)
+        }),
+        Some("result") => {
+            let ticket = field("ticket");
+            let (Some(answer), Some(run)) = (ticket["answer"].as_str(), ticket["run"].as_str())
+            else {
+                return Err("a result needs the `ticket` its call was given".into());
+            };
+            let at = At {
+                answer,
+                run: Some(run),
+            };
+            let when = dr_strange_core::time::epoch_ms_to_rfc3339(crate::replay::now_ms());
+            let result = field("result");
+            let kept = tools::record(
+                &db,
+                &runs,
+                at,
+                call,
+                ToolAnswer {
+                    result: &result,
+                    when: &when,
+                },
+            )
+            .map_err(failed)?;
+            Ok(json!({"recorded": kept}))
+        }
+        Some("server") => {
+            tools::record_server(&db, &runs, server, &field("initialize"), &field("tools"))
+                .map_err(failed)?;
+            Ok(json!({"recorded": true}))
+        }
+        Some("handshake") => Ok(match tools::server(&db, &runs, server).map_err(failed)? {
+            Some((initialize, tools)) => json!({"initialize": initialize, "tools": tools}),
+            None => Value::Null,
+        }),
+        other => Err(format!(
+            "`{}` is not an op: call, result, server or handshake",
+            other.unwrap_or_default()
+        )),
+    }
+}
+
+/// What to do with a call, under the policy of the plane's last answer.
+fn decide(
+    state: &AppState,
+    plane: &str,
+    call: ToolCall<'_>,
+    find: impl FnOnce(At<'_>) -> Result<Option<tools::ToolHit>, String>,
+) -> Result<Value, String> {
+    let Some(last) = state.relay.last(plane) else {
+        return Ok(
+            json!({"action": "forward", "why": "no model answer through this plane yet; not recorded"}),
+        );
+    };
+    let forward = |why: &str| json!({"action": "forward", "ticket": ticket(&last), "why": why});
+    if last.policy == Policy::Record {
+        return Ok(forward("recording"));
+    }
+    let at = At {
+        answer: &last.answer,
+        run: last.source.as_deref(),
+    };
+    match find(at)? {
+        Some(hit) => {
+            let mut result = hit.result;
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert(
+                    "_meta".into(),
+                    json!({"drsg": {"replayed_from": hit.run, "derived": hit.derived}}),
+                );
+            }
+            Ok(json!({"action": "serve", "result": result, "run": hit.run, "derived": hit.derived}))
+        }
+        None if last.policy == Policy::Strict => Ok(json!({
+            "action": "refuse",
+            "why": format!("no recorded result for `{}` on `{}` at this answer; a strict replay does not run tools", call.tool, call.server),
+        })),
+        None => Ok(forward("no recorded result at this answer")),
+    }
+}
+
+fn ticket(last: &LastAnswer) -> Value {
+    json!({"answer": last.answer, "run": last.run})
+}

@@ -1127,3 +1127,115 @@ async fn a_call_pi_pushes_is_recorded_whole_and_served_back() {
     let why = unreadable.json::<Value>().await.unwrap();
     assert!(why["error"].as_str().unwrap().contains("messages"), "{why}");
 }
+
+/// An answer asking for `read` on `a`.
+fn asks_to_read() -> Value {
+    json!({"id": "chatcmpl-t", "model": "m", "choices": [{"finish_reason": "tool_calls",
+        "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1",
+        "type": "function", "function": {"name": "mcp__fs__read", "arguments": "{\"path\":\"a\"}"}}]}}]})
+}
+
+async fn tool_op(client: &reqwest::Client, base: &str, op: Value) -> Value {
+    post(client, &format!("{base}/replay/demo/tool/fs"), &op)
+        .await
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_result_is_recorded_under_the_answer_then_served_by_a_replay() {
+    let (upstream, _seen) = stub(asks_to_read());
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let early = tool_op(
+        &client,
+        &base,
+        json!({"op": "call", "tool": "read", "arguments": {"path": "a"}}),
+    )
+    .await;
+    assert_eq!(early["action"], "forward");
+    assert!(early.get("ticket").is_none(), "nothing to record under yet");
+
+    let route = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    post(&client, &route("record"), &chat("read a")).await;
+    let call = json!({"op": "call", "tool": "read", "arguments": {"path": "a"}});
+    let decided = tool_op(&client, &base, call.clone()).await;
+    assert_eq!(decided["action"], "forward", "{decided}");
+    let result =
+        json!({"content": [{"type": "text", "text": "A!"}], "structuredContent": {"size": 2}});
+    let kept = tool_op(
+        &client,
+        &base,
+        json!({"op": "result", "ticket": decided["ticket"],
+        "tool": "read", "arguments": {"path": "a"}, "result": result}),
+    )
+    .await;
+    assert_eq!(kept["recorded"], true, "{kept}");
+    tool_op(
+        &client,
+        &base,
+        json!({"op": "server", "initialize": {"serverInfo": {"name": "fs"}},
+        "tools": {"tools": [{"name": "read"}]}}),
+    )
+    .await;
+    let shake = tool_op(&client, &base, json!({"op": "handshake"})).await;
+    assert_eq!(shake["tools"]["tools"][0]["name"], "read");
+
+    post(&client, &route("replay"), &chat("read a")).await;
+    let served = tool_op(&client, &base, call.clone()).await;
+    assert_eq!(served["action"], "serve", "{served}");
+    assert_eq!(
+        served["result"]["structuredContent"]["size"], 2,
+        "as recorded"
+    );
+    assert_eq!(served["result"]["_meta"]["drsg"]["derived"], false);
+
+    post(&client, &route("strict"), &chat("read a")).await;
+    let other = json!({"op": "call", "tool": "read", "arguments": {"path": "b"}});
+    let refused = tool_op(&client, &base, other.clone()).await;
+    assert_eq!(refused["action"], "refuse", "{refused}");
+    post(&client, &route("replay"), &chat("read a")).await;
+    assert_eq!(
+        tool_op(&client, &base, other).await["action"],
+        "forward",
+        "a replay goes live"
+    );
+    let bad = post(
+        &client,
+        &format!("{base}/replay/demo/tool/fs"),
+        &json!({"op": "nope"}),
+    )
+    .await;
+    assert_eq!(bad.status(), 422);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_result_no_proxy_saw_is_read_back_from_the_conversation() {
+    let (upstream, _seen) = stub(asks_to_read());
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let route = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    post(&client, &route("record"), &chat("read a")).await;
+    let mut told = chat("read a");
+    told["messages"].as_array_mut().unwrap().extend([
+        asks_to_read()["choices"][0]["message"].clone(),
+        json!({"role": "tool", "tool_call_id": "call_1", "content": "A, as the model saw it"}),
+    ]);
+    post(&client, &route("record"), &told).await;
+    post(&client, &route("replay"), &chat("read a")).await;
+    let served = tool_op(
+        &client,
+        &base,
+        json!({"op": "call", "tool": "read", "arguments": {"path": "a"}}),
+    )
+    .await;
+    assert_eq!(served["action"], "serve", "{served}");
+    assert_eq!(served["derived"], true);
+    assert_eq!(
+        served["result"]["content"][0]["text"],
+        "A, as the model saw it"
+    );
+}
