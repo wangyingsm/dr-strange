@@ -104,18 +104,21 @@ agent's long-term memory, Dr Strange aims to be the single store for all of it.
 
 ## Replaying agent runs
 
-A change to a coding agent — a prompt, a tool, a model — is usually judged by
-running it once and reading the result, and one run cannot tell a regression
-from the model's jitter. `drsg replay` records every run of an agent into a
-plane as one conversation tree per task: runs that said the same thing share
-nodes, the tree forks where they first differ, and each run is stamped with the
-commit it ran on. Point the agent's base URL at `drsg serve`
-(`…/replay/<plane>/record/anthropic`) and its calls are recorded as they are
-answered; change `record` to `replay` or `strict` and the recording answers
-instead, MCP tool results included, so a test shows the agent still takes a
-recorded path. `drsg replay compare` then sets two groups of runs side by side,
-by model or by commit, with the statistics that say whether a difference is
-real. See the [Coding Agent chapter](https://wangyingsm.github.io/dr-strange/en/book/coding-agent.html).
+Any agent built on a model API — one that codes, automates a workflow, writes,
+or orchestrates other agents — changes by its prompt, its tools and its model,
+and a change is usually judged by running it once and reading the result. One
+run cannot tell a regression from the model's jitter. `drsg replay` records
+every run of an agent into a plane as one conversation tree per task: runs that
+said the same thing share nodes, the tree forks where they first differ, and a
+run made in a git repository is stamped with its commit. Point the agent's base
+URL at `drsg serve` (`…/replay/<plane>/record/anthropic`), or use the `replay`
+helper in any of the six SDKs, and its calls are recorded as they are answered;
+change `record` to `replay` or `strict` and the recording answers instead, tool
+results included, so a test shows the agent still takes a recorded path.
+`drsg replay compare` then sets two groups of runs side by side, by model,
+commit or any property a run carries, with the statistics that say whether a
+difference is real. The reference is the
+[Agent Runs chapter](https://wangyingsm.github.io/dr-strange/en/book/agent-runs.html).
 
 ## Web UI screenshots
 
@@ -379,6 +382,7 @@ The book covers each part in depth:
 [MCP](https://wangyingsm.github.io/dr-strange/en/book/mcp.html) ·
 [Plugins](https://wangyingsm.github.io/dr-strange/en/book/plugins.html) ·
 [Coding Agent](https://wangyingsm.github.io/dr-strange/en/book/coding-agent.html) ·
+[Agent Runs](https://wangyingsm.github.io/dr-strange/en/book/agent-runs.html) ·
 [JSON-RPC API list](https://wangyingsm.github.io/dr-strange/en/book/appendix-a.html) ·
 [Query-language grammar](https://wangyingsm.github.io/dr-strange/en/book/appendix-b.html).
 

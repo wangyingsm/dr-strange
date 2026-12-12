@@ -98,14 +98,16 @@ JSON-RPC 2.0 接口、浏览器控制台以及 WebSocket 变更流，并配有�
 
 ## 回放智能体运行
 
-对编码智能体的一次改动——提示词、工具或模型——通常靠跑一次、读一读结果来评判，而
-单次运行分不清是退化还是模型本身的抖动。`drsg replay` 把智能体的每次运行录入一个平面，
-每个任务一棵对话树：说了同样内容的运行共享节点，在首次出现差异处分叉，每次运行都标记
-它所基于的提交。把智能体的 base URL 指向 `drsg serve`
-（`…/replay/<plane>/record/anthropic`），它的调用便在得到回答时被录制；把 `record`
-换成 `replay` 或 `strict`，就改由录制来回答，MCP 工具结果也一样，测试由此证明智能体
-仍走在已录制的路径上。`drsg replay compare` 再把两组运行——按模型或按提交——并排比较，
-用统计检验说明差异是否真实。参见[编码智能体一章](https://wangyingsm.github.io/dr-strange/zh/book/coding-agent.html)。
+任何基于模型 API 的智能体——无论是写代码、自动化工作流、写作，还是编排其他智能体——
+都随提示词、工具与模型而改变，而一次改动通常靠跑一次、读一读结果来评判。单次运行
+分不清是退化还是模型本身的抖动。`drsg replay` 把智能体的每次运行录入一个平面，
+每个任务一棵对话树：说了同样内容的运行共享节点，在首次出现差异处分叉；在 git 仓库中
+进行的运行还会标记其所在的提交。把智能体的 base URL 指向 `drsg serve`
+（`…/replay/<plane>/record/anthropic`），或使用六种 SDK 中任一种的 `replay` 辅助模块，
+它的调用便在得到回答时被录制；把 `record` 换成 `replay` 或 `strict`，就改由录制来回答，
+工具结果也一样，测试由此证明智能体仍走在已录制的路径上。`drsg replay compare` 再把两组
+运行——按模型、按提交或按运行携带的任一属性——并排比较，用统计检验说明差异是否真实。
+完整说明见[智能体运行一章](https://wangyingsm.github.io/dr-strange/zh/book/agent-runs.html)。
 
 ## Web UI 截图
 
@@ -340,6 +342,7 @@ Claude Code）——drsg 自身保持客户端中立，并不依赖其中任何�
 [MCP](https://wangyingsm.github.io/dr-strange/zh/book/mcp.html) ·
 [插件](https://wangyingsm.github.io/dr-strange/zh/book/plugins.html) ·
 [编码智能体](https://wangyingsm.github.io/dr-strange/zh/book/coding-agent.html) ·
+[智能体运行](https://wangyingsm.github.io/dr-strange/zh/book/agent-runs.html) ·
 [JSON-RPC API 清单](https://wangyingsm.github.io/dr-strange/zh/book/appendix-a.html) ·
 [查询语言文法](https://wangyingsm.github.io/dr-strange/zh/book/appendix-b.html)。
 
