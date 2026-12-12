@@ -132,6 +132,42 @@ drsg_watch(client, "social", NULL, on_change, NULL, &err);
 由于每个事件都携带其落库时的提交序号，订阅者可以分别读取该序号和前一个序号处的
 `as_of` 状态，从而重建一次变更前后的确切状态（[第 4 章](./query-language.md)）。
 
+## 录制与重放智能体
+
+智能体自己的测试可以经由 `drsg serve` 的 `/replay/` 路由（[第 10 章](./coding-agent.md)），
+让它针对已录制的模型回答与工具结果运行。每个 SDK 都提供一个 `Replay` 辅助对象，分为
+三部分：交给智能体提供方客户端的 base URL，其中写明平面、策略（`record`、`replay`、
+`strict` 或 `pin:<run>`）与 API 格式；一个作用域，为其中发出的调用所属的运行命名；以及
+每个工具函数的包装，它把函数结果录制在请求该调用的模型回答之下，或不运行函数而直接返回
+录制的结果。
+
+```python
+from drsg.replay import Replay, ToolRefused
+
+replay = Replay(plane="myagent")
+client = OpenAI(base_url=replay.base_url("strict", "openai") + "/v1")
+read = replay.tool("fs", "read", read_file)
+
+with replay.run("reads-a-file"):
+    agent(client, tools=[read]).run("read a")
+```
+
+工具所用的策略就是智能体最近一次模型调用所经过的策略，因此 base URL 同样决定工具的
+行为：在 `strict` 下，没有录制的模型调用或工具调用都会失败——工具调用表现为
+`ToolRefused`——测试正是借此证明一次改动没有走上新的路径。
+
+| SDK | Base URL | 命名运行 | 工具包装 | strict 拒绝 |
+|---|---|---|---|---|
+| Python | `base_url(policy, api)` | `with replay.run(name):` | `replay.tool(server, name, fn)` | `ToolRefused` |
+| TypeScript | `baseUrl(policy, api)` | `await replay.run(name, body)` | `replay.tool(server, name, fn)` | `ToolRefused` |
+| Go | `ProviderURL(policy, api)` | `r.Run(ctx, name, body)` | `drsg.Tool(r, server, name, fn)` | `*ToolRefused` |
+| Java | `baseUrl(policy, api)` | `replay.run(name, body)` | `replay.tool(server, name, type, fn)` | `ToolRefused` |
+| C | `drsg_replay_base_url` | `drsg_replay_run_begin` / `_end` | `drsg_replay_tool` | `DRSG_TOOL_REFUSED_CODE` |
+| Zig | `baseUrl` | `runBegin` / `runEnd` | `tool` | `error.Refused` |
+
+这些路由只应答本机且不需要令牌，因此辅助对象无需任何令牌；智能体发送的提供方密钥会被
+转发，但从不保存。
+
 ## 代码生成
 
 每个 SDK 带类型的方法接口都由 `crates/dr-strange-web/openrpc.json` 生成，这也是服务端
