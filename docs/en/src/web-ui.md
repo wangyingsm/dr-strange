@@ -242,6 +242,19 @@ streams commits as they land, newest first: each entry shows the operation
 id, the labels, and the commit sequence. The stream can be paused and resumed,
 and narrowed to one label; selecting a node change focuses it in the canvas.
 
+## Runs
+
+The Runs view reads a `<name>_runs` plane ([Chapter 10](./coding-agent.md)):
+pick the plane, then a task from the filterable list, and its runs are drawn as
+one tree — each turn the runs share once, and a fork, labelled with how many
+runs took each branch, where they first differ. A legend lists the task's runs,
+each with its commit stamp, calls, tokens and model; selecting one dims every
+turn it did not pass through. Expanding a turn shows its whole message, and for
+each run through it the model, whether the answer was served from a recording,
+tokens, time and the normalisation rules that changed it. A task with more than
+50,000 nodes and edges is cut at that limit, and says that the tree is not
+whole.
+
 ## AIgest
 
 The AIgest view ingests a document into the current plane (see [Chapter
