@@ -151,6 +151,9 @@ pub struct Report {
     pub calibration: Calibration,
 }
 
+/// Distinct reasons a sample was not cached, at most, in a report.
+const UNREAD_SHOWN: usize = 5;
+
 /// What judging a plane's runs did, or would do.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Judged {
@@ -192,9 +195,31 @@ impl Judged {
                 self.wanted
             )),
             Mode::Apply => {
-                out.push_str(&format!("{} model call(s) made\n", self.asked));
-                for why in self.unread.iter().take(5) {
-                    out.push_str(&format!("  not cached: {why}\n"));
+                out.push_str(&format!(
+                    "{} model call(s) made, {} not cached\n",
+                    self.asked,
+                    self.unread.len()
+                ));
+                let mut reasons: Vec<(&str, usize)> = Vec::new();
+                for why in &self.unread {
+                    match reasons.iter_mut().find(|(r, _)| *r == why.as_str()) {
+                        Some((_, n)) => *n += 1,
+                        None => reasons.push((why, 1)),
+                    }
+                }
+                for (why, n) in reasons.iter().take(UNREAD_SHOWN) {
+                    let times = if *n > 1 {
+                        format!(" (×{n})")
+                    } else {
+                        String::new()
+                    };
+                    out.push_str(&format!("  not cached{times}: {why}\n"));
+                }
+                if reasons.len() > UNREAD_SHOWN {
+                    out.push_str(&format!(
+                        "  … {} more reason(s)\n",
+                        reasons.len() - UNREAD_SHOWN
+                    ));
                 }
             }
             Mode::Preview => {}
@@ -795,16 +820,34 @@ mod tests {
         .unwrap();
         assert_eq!(judged.unread.len(), 2);
         assert_eq!(judged.reports[0].judged, 1);
+        let shown = judged.render(&plane);
         assert!(
-            judged
-                .render(&plane)
-                .contains("not cached: right: the provider is down")
+            shown.contains("3 model call(s) made, 2 not cached"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("not cached: right: the provider is down"),
+            "{shown}"
+        );
+        let down = judge(
+            &db,
+            &plane,
+            &judges,
+            &models("right", scripted(&["ERR", "ERR"])),
+            Mode::Apply,
+        )
+        .unwrap();
+        assert!(
+            down.render(&plane)
+                .contains("not cached (×2): right: the provider is down"),
+            "{}",
+            down.render(&plane)
         );
         let retry = judge(
             &db,
             &plane,
             &judges,
-            &models("right", scripted(&["PASS"])),
+            &models("right", scripted(&["PASS", "PASS"])),
             Mode::Apply,
         )
         .unwrap();
