@@ -463,6 +463,7 @@
     color: var(--muted);
   }
   .main {
+    min-width: 0;
     overflow: auto;
   }
   .run-legend {
@@ -548,6 +549,7 @@
     border: 1px solid var(--border);
     border-radius: 6px;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
     font-size: 12px;
   }
   .hop {
