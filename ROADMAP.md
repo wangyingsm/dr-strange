@@ -1582,7 +1582,22 @@ answer carries an id the relay issued, so a continue of it resolves, and is
 sent to the model whole when it misses; `replay forget` (CLI and MCP) removes
 runs through the core API, keeping every node another run reaches. The
 interactive `ask` policy is deferred: a miss follows the policy in the path.
-R6 is next.
+R6 shipped (2026-12-12): tool results are kept under the answer that asked for
+them, by `replay mcp` — a stdio shim in place of a server's command, which can
+stand in for the server from its kept handshake — and by a `Replay` helper in
+all six SDKs, each through a tool route on `serve` that decides a call under
+the policy of the agent's last model call; a run recorded before them is served
+the `tool_result` text the agent sent, marked `derived`. Each run is stamped
+with its `base`, `tree` and exact `rev` at its first call, and settled on a
+later commit whose tree is its own; `replay stamp` places the rest by hand, and
+`compare` selects on `rev=`, `base=` and `dirty=` resolved through `_git`. The
+LLM tier is `[[replay.judge]]`: run outcomes only, samples cached on the run's
+last message per model and prompt, a majority over configurable samples with
+the flip rate reported, and Cohen's κ against a check, so `compare` tests a
+judge only once it is calibrated. The Runs view draws a task's runs as one
+tree. The SDKs were run against a live `serve` with a scripted provider, and
+the judge against a local 4B model, which an uncalibrated rubric caught
+answering wrong on every sample.
 
 **Goal.** An agent's behaviour is a sample from a distribution: the same task
 run twice takes different paths. A developer comparing one run before a change
@@ -1651,7 +1666,7 @@ proxy; then Claude Code's own telemetry folded into a plane):
 | R3 | ✅ the replay routes on `serve`: Chat Completions, Messages and Gemini, then SSE; record, replay, `strict`, `pin` |
 | R4 | ✅ the OTLP logs and traces routes; Claude Code, Codex, pi, OpenCode and CodeBuddy (WorkBuddy); OpenAI Responses |
 | R5 | ✅ threaded-API replay (Responses, Anthropic `thread`); `forget`; the `ask` policy deferred |
-| R6 | tool-result replay (SDK middleware, an MCP proxy); the LLM tier; the `_git` join; a tree view in the web UI |
+| R6 | ✅ tool-result replay (SDK middleware, an MCP proxy); the LLM tier; the `_git` join; a tree view in the web UI |
 
 R1 and R2 need neither network nor model, and are the whole value for a
 subscription user.
