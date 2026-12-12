@@ -14,6 +14,7 @@ use crate::checks::CHECKS;
 use crate::diverge::{Resolved, candidates, resolve};
 use crate::error::{Error, Result};
 use crate::fold::{OF, RunsPlane};
+use crate::judge::{self, Calibration, JUDGED};
 use crate::path::Paths;
 use crate::runs::{headline, int, text};
 use crate::sig::ANSWER;
@@ -151,7 +152,8 @@ pub fn compare(
             }
         },
     };
-    let samples = samples(plane, task.as_ref().map(|t| t.id))?;
+    let judges = judge::calibrations(plane)?;
+    let samples = samples(plane, task.as_ref().map(|t| t.id), &judges)?;
     let side = |s: &Selector| -> Vec<&Sample> {
         samples
             .iter()
@@ -188,6 +190,7 @@ pub fn compare(
         return Ok(out);
     }
     out.push_str(&checks_section(&left, &right));
+    out.push_str(&unused_judges(&judges));
     out.push_str(&trajectories_section(&left, &right));
     out.push_str(&costs_section(&left, &right));
     out.push_str(&format!(
@@ -200,6 +203,7 @@ pub fn compare(
 fn samples(
     plane: &PlaneHandle<'_>,
     task: Option<dr_strange_core::NodeId>,
+    judges: &BTreeMap<String, Calibration>,
 ) -> Result<Vec<(NodeRecord, Sample)>> {
     let mut paths = Paths::new(plane);
     let mut out = Vec::new();
@@ -224,7 +228,15 @@ fn samples(
                 steps.push(sig.clone());
             }
         }
-        let checks = serde_json::from_str(&text(&run, CHECKS)).unwrap_or_default();
+        let mut checks: BTreeMap<String, bool> =
+            serde_json::from_str(&text(&run, CHECKS)).unwrap_or_default();
+        let judged: BTreeMap<String, bool> =
+            serde_json::from_str(&text(&run, JUDGED)).unwrap_or_default();
+        for (name, pass) in judged {
+            if judges.get(&name).is_some_and(|c| c.calibrated) {
+                checks.insert(format!("{name} (judge)"), pass);
+            }
+        }
         let input = int(&run, "input_tokens")
             + int(&run, "cache_read_tokens")
             + int(&run, "cache_write_tokens");
@@ -291,6 +303,15 @@ fn checks_section(left: &[&Sample], right: &[&Sample]) -> String {
             },
             _ => "undecided: one side has no run judged by it\n".to_string(),
         });
+    }
+    out
+}
+
+/// The judges whose verdicts were left out, and why.
+fn unused_judges(judges: &BTreeMap<String, Calibration>) -> String {
+    let mut out = String::new();
+    for (name, c) in judges.iter().filter(|(_, c)| !c.calibrated) {
+        out.push_str(&format!("  {name} (judge) not used: {}\n", c.render()));
     }
     out
 }

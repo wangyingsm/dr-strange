@@ -100,6 +100,73 @@ fn unchecked_runs_say_how_to_check_them_and_an_empty_side_compares_nothing() {
     assert!(none.contains("one side has no runs"), "{none}");
 }
 
+/// Answers PASS to every prompt.
+struct Passes;
+
+impl dr_strange_replay::judge::Model for Passes {
+    fn name(&self) -> String {
+        "passes".into()
+    }
+
+    fn ask(&self, _system: &str, _user: &str) -> Result<String, String> {
+        Ok("PASS".into())
+    }
+}
+
+fn judged(db: &Database, min_runs: usize) {
+    use dr_strange_replay::config::JudgeRule;
+    use dr_strange_replay::judge::{Judges, Model, judge};
+    let rules = [JudgeRule {
+        name: "right".into(),
+        rubric: "Names the region.".into(),
+        against: Some("south".into()),
+        min_runs,
+        ..JudgeRule::default()
+    }];
+    let judges = Judges::new(&rules, &[matches("south", "(?i)south")]).unwrap();
+    let models: ahash::AHashMap<String, Box<dyn Model>> =
+        ahash::AHashMap::from_iter([("right".to_string(), Box::new(Passes) as Box<dyn Model>)]);
+    judge(db, &RunsPlane::of("fixture"), &judges, &models, Mode::Apply).unwrap();
+}
+
+#[test]
+fn a_judge_is_compared_only_once_it_is_calibrated() {
+    let db = imported(&[matches("south", "(?i)south")]);
+    judged(&db, 20);
+    let out = report(&db, "", "", None);
+    assert!(!out.contains("right (judge)  A"), "{out}");
+    assert!(
+        out.contains(
+            "right (judge) not used: uncalibrated against south: agreed on 3/3 runs, κ n/a"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_calibrated_judge_is_compared_like_a_check() {
+    use dr_strange_core::{PropDesc, PropValue};
+    let db = imported(&[matches("south", "(?i)south")]);
+    judged(&db, 1);
+    let plane = db.plane("fixture_runs").unwrap();
+    plane
+        .update_properties(|p| {
+            p.insert(
+                "judges".into(),
+                PropDesc::new(PropValue::Str(
+                    r#"{"right":{"against":"south","runs":3,"agreed":3,"kappa":1.0,"flip_rate":null,"calibrated":true}}"#.into(),
+                )),
+            );
+        })
+        .unwrap();
+    let out = report(&db, "", "", None);
+    assert!(
+        out.contains("right (judge)  A 3/3 100%  B 3/3 100%"),
+        "{out}"
+    );
+    assert!(!out.contains("not used"), "{out}");
+}
+
 #[test]
 fn a_task_that_matches_nothing_says_so() {
     let db = imported(&[]);
