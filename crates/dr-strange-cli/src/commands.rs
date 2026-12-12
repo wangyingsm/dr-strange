@@ -2467,6 +2467,7 @@ fn watch_loop(
         }
     }
 
+    settle_runs(db, plane_name, tree.dir);
     // Before serving, so an agent's first question already carries the note if
     // a plugin landed while this server was down.
     note_plugin_drift(db, plane_name, &mut live);
@@ -2567,6 +2568,7 @@ fn poll_commits(
                 if changed {
                     revectorize(db, "commit fold");
                 }
+                settle_runs(db, plane_name, tree.dir);
                 // Folds are commit-paced, so keeping the sidecars fresh here
                 // is cheap — and a hard kill then costs the next boot nothing.
                 db.save_sidecars();
@@ -4916,6 +4918,28 @@ pub fn replay_forget(
     out.write_all(forgotten.render(&plane).as_bytes())?;
     Ok(())
 }
+
+/// Gives the runs recorded beside `plane` on uncommitted code the commit
+/// whose tree they ran, now that one may exist; a failure is logged.
+#[cfg(feature = "replay")]
+fn settle_runs(db: &Database, plane: &str, dir: &Path) {
+    let runs = dr_strange_replay::fold::RunsPlane::of(plane);
+    match dr_strange_replay::stamp::settle(db, &runs, dir) {
+        Ok(settled) => {
+            for (run, sha) in settled {
+                tracing::info!(run, commit = %&sha[..12.min(sha.len())], "run settled on its commit");
+            }
+        }
+        Err(e) => tracing::warn!(
+            error = format!("{e:#}"),
+            "settling runs on their commits failed"
+        ),
+    }
+}
+
+/// Nothing to settle in a build without replay.
+#[cfg(not(feature = "replay"))]
+fn settle_runs(_: &Database, _: &str, _: &Path) {}
 
 /// The export `--from` names, or standard input for `-`.
 #[cfg(feature = "digest")]

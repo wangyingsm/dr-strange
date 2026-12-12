@@ -32,6 +32,7 @@ pub mod rev;
 pub mod runs;
 pub mod sig;
 pub mod sse;
+pub mod stamp;
 pub mod stats;
 pub mod thread;
 pub mod wire;

@@ -190,7 +190,7 @@ impl Drop for ScratchIndex {
 }
 
 /// `git` run in `root`, its trimmed output when it succeeds.
-fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Option<String> {
+pub(crate) fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(root)
