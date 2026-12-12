@@ -486,6 +486,15 @@ article.card.selected {
   align-items: stretch;
   gap: 0.35rem;
 }
+/* A plane card too narrow for its buttons' labels keeps their icons only. */
+.planes > article.card {
+  container: plane-card / inline-size;
+}
+@container plane-card (max-width: 12rem) {
+  .card-actions .act-label {
+    display: none;
+  }
+}
 .card-actions button {
   justify-content: center;
 }

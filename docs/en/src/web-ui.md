@@ -297,7 +297,9 @@ The five views sit flat in the header while they fit beside the brand and the
 plane picker, search box and `semantic` toggle, with the search box at its
 narrowest. When the window is narrower than that, they fold into a menu button
 at the right of the header, which opens them as a list; the fold is measured,
-not a fixed width, so it follows what the header holds.
+not a fixed width, so it follows what the header holds. A plane card too narrow
+for its Vectorize, Export and Delete labels keeps their icons, each named by its
+tooltip.
 
 ## Design
 
