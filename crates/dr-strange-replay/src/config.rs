@@ -17,6 +17,17 @@ pub struct Config {
     pub check: Vec<CheckRule>,
     /// `[replay.upstream]`: where `drsg serve` sends a call it does not replay.
     pub upstream: Upstream,
+    /// `[replay.mcp.<name>]`: the HTTP MCP servers `drsg serve` stands in front of.
+    pub mcp: BTreeMap<String, McpServer>,
+}
+
+/// One `[replay.mcp.<name>]`: an HTTP MCP server, reached through
+/// `/replay/{plane}/mcp/<name>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServer {
+    /// The server's streamable-HTTP endpoint.
+    pub url: String,
 }
 
 /// The base URL of each provider's API, under which a call's own path is sent.
@@ -127,6 +138,12 @@ mod tests {
     #[test]
     fn an_empty_section_is_the_default() {
         assert_eq!(parse(""), Config::default());
+    }
+
+    #[test]
+    fn an_mcp_server_is_named_with_its_url() {
+        let cfg = parse("[mcp.fs]\nurl = \"http://127.0.0.1:9000/mcp\"\n");
+        assert_eq!(cfg.mcp["fs"].url, "http://127.0.0.1:9000/mcp");
     }
 
     #[test]

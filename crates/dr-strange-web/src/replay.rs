@@ -120,6 +120,11 @@ impl Relay {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// How calls to a provider or a tool server are routed.
+    pub(crate) fn network(&self) -> &Network {
+        &self.network
+    }
+
     /// The answer `plane`'s agent last got.
     pub(crate) fn last(&self, plane: &str) -> Option<LastAnswer> {
         self.last
@@ -217,6 +222,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .merge(crate::mirror::router())
         .merge(crate::pi::router())
         .merge(crate::tools::router())
+        .merge(crate::mcp_proxy::router())
 }
 
 /// How a call is answered.

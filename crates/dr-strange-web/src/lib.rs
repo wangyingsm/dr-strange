@@ -17,6 +17,8 @@ pub mod fetch;
 // `Database::apply_replicated`, which only the native engine provides.
 #[cfg(feature = "native-backend")]
 mod follow;
+#[cfg(feature = "replay")]
+mod mcp_proxy;
 mod methods;
 #[cfg(feature = "replay")]
 mod mirror;

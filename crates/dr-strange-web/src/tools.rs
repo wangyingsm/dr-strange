@@ -122,7 +122,7 @@ fn answer(state: &AppState, plane: &str, server: &str, body: &Value) -> Result<V
 }
 
 /// What to do with a call, under the policy of the plane's last answer.
-fn decide(
+pub(crate) fn decide(
     state: &AppState,
     plane: &str,
     call: ToolCall<'_>,

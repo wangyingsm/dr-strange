@@ -35,6 +35,13 @@ fn stub(answer: Value) -> (String, Arc<Mutex<Vec<Seen>>>) {
 
 /// A provider that answers every request with `body` as `content_type`.
 fn stub_raw(content_type: &'static str, body: String) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    stub_by(move |_| (content_type, body.clone()))
+}
+
+/// A server that answers each request with what `respond` makes of its body.
+fn stub_by(
+    respond: impl Fn(&Value) -> (&'static str, String) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -62,10 +69,12 @@ fn stub_raw(content_type: &'static str, body: String) -> (String, Arc<Mutex<Vec<
             }
             let mut request = vec![0; length];
             reader.read_exact(&mut request).unwrap();
+            let request = serde_json::from_slice(&request).unwrap_or(Value::Null);
+            let (content_type, body) = respond(&request);
             log.lock().unwrap().push(Seen {
                 line: line.trim_end().to_string(),
                 headers,
-                body: serde_json::from_slice(&request).unwrap_or(Value::Null),
+                body: request,
             });
             write!(
                 stream,
@@ -93,8 +102,16 @@ fn serve(upstream: &str) -> (String, Arc<Database>) {
 
 /// [`serve`], given `root` as the source tree it may stamp runs from.
 fn serve_tree(upstream: &str, root: Option<std::path::PathBuf>) -> (String, Arc<Database>) {
+    serve_config(upstream, root, Config::default())
+}
+
+/// [`serve_tree`], with `config` as the rest of the `[replay]` section.
+fn serve_config(
+    upstream: &str,
+    root: Option<std::path::PathBuf>,
+    mut config: Config,
+) -> (String, Arc<Database>) {
     let addr = free_addr();
-    let mut config = Config::default();
     config.upstream.openai = upstream.to_string();
     config.upstream.anthropic = upstream.to_string();
     config.upstream.gemini = upstream.to_string();
@@ -1271,4 +1288,122 @@ async fn the_tool_route_client_reaches_this_machine_only() {
         .unwrap()
         .unwrap_err();
     assert!(err.contains("loopback only"), "{err}");
+}
+
+/// An HTTP MCP server: JSON for the handshake, an event stream for a call.
+fn mcp_server() -> (String, Arc<Mutex<Vec<Seen>>>) {
+    stub_by(|request| {
+        let id = request["id"].clone();
+        match request["method"].as_str() {
+            Some("initialize") => (
+                "application/json",
+                json!({"jsonrpc": "2.0", "id": id, "result": {"serverInfo": {"name": "fs"}}})
+                    .to_string(),
+            ),
+            Some("tools/list") => (
+                "application/json",
+                json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "read"}]}})
+                    .to_string(),
+            ),
+            Some("tools/call") => {
+                let progress =
+                    json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {}});
+                let done = json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "live A"}]}});
+                (
+                    "text/event-stream",
+                    format!("event: message\ndata: {progress}\n\nevent: message\ndata: {done}\n\n"),
+                )
+            }
+            _ => ("application/json", "{}".to_string()),
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_http_mcp_server_is_forwarded_recorded_then_stood_in_for_by_a_replay() {
+    let (upstream, _) = stub(asks_to_read());
+    let (tools_at, seen) = mcp_server();
+    let mut config = Config::default();
+    config.mcp.insert(
+        "fs".into(),
+        dr_strange_replay::config::McpServer {
+            url: format!("{tools_at}/mcp"),
+        },
+    );
+    let (base, db) = serve_config(&upstream, None, config);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let mcp = format!("{base}/replay/demo/mcp/fs");
+    let rpc = |id: i64, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let init = post(&client, &mcp, &rpc(1, "initialize", json!({}))).await;
+    assert_eq!(
+        init.json::<Value>().await.unwrap()["result"]["serverInfo"]["name"],
+        "fs"
+    );
+    post(&client, &mcp, &rpc(2, "tools/list", json!({}))).await;
+    let (kept_init, kept_tools) = dr_strange_replay::tools::server(
+        &db,
+        &dr_strange_replay::fold::RunsPlane::of("demo"),
+        "fs",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (
+            kept_init["serverInfo"]["name"].as_str(),
+            kept_tools["tools"][0]["name"].as_str()
+        ),
+        (Some("fs"), Some("read"))
+    );
+
+    let route = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    post(&client, &route("record"), &chat("read a")).await;
+    let read = rpc(
+        3,
+        "tools/call",
+        json!({"name": "read", "arguments": {"path": "a"}}),
+    );
+    let live = post(&client, &mcp, &read).await;
+    assert_eq!(
+        header(&live, "content-type").as_deref(),
+        Some("text/event-stream")
+    );
+    assert!(
+        live.text().await.unwrap().contains("live A"),
+        "relayed as the server sent it"
+    );
+    let reached = seen.lock().unwrap().len();
+
+    post(&client, &route("strict"), &chat("read a")).await;
+    let served: Value = post(&client, &mcp, &read).await.json().await.unwrap();
+    assert_eq!(served["result"]["content"][0]["text"], "live A", "{served}");
+    assert_eq!(served["result"]["_meta"]["drsg"]["derived"], false);
+    let other = rpc(
+        4,
+        "tools/call",
+        json!({"name": "read", "arguments": {"path": "b"}}),
+    );
+    let refused: Value = post(&client, &mcp, &other).await.json().await.unwrap();
+    assert_eq!(refused["error"]["code"], dr_strange_replay::shim::REFUSED);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        reached,
+        "a strict replay never reached the server"
+    );
+
+    let unknown = post(&client, &format!("{base}/replay/demo/mcp/web"), &read).await;
+    assert_eq!(unknown.status(), 404);
+    let opened = client.get(&mcp).send().await.unwrap();
+    assert_eq!(
+        opened.text().await.unwrap(),
+        "{}",
+        "the server's own stream, relayed"
+    );
+    let other = post(
+        &client,
+        &mcp,
+        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    assert_eq!(other.status(), 200, "anything else is forwarded");
 }
