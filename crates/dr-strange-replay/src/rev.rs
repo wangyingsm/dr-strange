@@ -177,6 +177,13 @@ impl ScratchIndex {
         // A repository with nothing staged yet has no index to start from.
         if own.exists() {
             std::fs::copy(&own, &path).ok()?;
+            // Git rehashes an entry not older than its index; a newer copy would hide that.
+            let modified = std::fs::metadata(&own).and_then(|m| m.modified()).ok()?;
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(modified))
+                .ok()?;
         }
         Some(Self { path })
     }
