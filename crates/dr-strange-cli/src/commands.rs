@@ -2467,6 +2467,7 @@ fn watch_loop(
         }
     }
 
+    settle_runs(db, plane_name, tree.dir);
     // Before serving, so an agent's first question already carries the note if
     // a plugin landed while this server was down.
     note_plugin_drift(db, plane_name, &mut live);
@@ -2567,6 +2568,7 @@ fn poll_commits(
                 if changed {
                     revectorize(db, "commit fold");
                 }
+                settle_runs(db, plane_name, tree.dir);
                 // Folds are commit-paced, so keeping the sidecars fresh here
                 // is cheap — and a hard kill then costs the next boot nothing.
                 db.save_sidecars();
@@ -4748,6 +4750,8 @@ pub struct RunImport {
     pub format: RunFormat,
     /// The `[replay]` section it is read under.
     pub config: dr_strange_replay::config::Config,
+    /// The agent's commit the runs were made at, as the history resolves it.
+    pub rev: Option<String>,
 }
 
 /// Import recorded agent runs into `<code_plane>_runs` (ROADMAP §19).
@@ -4800,10 +4804,15 @@ pub fn replay_import(
         fold::Mode::Preview
     };
     let signatures = Signatures::new(import.config.signature.clone());
+    let rev = match &import.rev {
+        Some(written) => Some(dr_strange_replay::rev::resolve(db, &plane, written)?),
+        None => None,
+    };
     let import = fold::Import {
         source,
         export: &export,
         signatures: &signatures,
+        rev: rev.as_deref(),
     };
     let folded = fold::fold(db, &plane, &import, mode)?;
     out.write_all(folded.render(&plane, &export.skipped).as_bytes())?;
@@ -4855,9 +4864,83 @@ pub fn replay_compare(
     out: &mut dyn Write,
 ) -> Result<()> {
     use dr_strange_replay::compare::{Selector, compare};
-    let (a, b) = (Selector::parse(sides.a)?, Selector::parse(sides.vs)?);
-    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    let runs = dr_strange_replay::fold::RunsPlane::named(plane);
+    let a = Selector::parse(sides.a)?.resolved(db, &runs)?;
+    let b = Selector::parse(sides.vs)?.resolved(db, &runs)?;
+    let plane = runs.open(db)?;
     out.write_all(compare(&plane, &a, &b, task)?.as_bytes())?;
+    Ok(())
+}
+
+/// A chat provider asked a judge's prompts.
+#[cfg(feature = "replay")]
+struct ChatJudge(dr_strange_llm::OpenAiProvider);
+
+#[cfg(feature = "replay")]
+impl dr_strange_replay::judge::Model for ChatJudge {
+    fn name(&self) -> String {
+        self.0.model().to_string()
+    }
+
+    fn ask(&self, system: &str, user: &str) -> std::result::Result<String, String> {
+        use dr_strange_llm::Chat;
+        self.0
+            .complete(system, user)
+            .map(|r| r.text)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Puts every run to every `[[replay.judge]]`: a preview tallies the cache and
+/// asks nothing; apply asks each judge's model for what is missing.
+#[cfg(feature = "replay")]
+pub fn replay_judge(
+    db: &Database,
+    plane: &str,
+    config: &dr_strange_replay::config::Config,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_strange_replay::judge::Model;
+    let mut models: ahash::AHashMap<String, Box<dyn Model>> = ahash::AHashMap::new();
+    for rule in &config.judge {
+        // Built even for a preview: the cache is keyed by the model's name, and building asks nothing.
+        let provider = dr_strange_llm::build_provider(
+            rule.provider.as_deref().unwrap_or("openai"),
+            rule.model.as_deref(),
+            None,
+            None,
+            false,
+        )?;
+        models.insert(rule.name.clone(), Box::new(ChatJudge(provider)));
+    }
+    replay_judge_with(db, plane, config, &models, apply, out)
+}
+
+/// [`replay_judge`] with the models given.
+#[cfg(feature = "replay")]
+fn replay_judge_with(
+    db: &Database,
+    plane: &str,
+    config: &dr_strange_replay::config::Config,
+    models: &ahash::AHashMap<String, Box<dyn dr_strange_replay::judge::Model>>,
+    apply: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_strange_replay::{fold, judge};
+    let judges = judge::Judges::new(&config.judge, &config.check)?;
+    if judges.is_empty() {
+        out.write_all(b"no judges: add a [[replay.judge]] to drsg.toml\n")?;
+        return Ok(());
+    }
+    let plane = fold::RunsPlane::named(plane);
+    let mode = if apply {
+        fold::Mode::Apply
+    } else {
+        fold::Mode::Preview
+    };
+    let judged = judge::judge(db, &plane, &judges, models, mode)?;
+    out.write_all(judged.render(&plane).as_bytes())?;
     Ok(())
 }
 
@@ -4907,6 +4990,57 @@ pub fn replay_forget(
     out.write_all(forgotten.render(&plane).as_bytes())?;
     Ok(())
 }
+
+/// What `replay stamp` is asked to do.
+#[cfg(feature = "replay")]
+pub struct RunStamp<'a> {
+    /// The code plane, or the runs plane beside it.
+    pub plane: &'a str,
+    /// The runs: names, keys, or `tree:<prefix>`.
+    pub runs: &'a [String],
+    /// The commit, as written.
+    pub rev: &'a str,
+    /// Whether to write it.
+    pub apply: bool,
+}
+
+/// `replay stamp`: gives runs a commit by hand, resolved through the history.
+#[cfg(feature = "replay")]
+pub fn replay_stamp(db: &Database, stamp: &RunStamp<'_>, out: &mut dyn Write) -> Result<()> {
+    use dr_strange_replay::{fold, rev};
+    let plane = fold::RunsPlane::named(stamp.plane);
+    let sha = rev::resolve(db, &plane, stamp.rev)?;
+    let mode = if stamp.apply {
+        fold::Mode::Apply
+    } else {
+        fold::Mode::Preview
+    };
+    let stamped = dr_strange_replay::stamp::stamp(db, &plane, stamp.runs, &sha, mode)?;
+    out.write_all(stamped.render(&plane).as_bytes())?;
+    Ok(())
+}
+
+/// Gives the runs recorded beside `plane` on uncommitted code the commit
+/// whose tree they ran, now that one may exist; a failure is logged.
+#[cfg(all(feature = "digest", feature = "replay"))]
+fn settle_runs(db: &Database, plane: &str, dir: &Path) {
+    let runs = dr_strange_replay::fold::RunsPlane::of(plane);
+    match dr_strange_replay::stamp::settle(db, &runs, dir) {
+        Ok(settled) => {
+            for (run, sha) in settled {
+                tracing::info!(run, commit = %&sha[..12.min(sha.len())], "run settled on its commit");
+            }
+        }
+        Err(e) => tracing::warn!(
+            error = format!("{e:#}"),
+            "settling runs on their commits failed"
+        ),
+    }
+}
+
+/// Nothing to settle in a build without replay.
+#[cfg(all(feature = "digest", not(feature = "replay")))]
+fn settle_runs(_: &Database, _: &str, _: &Path) {}
 
 /// The export `--from` names, or standard input for `-`.
 #[cfg(feature = "digest")]
@@ -5524,6 +5658,7 @@ mod tests {
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
             config: Default::default(),
+            rev: None,
         };
         cap(|o| replay_import(&db, &import, "code", true, o));
         let run = db
@@ -5551,6 +5686,49 @@ mod tests {
 
     #[test]
     #[cfg(feature = "replay")]
+    fn replay_stamp_resolves_the_commit_then_marks_the_run_by_hand() {
+        let db = Database::in_memory().unwrap();
+        let import = RunImport {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dr-strange-replay/tests/fixtures/claude-code"),
+            format: RunFormat::ClaudeCode,
+            config: Default::default(),
+            rev: None,
+        };
+        cap(|o| replay_import(&db, &import, "code", true, o));
+        let run = db
+            .plane("code_runs")
+            .unwrap()
+            .query()
+            .scan_label("Run")
+            .nodes()
+            .unwrap()[0]
+            .external_key
+            .clone()
+            .unwrap();
+        let runs = [run];
+        let mut stamp = RunStamp {
+            plane: "code",
+            runs: &runs,
+            rev: "CAFE1234",
+            apply: false,
+        };
+        let dry = cap(|o| replay_stamp(&db, &stamp, o));
+        assert!(
+            dry.starts_with("would stamp 1 run(s) in `code_runs` @ cafe1234"),
+            "{dry}"
+        );
+        stamp.apply = true;
+        cap(|o| replay_stamp(&db, &stamp, o));
+        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        assert!(listed.contains("@ cafe1234 (by hand)"), "{listed}");
+        stamp.rev = "main";
+        let err = replay_stamp(&db, &stamp, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("code_git"), "{err}");
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
     fn replay_import_previews_then_writes_then_finds_every_run_present() {
         let db = Database::in_memory().unwrap();
         let import = RunImport {
@@ -5558,6 +5736,7 @@ mod tests {
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
             config: Default::default(),
+            rev: None,
         };
         let dry = cap(|o| replay_import(&db, &import, "code", false, o));
         assert!(
@@ -5595,6 +5774,83 @@ mod tests {
         assert!(err.to_string().contains("drsg replay import"), "{err}");
     }
 
+    /// Fails every prompt it is asked.
+    #[cfg(feature = "replay")]
+    struct Fails;
+
+    #[cfg(feature = "replay")]
+    impl dr_strange_replay::judge::Model for Fails {
+        fn name(&self) -> String {
+            "fails".into()
+        }
+
+        fn ask(&self, _: &str, _: &str) -> std::result::Result<String, String> {
+            Ok("FAIL\nwrong region".into())
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn replay_judge_previews_then_asks_and_refuses_a_bad_judge() {
+        use dr_strange_replay::config::{CheckRule, Config, JudgeRule};
+        use dr_strange_replay::judge::Model;
+        let config = Config {
+            check: vec![CheckRule {
+                name: "south".into(),
+                final_matches: Some("(?i)south".into()),
+                grounded_numbers: false,
+            }],
+            judge: vec![JudgeRule {
+                name: "right".into(),
+                rubric: "Names the leading region.".into(),
+                against: Some("south".into()),
+                ..JudgeRule::default()
+            }],
+            ..Config::default()
+        };
+        let db = Database::in_memory().unwrap();
+        let import = RunImport {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dr-strange-replay/tests/fixtures/claude-code"),
+            format: RunFormat::ClaudeCode,
+            config: config.clone(),
+            rev: None,
+        };
+        cap(|o| replay_import(&db, &import, "code", true, o));
+
+        let none = cap(|o| replay_judge(&db, "code", &Config::default(), true, o));
+        assert!(none.starts_with("no judges"), "{none}");
+        let preview = cap(|o| replay_judge(&db, "code", &config, false, o));
+        assert!(preview.contains("3 model call(s) needed"), "{preview}");
+
+        let models: ahash::AHashMap<String, Box<dyn Model>> =
+            ahash::AHashMap::from_iter([("right".to_string(), Box::new(Fails) as Box<dyn Model>)]);
+        let applied = cap(|o| replay_judge_with(&db, "code", &config, &models, true, o));
+        assert!(applied.contains("right: 0/3 passed"), "{applied}");
+        assert!(
+            applied.contains("uncalibrated against south: agreed on 0/3"),
+            "{applied}"
+        );
+        assert!(applied.contains("3 model call(s) made"), "{applied}");
+        let cached = cap(|o| replay_judge_with(&db, "code", &config, &models, false, o));
+        assert!(cached.contains("right: 0/3 passed"), "{cached}");
+        assert!(
+            !cached.contains("needed"),
+            "a preview reads the cache: {cached}"
+        );
+
+        let clash = Config {
+            judge: vec![JudgeRule {
+                name: "south".into(),
+                rubric: "x".into(),
+                ..JudgeRule::default()
+            }],
+            ..config
+        };
+        let err = replay_judge(&db, "code", &clash, false, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("used by a check"), "{err}");
+    }
+
     #[test]
     #[cfg(feature = "replay")]
     fn replay_checks_run_on_import_and_again_after_they_change() {
@@ -5613,6 +5869,7 @@ mod tests {
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
             config: south("(?i)south"),
+            rev: None,
         };
         let dry = cap(|o| replay_import(&db, &import, "code", false, o));
         assert!(!dry.contains("judged"), "a dry run judges nothing: {dry}");
@@ -5650,6 +5907,7 @@ mod tests {
             path: PathBuf::from("/nonexistent/export"),
             format: RunFormat::ClaudeCode,
             config,
+            rev: None,
         };
         let db = Database::in_memory().unwrap();
         let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
@@ -5670,6 +5928,7 @@ mod tests {
                 path: PathBuf::from("/nonexistent/export"),
                 format,
                 config: Default::default(),
+                rev: None,
             };
             let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
             assert!(err.to_string().contains("/nonexistent/export"), "{err}");
@@ -5694,6 +5953,7 @@ mod tests {
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
             config,
+            rev: None,
         };
         let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("`(`"), "{err}");

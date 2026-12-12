@@ -21,6 +21,7 @@ use crate::fold::{
     self, Batch, ENDS, NEXT, OF, RUN, RunsPlane, Source, answer, int, opt, props, s, usage,
 };
 use crate::noise::Noise;
+use crate::rev::{Stamp, Stamper};
 use crate::runs;
 use crate::sig::Signatures;
 use crate::wire::{Request, Response, Usage};
@@ -143,6 +144,8 @@ pub struct Recorder<'a> {
     pub signatures: &'a Signatures,
     /// The fingerprint of the normalisation rules the call was read under.
     pub rules: Option<&'a str>,
+    /// Where the agent's code stood, read once at a run's first call.
+    pub stamp: &'a Stamper,
 }
 
 /// What one call did to the plane.
@@ -154,6 +157,10 @@ pub struct Appended {
     pub continued: bool,
     /// Messages written to the run's path, the answer included.
     pub messages: usize,
+    /// The answer's node key.
+    pub answer: String,
+    /// The run's node key.
+    pub key: String,
 }
 
 const KIND: &str = "run";
@@ -170,6 +177,8 @@ struct Joint<'r> {
     task: Option<NodeKey>,
     /// The run's environment key.
     env: String,
+    /// This call's own environment key.
+    call_env: NodeKey,
     /// Whether this call names another environment than the run's.
     env_changed: bool,
 }
@@ -221,6 +230,7 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     answer_hop.extend(props([
         ("format", s(call.format.as_str())),
         ("served", s(call.served.as_str())),
+        ("env", s(joint.call_env.as_str())),
     ]));
     if let Some(raw) = call.raw {
         answer_hop.extend(props([("raw", s(raw))]));
@@ -260,6 +270,8 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
         run: self::run_name(run_key.as_str()),
         continued: joint.run.is_some(),
         messages: messages.len() - joint.held + 1,
+        answer: at.as_str().to_string(),
+        key: run_key.as_str().to_string(),
     })
 }
 
@@ -276,12 +288,14 @@ fn join<'r>(
         Some((held, run)) => {
             let env = runs::text(run, "env");
             let task = stored_key(handle, run, OF)?;
+            let call_env = fold::env_key(&task, request);
             Joint {
                 run: Some(run),
                 held,
                 at: stored_key(handle, run, ENDS)?,
                 task: None,
-                env_changed: fold::env_key(&task, request).as_str() != env,
+                env_changed: call_env.as_str() != env,
+                call_env,
                 env,
             }
         }
@@ -297,6 +311,7 @@ fn join<'r>(
                 run: None,
                 held: 0,
                 env: env.as_str().to_string(),
+                call_env: env.clone(),
                 at: env,
                 task: Some(task),
                 env_changed: false,
@@ -380,6 +395,18 @@ impl Summary<'_> {
         }
         if let Some(sig_rules) = self.rec.signatures.fingerprint() {
             p.extend(props([("sig_rules", s(&sig_rules))]));
+        }
+        let stamp = match before {
+            Some(run) => Stamp::kept(run),
+            None => self
+                .rec
+                .stamp
+                .read()
+                .map(|s| s.entries())
+                .unwrap_or_default(),
+        };
+        for (key, value) in stamp {
+            p.extend(props([(key, s(&value))]));
         }
         p
     }
@@ -509,6 +536,7 @@ mod tests {
             declared,
             signatures: Signatures::none_ref(),
             rules: None,
+            stamp: &Stamper::NONE,
         };
         let raw = raw.to_string();
         let call = Call {

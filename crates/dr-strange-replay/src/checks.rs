@@ -111,7 +111,7 @@ pub struct Transcript {
 
 impl Transcript {
     /// Reads a run's messages along its path.
-    fn of(plane: &PlaneHandle<'_>, path: &Path) -> Result<Self> {
+    pub(crate) fn of(plane: &PlaneHandle<'_>, path: &Path) -> Result<Self> {
         let mut out = Transcript::default();
         for id in path.nodes.iter().skip(2) {
             let Some(node) = plane.node(*id)? else {

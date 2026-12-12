@@ -290,6 +290,7 @@ fn sigs(signatures: &Signatures) -> (Vec<String>, PlaneCheck) {
         source: Source::CLAUDE_CODE,
         export: &export,
         signatures,
+        rev: None,
     };
     fold(&db, &RunsPlane::of("fixture"), &import, Mode::Apply).unwrap();
     let plane = plane(&db);

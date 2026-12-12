@@ -340,6 +340,7 @@
           class="export"
           onclick={() => vectorizePlane(p.name)}
           disabled={vecBusy[p.name]}
+          aria-label="Vectorize"
           title="Embed every node for similarity search (incremental) and build the vector indexes"
         >
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -348,20 +349,21 @@
             <circle cx="12.5" cy="10.5" r="1.6" />
             <path d="M5.2 10.9 6.9 6.4M9.5 5.9l1.8 3.4" />
           </svg>
-          {vecBusy[p.name] ? 'Vectorizing…' : 'Vectorize'}
+          <span class="act-label">{vecBusy[p.name] ? 'Vectorizing…' : 'Vectorize'}</span>
         </button>
-        <button class="export" onclick={() => exportPlane(p.name)} title="Export this plane as JSONL">
+        <button class="export" onclick={() => exportPlane(p.name)} aria-label="Export" title="Export this plane as JSONL">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M8 2.5v7" />
             <path d="M5 6.5 8 9.5l3-3" />
             <path d="M2.75 11.5v1.25a.75.75 0 0 0 .75.75h9a.75.75 0 0 0 .75-.75V11.5" />
           </svg>
-          Export
+          <span class="act-label">Export</span>
         </button>
         <button
           class="del"
           onclick={() => openDelete(p)}
           disabled={p.name === 'startup'}
+          aria-label="Delete"
           title={p.name === 'startup' ? 'The startup plane cannot be deleted' : 'Delete this plane'}
         >
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -370,7 +372,7 @@
             <path d="M4.35 4.25l.55 8.4a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.55-8.4" />
             <path d="M6.75 6.75v4M9.25 6.75v4" />
           </svg>
-          Delete
+          <span class="act-label">Delete</span>
         </button>
       </div>
       {#if vecMsg[p.name]}

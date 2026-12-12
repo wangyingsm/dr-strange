@@ -79,6 +79,7 @@ fn record(state: &AppState, plane: &str, body: &Value) -> Result<String, String>
     let signatures = Signatures::new(config.signature.clone());
     let declared = state.relay.declared(plane);
     let rules = noise.fingerprint();
+    let stamp = state.relay.stamper(&db, &runs);
     let raw = pushed.answer.to_string();
     let appended = live::append(
         &db,
@@ -88,6 +89,7 @@ fn record(state: &AppState, plane: &str, body: &Value) -> Result<String, String>
             declared: declared.as_deref(),
             signatures: &signatures,
             rules: rules.as_deref(),
+            stamp: &stamp,
         },
         &Call {
             format: pushed.format,

@@ -17,3 +17,4 @@ export {
   type Subscription,
 } from "./client";
 export * from "./generated";
+export { Replay, ToolRefused, type ReplayOptions, type ToolFn } from "./replay";

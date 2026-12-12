@@ -486,6 +486,15 @@ article.card.selected {
   align-items: stretch;
   gap: 0.35rem;
 }
+/* A plane card too narrow for its buttons' labels keeps their icons only. */
+.planes > article.card {
+  container: plane-card / inline-size;
+}
+@container plane-card (max-width: 12rem) {
+  .card-actions .act-label {
+    display: none;
+  }
+}
 .card-actions button {
   justify-content: center;
 }
@@ -702,6 +711,63 @@ nav button.active {
   background: var(--panel);
   border-color: var(--border);
 }
+.nav-items {
+  display: flex;
+  gap: 0.25rem;
+}
+.menu-toggle {
+  display: none;
+}
+
+/* The five views folded into a menu: set by App when the flat row cannot fit. */
+header.folded > h1,
+header.folded > nav {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+header.folded > .tools {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+header.folded > nav {
+  position: relative;
+  margin-left: auto;
+}
+header.folded nav .menu-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.35rem 0.5rem;
+  color: var(--fg);
+}
+header.folded nav .menu-toggle[aria-expanded='true'] {
+  background: var(--panel);
+  border-color: var(--border);
+}
+header.folded .nav-items {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.4rem);
+  z-index: 50;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 11rem;
+  padding: 0.35rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+header.folded .nav-items.open {
+  display: flex;
+}
+header.folded .nav-items button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  text-align: left;
+}
+
 
 /* ---- header centre group: plane · search · semantic · embed ---- */
 .tools {
@@ -713,12 +779,14 @@ nav button.active {
 }
 .search {
   position: relative;
-  flex: 0 1 auto;
+  /* Shrinks before the nav does, so a narrow window never overlaps the two. */
+  flex: 0 1 26rem;
+  min-width: 8rem;
 }
 .search input {
   font: inherit;
   font-size: 0.9rem;
-  width: 26rem;
+  width: 100%;
   max-width: 34vw;
   background: var(--panel);
   color: var(--fg);

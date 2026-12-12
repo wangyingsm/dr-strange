@@ -30,8 +30,12 @@
 | `replay import <导出目录> --from claude-code --plane [--apply]` | 把录制的智能体运行折叠进 `<plane>_runs`：每次运行是一条 `Task → Env → Msg…` 路径，节点以内容和父节点为键，因此说了相同内容的运行共享节点，树在它们第一次不同处分叉；每次调用的模型、令牌数和请求 id 记在该运行自己的 `NEXT` 边上。`claude-code` 读取 Claude Code 的 `OTEL_LOG_RAW_API_BODIES=file:<dir>` 写出的目录；导出中无法归位的调用会被跳过并列出。按运行幂等，默认只做预演 |
 | `replay runs --plane [--task]` | 已导入的运行，按任务列出：每个任务有多少次运行、多少个环境、多少种不同的结局，以及每次运行的调用数、模型和令牌数。`--plane` 可以是代码平面，也可以是它的 `_runs` 平面 |
 | `replay diverge <任务> --plane` | 某个任务的各次运行在哪里分开，以及每个分支在那里说了什么——共享的步骤计数，每个分支列出走它的运行和其消息摘录；在环境处分开时，会指名定义不同的工具。`<任务>` 是 `replay runs` 给出的键，或任务文本中包含的文字 |
-| `replay compare <a> --vs <b> [--task] --plane` | 两组运行相互对照，每组是针对运行属性、用 `,` 连接的 `key=value` 过滤条件（`model=…`、`session=…`，以及作用于开始时间的 `since=`/`until=`；`""` 为全部运行）：每项检查的通过率与 Fisher 精确检验、各侧走过的轨迹，以及调用数与令牌数及其差值的 bootstrap 区间；通过率尚无定论时，给出每侧大约需要多少次运行才能定论 |
+| `replay compare <a> --vs <b> [--task] --plane` | 两组运行相互对照，每组是针对运行属性、用 `,` 连接的 `key=value` 过滤条件（`model=…`、`session=…`，以及作用于开始时间的 `since=`/`until=`，经历史平面解析为提交的 `rev=`/`base=`，以及表示未提交代码上运行的 `dirty=true`；`""` 为全部运行）：每项检查的通过率与 Fisher 精确检验、各侧走过的轨迹，以及调用数与令牌数及其差值的 bootstrap 区间；通过率尚无定论时，给出每侧大约需要多少次运行才能定论 |
 | `replay check --plane [--apply]` | 用 `drsg.toml` 中的 `[[replay.check]]` 评判每一次已导入的运行，并把每次运行的结论存到它的 `Run` 节点上；修改检查后再运行一次即可。`replay import --apply` 会对它导入的运行执行同样的检查 |
+| `replay judge --plane [--apply]` | 询问模型每次运行是否满足每条 `[[replay.judge]]` 评分标准，并报告每个评判者与其检查的一致情况（运行数、一致数、Cohen's κ，以及重复询问时的翻转比例）；评判者校准后 `compare` 才使用它。样本按模型与提示缓存，只请求尚缺的部分；试运行不询问模型，只统计 `--apply` 需要发出的调用数 |
+| `replay forget <run>… --plane [--apply]` | 删除运行：每次运行自身的各步与 `Run` 节点，以及其路径上没有其他运行到达的每条消息；其他运行共享的内容保留 |
+| `replay stamp <run>… --rev <rev> --plane [--apply]` | 为在未提交代码上做出的运行手工打上提交戳记，标为 `rev_by: hand`；`tree:<prefix>` 指定在同一个工作树上做出的全部运行。若某个提交的树就是一次运行的树，`serve` 会无需请求地将其归位 |
+| `replay mcp --plane --name <server> [--stand-in] -- <command>…` | 智能体配置中代替工具服务器的 stdio MCP 垫片：每个 `tools/call` 经正在运行的 `drsg serve` 录制，或从录制中返回，按智能体最近一次模型调用的策略决定。`--stand-in` 从平面应答握手，仅当某次调用没有录制结果时才启动服务器 |
 | `search <查询> --plane` | 语义查找：嵌入查询文本，返回最近的节点 |
 | `context \| describe \| trace \| impact \| fathom <名称> --plane` | 已图化代码平面上的智能体动词 |
 | `impact <名称> --plane [--depth] [--across [attached\|all]] [--report]` | `--across` 把半径扩到本仓库之外：本平面所附着的那些平面，或本实例持有的每一个平面。`--report` 渲染为可直接贴进合并请求的 Markdown；没有任何东西到达该符号时，什么都不输出 |

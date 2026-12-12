@@ -538,6 +538,7 @@ pub fn serve_options(cfg: &Config, cli_addr: Option<SocketAddr>) -> ServeOptions
         opts.replay = dr_strange_web::replay::ReplayOptions {
             config: cfg.replay.clone(),
             network: network_config(cfg),
+            source_root: None,
         };
     }
     if let Some(hosts) = &cfg.server.allowed_hosts {

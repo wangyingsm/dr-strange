@@ -8,12 +8,14 @@
 use std::collections::BTreeMap;
 
 use ahash::AHashMap;
-use dr_strange_core::{Dir, NodeRecord, PlaneHandle, PropValue};
+use dr_strange_core::{Database, Dir, NodeRecord, PlaneHandle, PropValue};
+use serde::Serialize;
 
 use crate::checks::CHECKS;
 use crate::diverge::{Resolved, candidates, resolve};
 use crate::error::{Error, Result};
-use crate::fold::OF;
+use crate::fold::{OF, RunsPlane};
+use crate::judge::{self, Calibration, JUDGED};
 use crate::path::Paths;
 use crate::runs::{headline, int, text};
 use crate::sig::ANSWER;
@@ -27,9 +29,14 @@ const TRAJECTORY_CHARS: usize = 100;
 const STEP_CHARS: usize = 80;
 /// The bootstrap seed, fixed so a report reads the same each time it is asked.
 const SEED: u64 = 0x5eed;
+/// Marks a judge's verdicts among a run's checks.
+const JUDGE_SUFFIX: &str = " (judge)";
 
 /// One side of a comparison: `key=value` filters over `Run` properties, joined
-/// by `,`; `since=`/`until=` bound `started`. Empty selects every run.
+/// by `,`; `since=`/`until=` bound `started`; `rev=` names the commit a run's
+/// code was exactly, and `base=` the one it was made on, uncommitted changes
+/// included, each as the history resolves it ([`Selector::resolved`]);
+/// `dirty=true` keeps the runs made on uncommitted code. Empty selects every run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selector {
     written: String,
@@ -41,6 +48,9 @@ enum Filter {
     Is(String, String),
     Since(String),
     Until(String),
+    Rev(String),
+    Base(String),
+    Dirty(bool),
 }
 
 impl Selector {
@@ -57,6 +67,17 @@ impl Selector {
             filters.push(match key {
                 "since" => Filter::Since(value),
                 "until" => Filter::Until(value),
+                "rev" => Filter::Rev(value),
+                "base" => Filter::Base(value),
+                "dirty" => Filter::Dirty(match value.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(Error::Selector(format!(
+                            "`dirty={value}` in `{written}`: write `dirty=true` or `dirty=false`"
+                        )));
+                    }
+                }),
                 _ => Filter::Is(key.to_string(), value),
             });
         }
@@ -75,15 +96,23 @@ impl Selector {
             },
             Filter::Since(at) => text(run, "started") >= *at,
             Filter::Until(at) => text(run, "started") < *at,
+            Filter::Rev(sha) => text(run, "rev").starts_with(sha.as_str()),
+            Filter::Base(sha) => text(run, "base").starts_with(sha.as_str()),
+            Filter::Dirty(dirty) => {
+                *dirty == (text(run, "rev").is_empty() && !text(run, "base").is_empty())
+            }
         })
     }
 
-    fn label(&self) -> &str {
-        if self.written.is_empty() {
-            "every run"
-        } else {
-            &self.written
+    /// The selector with each `rev=` and `base=` resolved to the commit it names in the
+    /// history beside `plane`.
+    pub fn resolved(mut self, db: &Database, plane: &RunsPlane) -> Result<Self> {
+        for filter in &mut self.filters {
+            if let Filter::Rev(written) | Filter::Base(written) = filter {
+                *written = crate::rev::resolve(db, plane, written)?;
+            }
         }
+        Ok(self)
     }
 }
 
@@ -97,28 +126,160 @@ struct Sample {
     output: f64,
 }
 
+/// A comparison as data: what `compare` renders, and what the web UI draws.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Comparison {
+    /// The runs plane.
+    pub plane: String,
+    /// The task the runs were narrowed to, when one was named.
+    pub task: Option<TaskShown>,
+    /// Side A.
+    pub a: SideShown,
+    /// Side B.
+    pub b: SideShown,
+    /// Runs on both sides.
+    pub shared: usize,
+    /// One row per check and calibrated judge; empty when a side has no runs.
+    pub checks: Vec<CheckRow>,
+    /// Judges left out because they are not calibrated.
+    pub unused_judges: Vec<UnusedJudge>,
+    /// Distinct trajectories across both sides.
+    pub distinct: usize,
+    /// The trajectories that differ most, at most five.
+    pub trajectories: Vec<TrajectoryRow>,
+    /// Model calls and tokens.
+    pub costs: Vec<CostRow>,
+    /// The significance level a difference is decided at.
+    pub alpha: f64,
+}
+
+/// The task a comparison was narrowed to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskShown {
+    /// Its key.
+    pub key: String,
+    /// The first line of its text.
+    pub text: String,
+}
+
+/// One side of a comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideShown {
+    /// The selector as written; empty for every run.
+    pub selector: String,
+    /// The runs it selected.
+    pub runs: usize,
+}
+
+/// One check's, or one calibrated judge's, pass rates on both sides.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CheckRow {
+    /// The check's or judge's name.
+    pub name: String,
+    /// Whether it is a judge.
+    pub judge: bool,
+    /// Side A's tally.
+    pub a: Tally,
+    /// Side B's tally.
+    pub b: Tally,
+    /// Fisher's exact test, two-sided.
+    pub p: f64,
+    /// Whether `p` is under the significance level.
+    pub decided: bool,
+    /// What the numbers say, in words.
+    pub verdict: String,
+}
+
+/// A judge left out of the checks, with its calibration.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnusedJudge {
+    /// The judge's name.
+    pub name: String,
+    /// Why it is not trusted yet.
+    pub calibration: Calibration,
+}
+
+/// How often each side took one trajectory.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TrajectoryRow {
+    /// The tool names of each step, cut to one line.
+    pub shape: String,
+    /// Runs of side A that took it.
+    pub a: u64,
+    /// Runs of side B that took it.
+    pub b: u64,
+    /// Fisher's exact test, Bonferroni-corrected over the trajectories tested.
+    pub p: f64,
+    /// Whether `p` is under the significance level.
+    pub decided: bool,
+    /// For a trajectory sharing another's shape, the first step (from 1) it differs at.
+    pub differs_at: Option<usize>,
+    /// Its signature at that step.
+    pub step: Option<String>,
+}
+
+/// One cost's means on both sides, and the interval of their difference.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CostRow {
+    /// What is measured.
+    pub metric: String,
+    /// Side A's mean.
+    pub a: f64,
+    /// Side B's mean.
+    pub b: f64,
+    /// The 95% bootstrap interval of B − A; none with too few runs a side.
+    pub interval: Option<(f64, f64)>,
+    /// Whether the interval leaves out zero.
+    pub decided: bool,
+}
+
+/// What `compare` found: a comparison, or a note saying why there is none.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Compared {
+    /// The two sides compared.
+    Report(Box<Comparison>),
+    /// The task named matched none, or several.
+    Note(String),
+}
+
 /// Compares the runs `a` selects with the runs `b` selects, within the task
-/// `task` names when one is given.
+/// `task` names when one is given, as text.
 pub fn compare(
     plane: &PlaneHandle<'_>,
     a: &Selector,
     b: &Selector,
     task: Option<&str>,
 ) -> Result<String> {
+    Ok(match comparison(plane, a, b, task)? {
+        Compared::Report(c) => c.render(),
+        Compared::Note(note) => note,
+    })
+}
+
+/// [`compare`] as data.
+pub fn comparison(
+    plane: &PlaneHandle<'_>,
+    a: &Selector,
+    b: &Selector,
+    task: Option<&str>,
+) -> Result<Compared> {
     let name = plane.name()?;
     let task = match task {
         None => None,
         Some(asked) => match resolve(plane, asked)? {
             Resolved::One(node) => Some(node),
-            Resolved::Many(nodes) => return Ok(candidates(&name, asked, &nodes, "compare")),
+            Resolved::Many(nodes) => {
+                return Ok(Compared::Note(candidates(&name, asked, &nodes, "compare")));
+            }
             Resolved::None => {
-                return Ok(format!(
+                return Ok(Compared::Note(format!(
                     "`{name}`: no task matches `{asked}`\nnext: `runs` lists every task with its key\n"
-                ));
+                )));
             }
         },
     };
-    let samples = samples(plane, task.as_ref().map(|t| t.id))?;
+    let judges = judge::calibrations(plane)?;
+    let samples = samples(plane, task.as_ref().map(|t| t.id), &judges)?;
     let side = |s: &Selector| -> Vec<&Sample> {
         samples
             .iter()
@@ -127,46 +288,151 @@ pub fn compare(
             .collect()
     };
     let (left, right) = (side(a), side(b));
-
-    let mut out = format!("`{name}` · compare");
-    if let Some(task) = &task {
-        out.push_str(&format!(
-            " · {}\n  {}",
-            task.external_key.as_deref().unwrap_or_default(),
-            headline(&text(task, "text"))
-        ));
-    }
-    out.push_str(&format!(
-        "\n  A: {} · {} run(s)\n  B: {} · {} run(s)\n",
-        a.label(),
-        left.len(),
-        b.label(),
-        right.len()
-    ));
     let shared = left
         .iter()
         .filter(|x| right.iter().any(|y| y.key == x.key))
         .count();
-    if shared > 0 {
-        out.push_str(&format!("  {shared} run(s) are on both sides\n"));
-    }
+    let mut out = Comparison {
+        plane: name,
+        task: task.as_ref().map(|t| TaskShown {
+            key: t.external_key.clone().unwrap_or_default(),
+            text: headline(&text(t, "text")),
+        }),
+        a: SideShown {
+            selector: a.written.clone(),
+            runs: left.len(),
+        },
+        b: SideShown {
+            selector: b.written.clone(),
+            runs: right.len(),
+        },
+        shared,
+        checks: Vec::new(),
+        unused_judges: Vec::new(),
+        distinct: 0,
+        trajectories: Vec::new(),
+        costs: Vec::new(),
+        alpha: ALPHA,
+    };
     if left.is_empty() || right.is_empty() {
-        out.push_str("\none side has no runs: nothing to compare\nnext: `runs` lists the runs and their properties\n");
-        return Ok(out);
+        return Ok(Compared::Report(Box::new(out)));
     }
-    out.push_str(&checks_section(&left, &right));
-    out.push_str(&trajectories_section(&left, &right));
-    out.push_str(&costs_section(&left, &right));
-    out.push_str(&format!(
-        "\ndecided at p < {ALPHA}; a bootstrap interval decides when it leaves out 0\nnext: `diverge <task>` shows where the runs of one task split\n"
-    ));
-    Ok(out)
+    out.checks = check_rows(&left, &right);
+    out.unused_judges = judges
+        .into_iter()
+        .filter(|(_, c)| !c.calibrated)
+        .map(|(name, calibration)| UnusedJudge { name, calibration })
+        .collect();
+    (out.distinct, out.trajectories) = trajectory_rows(&left, &right);
+    out.costs = cost_rows(&left, &right);
+    Ok(Compared::Report(Box::new(out)))
+}
+
+impl Comparison {
+    /// The comparison as text for a person.
+    pub fn render(&self) -> String {
+        let label = |s: &SideShown| {
+            if s.selector.is_empty() {
+                "every run".to_string()
+            } else {
+                s.selector.clone()
+            }
+        };
+        let mut out = format!("`{}` · compare", self.plane);
+        if let Some(task) = &self.task {
+            out.push_str(&format!(" · {}\n  {}", task.key, task.text));
+        }
+        out.push_str(&format!(
+            "\n  A: {} · {} run(s)\n  B: {} · {} run(s)\n",
+            label(&self.a),
+            self.a.runs,
+            label(&self.b),
+            self.b.runs
+        ));
+        if self.shared > 0 {
+            out.push_str(&format!("  {} run(s) are on both sides\n", self.shared));
+        }
+        if self.a.runs == 0 || self.b.runs == 0 {
+            out.push_str("\none side has no runs: nothing to compare\nnext: `runs` lists the runs and their properties\n");
+            return out;
+        }
+        out.push_str("\nchecks (Fisher exact, two-sided)\n");
+        if self.checks.is_empty() {
+            out.push_str(
+                "  no run has been checked: add a [[replay.check]] and run `replay check --apply`\n",
+            );
+        }
+        for row in &self.checks {
+            out.push_str(&format!(
+                "  {}{}  A {}  B {}  p={:.3}  {}\n",
+                row.name,
+                if row.judge { JUDGE_SUFFIX } else { "" },
+                rate(row.a),
+                rate(row.b),
+                row.p,
+                row.verdict
+            ));
+        }
+        for j in &self.unused_judges {
+            out.push_str(&format!(
+                "  {}{JUDGE_SUFFIX} not used: {}\n",
+                j.name,
+                j.calibration.render()
+            ));
+        }
+        out.push_str(&format!(
+            "\ntrajectories: {} distinct, by the tools each answer called (Fisher, Bonferroni over {})\n",
+            self.distinct, self.distinct
+        ));
+        for row in &self.trajectories {
+            out.push_str(&format!(
+                "  A {:>3}  B {:>3}  p={:.3}{}  {}\n",
+                row.a,
+                row.b,
+                row.p,
+                if row.decided { " decided" } else { "" },
+                row.shape
+            ));
+            if let (Some(at), Some(step)) = (row.differs_at, &row.step) {
+                out.push_str(&format!("            differs at step {at}: {step}\n"));
+            }
+        }
+        if self.distinct > self.trajectories.len() {
+            out.push_str(&format!(
+                "  … {} more\n",
+                self.distinct - self.trajectories.len()
+            ));
+        }
+        out.push_str("\ncosts (mean; 95% bootstrap interval of B − A)\n");
+        for row in &self.costs {
+            out.push_str(&format!(
+                "  {}  A {:.1}  B {:.1}  B − A {:+.1}  ",
+                row.metric,
+                row.a,
+                row.b,
+                row.b - row.a
+            ));
+            out.push_str(&match row.interval {
+                Some((low, high)) => format!(
+                    "[{low:+.1}, {high:+.1}]  {}\n",
+                    if row.decided { "decided" } else { "undecided" }
+                ),
+                None => format!("undecided: an interval needs {MIN_BOOTSTRAP} runs a side\n"),
+            });
+        }
+        out.push_str(&format!(
+            "\ndecided at p < {}; a bootstrap interval decides when it leaves out 0\nnext: `diverge <task>` shows where the runs of one task split\n",
+            self.alpha
+        ));
+        out
+    }
 }
 
 /// Every run, with what `compare` reads of it, narrowed to one task if given.
 fn samples(
     plane: &PlaneHandle<'_>,
     task: Option<dr_strange_core::NodeId>,
+    judges: &BTreeMap<String, Calibration>,
 ) -> Result<Vec<(NodeRecord, Sample)>> {
     let mut paths = Paths::new(plane);
     let mut out = Vec::new();
@@ -191,7 +457,15 @@ fn samples(
                 steps.push(sig.clone());
             }
         }
-        let checks = serde_json::from_str(&text(&run, CHECKS)).unwrap_or_default();
+        let mut checks: BTreeMap<String, bool> =
+            serde_json::from_str(&text(&run, CHECKS)).unwrap_or_default();
+        let judged: BTreeMap<String, bool> =
+            serde_json::from_str(&text(&run, JUDGED)).unwrap_or_default();
+        for (name, pass) in judged {
+            if judges.get(&name).is_some_and(|c| c.calibrated) {
+                checks.insert(format!("{name}{JUDGE_SUFFIX}"), pass);
+            }
+        }
         let input = int(&run, "input_tokens")
             + int(&run, "cache_read_tokens")
             + int(&run, "cache_write_tokens");
@@ -208,7 +482,7 @@ fn samples(
     Ok(out)
 }
 
-fn checks_section(left: &[&Sample], right: &[&Sample]) -> String {
+fn check_rows(left: &[&Sample], right: &[&Sample]) -> Vec<CheckRow> {
     let mut names: Vec<&String> = left
         .iter()
         .chain(right)
@@ -216,13 +490,6 @@ fn checks_section(left: &[&Sample], right: &[&Sample]) -> String {
         .collect();
     names.sort();
     names.dedup();
-    let mut out = String::from("\nchecks (Fisher exact, two-sided)\n");
-    if names.is_empty() {
-        out.push_str(
-            "  no run has been checked: add a [[replay.check]] and run `replay check --apply`\n",
-        );
-        return out;
-    }
     let tally = |side: &[&Sample], name: &str| {
         let judged: Vec<bool> = side
             .iter()
@@ -233,33 +500,43 @@ fn checks_section(left: &[&Sample], right: &[&Sample]) -> String {
             runs: judged.len() as u64,
         }
     };
-    for name in names {
-        let (ta, tb) = (tally(left, name), tally(right, name));
-        let p = stats::fisher_exact(ta, tb);
-        out.push_str(&format!(
-            "  {name}  A {}  B {}  p={p:.3}  ",
-            rate(ta),
-            rate(tb)
-        ));
-        out.push_str(&match (ta.rate(), tb.rate()) {
-            (Some(ra), Some(rb)) if p < ALPHA => format!(
-                "decided: B {}\n",
-                if rb > ra {
-                    "passes more"
-                } else {
-                    "passes less"
-                }
-            ),
-            (Some(ra), Some(rb)) => match stats::runs_needed(ra, rb) {
-                Some(n) => {
-                    format!("undecided: about {n} run(s) a side would tell these rates apart\n")
-                }
-                None => "undecided: the rates are equal\n".to_string(),
-            },
-            _ => "undecided: one side has no run judged by it\n".to_string(),
-        });
-    }
-    out
+    names
+        .into_iter()
+        .map(|name| {
+            let (ta, tb) = (tally(left, name), tally(right, name));
+            let p = stats::fisher_exact(ta, tb);
+            let verdict = match (ta.rate(), tb.rate()) {
+                (Some(ra), Some(rb)) if p < ALPHA => format!(
+                    "decided: B {}",
+                    if rb > ra {
+                        "passes more"
+                    } else {
+                        "passes less"
+                    }
+                ),
+                (Some(ra), Some(rb)) => match stats::runs_needed(ra, rb) {
+                    Some(n) => {
+                        format!("undecided: about {n} run(s) a side would tell these rates apart")
+                    }
+                    None => "undecided: the rates are equal".to_string(),
+                },
+                _ => "undecided: one side has no run judged by it".to_string(),
+            };
+            let (shown, judge) = match name.strip_suffix(JUDGE_SUFFIX) {
+                Some(bare) => (bare.to_string(), true),
+                None => (name.clone(), false),
+            };
+            CheckRow {
+                name: shown,
+                judge,
+                a: ta,
+                b: tb,
+                p,
+                decided: p < ALPHA,
+                verdict,
+            }
+        })
+        .collect()
 }
 
 fn rate(t: Tally) -> String {
@@ -269,7 +546,7 @@ fn rate(t: Tally) -> String {
     }
 }
 
-fn trajectories_section(left: &[&Sample], right: &[&Sample]) -> String {
+fn trajectory_rows(left: &[&Sample], right: &[&Sample]) -> (usize, Vec<TrajectoryRow>) {
     let mut counts: AHashMap<&str, (u64, u64)> = AHashMap::new();
     for s in left {
         counts.entry(&s.trajectory).or_default().0 += 1;
@@ -299,29 +576,24 @@ fn trajectories_section(left: &[&Sample], right: &[&Sample]) -> String {
             .then((y.1 + y.2).cmp(&(x.1 + x.2)))
             .then(x.0.cmp(y.0))
     });
-    let mut out = format!(
-        "\ntrajectories: {} distinct, by the tools each answer called (Fisher, Bonferroni over {})\n",
-        rows.len(),
-        rows.len()
-    );
     let all: Vec<&str> = rows.iter().map(|r| r.0).collect();
-    for (t, ca, cb, p) in rows.iter().take(TRAJECTORIES_SHOWN) {
-        out.push_str(&format!(
-            "  A {ca:>3}  B {cb:>3}  p={p:.3}{}  {}\n",
-            if *p < ALPHA { " decided" } else { "" },
-            shape(t)
-        ));
-        if let Some((at, step)) = told_apart(t, &all) {
-            out.push_str(&format!(
-                "            differs at step {at}: {}\n",
-                cut(step, STEP_CHARS)
-            ));
-        }
-    }
-    if rows.len() > TRAJECTORIES_SHOWN {
-        out.push_str(&format!("  … {} more\n", rows.len() - TRAJECTORIES_SHOWN));
-    }
-    out
+    let shown = rows
+        .iter()
+        .take(TRAJECTORIES_SHOWN)
+        .map(|(t, ca, cb, p)| {
+            let apart = told_apart(t, &all);
+            TrajectoryRow {
+                shape: shape(t),
+                a: *ca,
+                b: *cb,
+                p: *p,
+                decided: *p < ALPHA,
+                differs_at: apart.map(|(at, _)| at),
+                step: apart.map(|(_, step)| cut(step, STEP_CHARS)),
+            }
+        })
+        .collect();
+    (rows.len(), shown)
 }
 
 /// For a trajectory whose shape another one shares, the earliest step (from 1)
@@ -370,35 +642,26 @@ fn shape(trajectory: &str) -> String {
 /// Reads one number off a run.
 type Metric = fn(&Sample) -> f64;
 
-fn costs_section(left: &[&Sample], right: &[&Sample]) -> String {
-    let mut out = String::from("\ncosts (mean; 95% bootstrap interval of B − A)\n");
+fn cost_rows(left: &[&Sample], right: &[&Sample]) -> Vec<CostRow> {
     let metrics: [(&str, Metric); 3] = [
         ("model calls", |s| s.calls),
         ("input tokens", |s| s.input),
         ("output tokens", |s| s.output),
     ];
+    let mut out = Vec::new();
     for (i, (name, get)) in metrics.into_iter().enumerate() {
         let a: Vec<f64> = left.iter().map(|s| get(s)).collect();
         let b: Vec<f64> = right.iter().map(|s| get(s)).collect();
         let (Some(ma), Some(mb)) = (stats::mean(&a), stats::mean(&b)) else {
             continue;
         };
-        out.push_str(&format!(
-            "  {name}  A {ma:.1}  B {mb:.1}  B − A {:+.1}  ",
-            mb - ma
-        ));
-        out.push_str(&match stats::bootstrap_mean_diff(&a, &b, SEED + i as u64) {
-            Some(iv) => format!(
-                "[{:+.1}, {:+.1}]  {}\n",
-                iv.low,
-                iv.high,
-                if iv.excludes_zero() {
-                    "decided"
-                } else {
-                    "undecided"
-                }
-            ),
-            None => format!("undecided: an interval needs {MIN_BOOTSTRAP} runs a side\n"),
+        let interval = stats::bootstrap_mean_diff(&a, &b, SEED + i as u64);
+        out.push(CostRow {
+            metric: name.to_string(),
+            a: ma,
+            b: mb,
+            interval: interval.map(|iv| (iv.low, iv.high)),
+            decided: interval.is_some_and(|iv| iv.excludes_zero()),
         });
     }
     out
@@ -419,7 +682,10 @@ mod tests {
                 Filter::Until("2026-12-02".into()),
             ]
         );
-        assert_eq!(Selector::parse("").unwrap().label(), "every run");
+        assert!(
+            Selector::parse("").unwrap().filters.is_empty(),
+            "empty is every run"
+        );
         let err = Selector::parse("model=m1,fast").unwrap_err().to_string();
         assert!(err.contains("`fast`"), "{err}");
     }

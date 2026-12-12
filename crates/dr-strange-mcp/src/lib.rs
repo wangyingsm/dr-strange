@@ -873,6 +873,7 @@ planed!(
     RunsReq,
     SearchReq,
     SnippetReq,
+    StampReq,
     SymbolReq,
     TraceReq,
     Traverse,
@@ -1619,6 +1620,24 @@ struct ForgetReq {
     /// The runs, by the name `runs` lists or by key.
     runs: Vec<String>,
     /// Delete them; without it, only report what would go.
+    #[serde(default)]
+    apply: bool,
+}
+
+/// `stamp`'s request: which runs, which commit, and whether to write it.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct StampReq {
+    /// The code plane, or the runs plane beside it — naming `myrepo` reads
+    /// `myrepo_runs`.
+    #[serde(default = "default_plane")]
+    plane: String,
+    /// The runs, by the name `runs` lists, by key, or `tree:<prefix>` for
+    /// every run made on that working tree.
+    runs: Vec<String>,
+    /// The commit: a sha, or a branch, tag or `HEAD~n` the repository's
+    /// history plane resolves.
+    rev: String,
+    /// Write the stamp; without it, only report what would be stamped.
     #[serde(default)]
     apply: bool,
 }
@@ -2515,11 +2534,27 @@ fn forget_logic(db: &Database, req: ForgetReq) -> AnyResult<Value> {
     Ok(Value::String(forgotten.render(&plane)))
 }
 
+/// `stamp`: runs given a commit by hand.
+fn stamp_logic(db: &Database, req: StampReq) -> AnyResult<Value> {
+    use dr_strange_replay::fold::{Mode, RunsPlane};
+    let plane = RunsPlane::named(&req.plane);
+    let sha = dr_strange_replay::rev::resolve(db, &plane, &req.rev)?;
+    let mode = if req.apply {
+        Mode::Apply
+    } else {
+        Mode::Preview
+    };
+    let stamped = dr_strange_replay::stamp::stamp(db, &plane, &req.runs, &sha, mode)?;
+    Ok(Value::String(stamped.render(&plane)))
+}
+
 /// `compare`: two sets of runs against each other.
 fn compare_logic(db: &Database, req: CompareReq) -> AnyResult<Value> {
     use dr_strange_replay::compare::{Selector, compare};
-    let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
-    let (a, b) = (Selector::parse(&req.a)?, Selector::parse(&req.vs)?);
+    let runs = dr_strange_replay::fold::RunsPlane::named(&req.plane);
+    let plane = runs.open(db)?;
+    let a = Selector::parse(&req.a)?.resolved(db, &runs)?;
+    let b = Selector::parse(&req.vs)?.resolved(db, &runs)?;
     Ok(Value::String(compare(&plane, &a, &b, req.task.as_deref())?))
 }
 
@@ -4119,7 +4154,10 @@ impl DrStrange {
         a real change in an agent from the model's own jitter. Each side (`a`, \
         `vs`) is `key=value` filters over run properties joined by `,` — \
         `model=…`, `session=…`, `source=…`, `since=`/`until=` on the start \
-        time; empty is every run. Reports each check's pass rate per side with \
+        time, `rev=` the commit the agent's code was exactly and `base=` the \
+        one it was made on, uncommitted changes included (each a sha, or a \
+        branch, tag or `HEAD~n` the repository's history resolves), \
+        `dirty=true` the runs made on uncommitted code; empty is every run. Reports each check's pass rate per side with \
         Fisher's exact test and, when undecided, about how many runs would \
         decide it; the step-signature trajectories each side took, tested per \
         trajectory; and model calls and tokens with a bootstrap interval of the \
@@ -4142,6 +4180,21 @@ impl DrStrange {
         Parameters(req): Parameters<ForgetReq>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.run_in("forget", req, forget_logic).await
+    }
+
+    #[tool(description = "Give recorded runs made on uncommitted code a commit \
+        by hand. A run whose working tree a later commit matches exactly gains \
+        that commit unasked when `serve watch` sees it; this is for the rest — a \
+        partial commit, edits made after the run. Runs are named as `runs` lists \
+        them, by key, or `tree:<prefix>` for every run on that working tree; \
+        `rev` is a sha, or a branch, tag or `HEAD~n` the repository's history \
+        resolves. A stamped run is marked `rev_by: hand`. Without `apply` it \
+        only reports what would be stamped.")]
+    async fn stamp(
+        &self,
+        Parameters(req): Parameters<StampReq>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_in("stamp", req, stamp_logic).await
     }
 
     #[tool(description = "Source text — use this instead of `cat`, `sed -n` or \
@@ -6621,6 +6674,41 @@ mod runs_tests {
             .unwrap(),
         );
         assert!(again.contains("no run named"), "{again}");
+    }
+
+    #[test]
+    fn stamp_resolves_the_commit_and_writes_only_with_apply() {
+        let db = imported();
+        let run = db
+            .plane("repo_runs")
+            .unwrap()
+            .query()
+            .scan_label("Run")
+            .nodes()
+            .unwrap()[0]
+            .external_key
+            .clone()
+            .unwrap();
+        let text = |v: Value| match v {
+            Value::String(out) => out,
+            other => panic!("{other:?}"),
+        };
+        let req = |apply: bool| {
+            from_value::<StampReq>(
+                jval!({"plane": "repo", "runs": [run], "rev": "beef", "apply": apply}),
+            )
+            .unwrap()
+        };
+        let dry = text(stamp_logic(&db, req(false)).unwrap());
+        assert!(dry.starts_with("would stamp 1 run(s)"), "{dry}");
+        let done = text(stamp_logic(&db, req(true)).unwrap());
+        assert!(done.starts_with("stamped 1 run(s)"), "{done}");
+        let err = stamp_logic(
+            &db,
+            from_value(jval!({"plane": "repo", "runs": [run], "rev": "main"})).unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("repo_git"), "{err}");
     }
 
     #[test]

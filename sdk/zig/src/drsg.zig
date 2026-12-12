@@ -52,3 +52,55 @@ pub const Client = struct {
         return self.err;
     }
 };
+
+pub const ReplayError = error{
+    /// A strict replay had no recorded result for the call.
+    Refused,
+    /// The tool failed, or the replay route could not be reached (see `lastError`).
+    RpcFailed,
+    OutOfMemory,
+};
+
+/// Record and replay an agent's model and tool calls through `drsg serve`'s
+/// replay routes, for the agent's own tests. Wraps the C `drsg_replay`; see
+/// its header for the policies.
+pub const Replay = struct {
+    handle: *c.drsg_replay,
+    err: c.drsg_error = std.mem.zeroes(c.drsg_error),
+
+    /// base_url null -> http://127.0.0.1:7700.
+    pub fn init(base_url: [*c]const u8, plane: [*c]const u8) error{InitFailed}!Replay {
+        const handle = c.drsg_replay_new(base_url, plane) orelse return error.InitFailed;
+        return .{ .handle = handle };
+    }
+
+    pub fn deinit(self: *Replay) void {
+        c.drsg_replay_free(self.handle);
+    }
+
+    /// The URL to give a provider client; free it with `c.free`.
+    pub fn baseUrl(self: *const Replay, policy: [*c]const u8, api: [*c]const u8) error{OutOfMemory}![*:0]u8 {
+        return c.drsg_replay_base_url(self.handle, policy, api) orelse error.OutOfMemory;
+    }
+
+    /// Names the runs the model calls that follow start, until `runEnd`.
+    pub fn runBegin(self: *Replay, name: [*c]const u8) ReplayError!void {
+        if (c.drsg_replay_run_begin(self.handle, name, &self.err) != 0) return error.RpcFailed;
+    }
+
+    pub fn runEnd(self: *Replay) ReplayError!void {
+        if (c.drsg_replay_run_end(self.handle, &self.err) != 0) return error.RpcFailed;
+    }
+
+    /// Calls `tool` with borrowed `args`, recorded or replayed. The result is
+    /// owned (`c.json_object_put`).
+    pub fn tool(self: *Replay, t: *const c.drsg_tool, args: ?*c.json_object) ReplayError!*c.json_object {
+        if (c.drsg_replay_tool(self.handle, t, args, &self.err)) |result| return result;
+        return if (self.err.code == c.DRSG_TOOL_REFUSED_CODE) error.Refused else error.RpcFailed;
+    }
+
+    /// Details of the last failed call.
+    pub fn lastError(self: *const Replay) c.drsg_error {
+        return self.err;
+    }
+};

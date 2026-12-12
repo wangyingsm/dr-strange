@@ -157,9 +157,40 @@ official SDK retries); **502** a provider that did not answer.
 `POST /replay/{plane}/run/{name}` names the runs that follow on that plane;
 `POST /replay/{plane}/run` clears the name. Each answers `{plane, run}`.
 
+`POST /replay/{plane}/otlp/v1/logs` and `…/v1/traces` take an agent's own
+OTLP/HTTP export, JSON or protobuf, gzipped or not; what they cannot fold is
+answered as OTLP's `partial_success`.
+
+`POST /replay/{plane}/tool/{server}` is what `drsg replay mcp` and the SDKs'
+tool wrappers ask about a tool call, one JSON op per request, decided under the
+policy of the model call the plane's agent last made:
+
+| `op` | Body | Answer |
+|---|---|---|
+| `call` | `tool`, `args` | `{action: "serve", result, recorded, run, derived}`, `{action: "forward", ticket}` or `{action: "refuse", why}` |
+| `result` | `ticket`, `tool`, `args`, `result` | the server's result, kept under the answer the ticket names |
+| `server` | `initialize`, `tools` | the server's handshake, kept |
+| `handshake` | — | the kept handshake, or `null` |
+
+`result` in a `serve` answer carries `_meta.drsg` for an MCP client;
+`recorded` is the result exactly as kept. `derived` is true when the result is
+the agent's own copy, read from the next model call, and not the server's.
+
 Every replay route is outside the token: it answers a loopback peer with a
 loopback `Host` and no `Origin`, and is **403** to anything else, whatever
 token it presents.
+
+### `POST /runs/compare`
+
+The web UI's Runs view comparing two groups of runs ([Chapter
+10](./coding-agent.md)). The body is `{plane, a, vs, task?}`: `plane` the code
+plane or its `_runs` plane, `a` and `vs` each side's selector as `replay
+compare` takes it, `task` a task key or text it contains. The answer is
+`{report}`, the comparison as data — sides, check rows with their tallies, `p`
+and verdict, the judges left out with their calibration, trajectories, and
+costs with their intervals — or `{note}` when the task matches none or several.
+A selector that does not parse is **400**. Unlike the `/replay/` routes it
+takes the token like `/cypher`, and like `/cypher` it is kept off `/rpc`.
 
 ### `POST /export`
 

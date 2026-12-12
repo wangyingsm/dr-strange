@@ -333,7 +333,10 @@ pub(crate) type Relay = ();
 
 #[cfg(feature = "replay")]
 fn relay(opts: &ServeOptions) -> anyhow::Result<Relay> {
-    crate::replay::Relay::new(opts.replay.clone())
+    crate::replay::Relay::new(crate::replay::ReplayOptions {
+        source_root: opts.source_root.clone(),
+        ..opts.replay.clone()
+    })
 }
 
 #[cfg(not(feature = "replay"))]
@@ -699,7 +702,10 @@ fn router(
         .layer(middleware::from_fn_with_state(state.clone(), auth_throttle));
     let app = Router::new();
     #[cfg(feature = "replay")]
-    let app = app.merge(crate::replay::router());
+    let app = app
+        .merge(crate::replay::router())
+        // POST and off /rpc, like /cypher: `compare` is an agent verb, never in the SDKs.
+        .route("/runs/compare", post(compare_http));
     app.merge(mcp_router(
         state.clone(),
         max_concurrent,
@@ -1540,6 +1546,58 @@ async fn complete_http(
         Err(_) => {
             tracing::error!(plane = %q.plane, "completion task panicked");
             (StatusCode::INTERNAL_SERVER_ERROR, "completion task failed").into_response()
+        }
+    }
+}
+
+/// `POST /runs/compare`'s body: the plane, both sides, and an optional task.
+#[cfg(feature = "replay")]
+#[derive(serde::Deserialize)]
+struct CompareBody {
+    plane: String,
+    #[serde(default)]
+    a: String,
+    #[serde(default)]
+    vs: String,
+    task: Option<String>,
+}
+
+/// `POST /runs/compare`: `replay compare` for the web UI, answered as
+/// `{report}` with the comparison as data, or `{note}` when the task named
+/// matches none or several.
+#[cfg(feature = "replay")]
+async fn compare_http(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use dr_strange_replay::compare::{Compared, Selector, comparison};
+    let creds = match resolve_credentials(&state, &headers, None) {
+        Ok(c) => c,
+        Err(resp) => return *resp,
+    };
+    if !state.authorizer.allows(Access::Read, &creds) {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    }
+    let ask: CompareBody = match serde_json::from_slice(&body) {
+        Ok(ask) => ask,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad body: {e}")).into_response(),
+    };
+    let done = tokio::task::spawn_blocking(move || {
+        let (db, runs) = crate::replay::runs_plane(&state, &ask.plane);
+        let a = Selector::parse(&ask.a)?.resolved(&db, &runs)?;
+        let b = Selector::parse(&ask.vs)?.resolved(&db, &runs)?;
+        let plane = runs.open(&db)?;
+        comparison(&plane, &a, &b, ask.task.as_deref())
+    })
+    .await;
+    match done {
+        Ok(Ok(Compared::Report(report))) => Json(json!({ "report": report })).into_response(),
+        Ok(Ok(Compared::Note(note))) => Json(json!({ "note": note })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(_) => {
+            tracing::error!("compare task panicked");
+            (StatusCode::INTERNAL_SERVER_ERROR, "compare task failed").into_response()
         }
     }
 }

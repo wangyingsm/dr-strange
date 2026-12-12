@@ -153,6 +153,45 @@ read the graph `as_of` that sequence — and `as_of` the one before — to
 reconstruct the exact before/after of a change ([Chapter
 4](./query-language.md)).
 
+## Recording and replaying an agent
+
+An agent's own tests can run it against recorded model answers and tool
+results, through `drsg serve`'s `/replay/` routes ([Chapter
+10](./coding-agent.md)). Each SDK has a `Replay` helper with three parts: the
+base URL to give the agent's provider client, which carries the plane, the
+policy (`record`, `replay`, `strict` or `pin:<run>`) and the API format; a scope
+that names the runs the calls inside it make; and a wrapper for each tool
+function, which records its result under the model answer that asked for it,
+or serves the recorded one without running it.
+
+```python
+from drsg.replay import Replay, ToolRefused
+
+replay = Replay(plane="myagent")
+client = OpenAI(base_url=replay.base_url("strict", "openai") + "/v1")
+read = replay.tool("fs", "read", read_file)
+
+with replay.run("reads-a-file"):
+    agent(client, tools=[read]).run("read a")
+```
+
+The policy is the one the agent's last model call went through, so the base URL
+decides for the tools too: under `strict`, a model call or a tool call with no
+recording fails — `ToolRefused` for a tool — which is how a test shows a change
+took no new path.
+
+| SDK | Base URL | Named runs | Tool wrapper | Strict refusal |
+|---|---|---|---|---|
+| Python | `base_url(policy, api)` | `with replay.run(name):` | `replay.tool(server, name, fn)` | `ToolRefused` |
+| TypeScript | `baseUrl(policy, api)` | `await replay.run(name, body)` | `replay.tool(server, name, fn)` | `ToolRefused` |
+| Go | `ProviderURL(policy, api)` | `r.Run(ctx, name, body)` | `drsg.Tool(r, server, name, fn)` | `*ToolRefused` |
+| Java | `baseUrl(policy, api)` | `replay.run(name, body)` | `replay.tool(server, name, type, fn)` | `ToolRefused` |
+| C | `drsg_replay_base_url` | `drsg_replay_run_begin` / `_end` | `drsg_replay_tool` | `DRSG_TOOL_REFUSED_CODE` |
+| Zig | `baseUrl` | `runBegin` / `runEnd` | `tool` | `error.Refused` |
+
+These routes answer this machine only and take no token, so the helper needs
+none; the provider key the agent sends is forwarded, never kept.
+
 ## Codegen
 
 The typed method surface of each SDK is generated from

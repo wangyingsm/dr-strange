@@ -14,6 +14,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod commands;
 mod config;
+#[cfg(feature = "replay")]
+mod mcp_shim;
 mod update;
 
 use std::io::{self, BufReader, Write};
@@ -994,6 +996,10 @@ enum ReplayCmd {
         /// What wrote it.
         #[arg(long, value_enum)]
         from: RunFormatArg,
+        /// The agent's commit the runs were made at: a sha, or a branch, tag
+        /// or `HEAD~n` the repository's history plane resolves.
+        #[arg(long)]
+        rev: Option<String>,
         /// The code plane whose runs plane to write. Defaults to `startup`,
         /// which is empty on a normal install — name the plane this tree was
         /// digested into.
@@ -1032,7 +1038,9 @@ enum ReplayCmd {
     Compare {
         /// Side A: `key=value` filters over run properties joined by `,`
         /// (`model=…`, `session=…`), with `since=`/`until=` on the start
-        /// time; `""` selects every run.
+        /// time, `rev=` the commit the agent's code was exactly, `base=` the
+        /// one it was made on and `dirty=true` the runs on uncommitted code;
+        /// `""` selects every run.
         a: String,
         /// Side B, written as side A is.
         #[arg(long)]
@@ -1060,6 +1068,22 @@ enum ReplayCmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Ask a model whether each run's outcome meets the rubric of each
+    /// `[[replay.judge]]` in `drsg.toml`, and report how far each judge agrees
+    /// with the checks. Verdicts are cached per model and prompt, so only new
+    /// runs cost a call. Run `replay check --apply` first: calibration reads
+    /// the checks' stored verdicts. Dry-run by default, and a dry run makes no
+    /// call.
+    Judge {
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Ask the model and write the verdicts (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
     /// Forget runs: each one's own hops and its `Run`, and every message on
     /// its path no other run reaches. What other runs share is kept.
     /// Dry-run by default.
@@ -1075,6 +1099,51 @@ enum ReplayCmd {
         /// Delete them (default is a dry-run preview).
         #[arg(long)]
         apply: bool,
+    },
+    /// Stamp runs made on uncommitted code with a commit by hand, for those
+    /// no commit's tree matches exactly; marked `rev_by: hand`. Dry-run by
+    /// default.
+    Stamp {
+        /// The runs, by the name `runs` lists, by key, or `tree:<prefix>` for
+        /// every run made on that working tree.
+        #[arg(required = true)]
+        runs: Vec<String>,
+        /// The commit: a sha, or a branch, tag or `HEAD~n` the repository's
+        /// history plane resolves.
+        #[arg(long)]
+        rev: String,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Write the stamp (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Stand between an agent and one stdio MCP server, as the command the
+    /// agent's config names: each tool call is recorded through the running
+    /// drsg, or answered from what it recorded, under the policy of the model
+    /// call the agent last made through `/replay`.
+    Mcp {
+        /// The code plane, or the runs plane beside it — the one the agent's
+        /// model calls go through.
+        #[arg(long)]
+        plane: String,
+        /// The server's name, as the agent's config gives it.
+        #[arg(long)]
+        name: String,
+        /// The running drsg, as `http://host:port`; it must be on this machine.
+        /// Defaults to the configured server address.
+        #[arg(long)]
+        server: Option<String>,
+        /// Answer the handshake from the plane and start the server only when
+        /// a call has no recorded result.
+        #[arg(long)]
+        stand_in: bool,
+        /// The server's command and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
     },
 }
 
@@ -1348,6 +1417,19 @@ impl From<MetricArg> for Metric {
     }
 }
 
+/// Whether the command runs in an agent's working tree, which a log file there
+/// would change, and with it the tree a run is stamped with.
+#[cfg(feature = "replay")]
+fn in_agent_tree(cli: &Cli) -> bool {
+    matches!(cli.command, Command::Replay(ReplayCmd::Mcp { .. }))
+}
+
+/// Whether the command runs in an agent's working tree: none does without replay.
+#[cfg(not(feature = "replay"))]
+fn in_agent_tree(_: &Cli) -> bool {
+    false
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     // Load config and fold its env-backed values (token, log dir, LLM keys)
@@ -1356,7 +1438,11 @@ fn main() -> Result<()> {
     let cfg = with_flags(config::load(cli.config.as_deref())?, &cli);
     config::apply_env(&cfg);
     // Hold the guard for the whole run so the file writer flushes on exit.
-    let _log = dr_strange_log::init("drsg");
+    let _log = if in_agent_tree(&cli) {
+        dr_strange_log::init_named_dir_only("drsg")
+    } else {
+        dr_strange_log::init("drsg")
+    };
     let out = io::stdout();
     let mut out = out.lock();
     run(cli, &cfg, &mut out)?;
@@ -2365,6 +2451,7 @@ fn run_replay(
         ReplayCmd::Import {
             path,
             from,
+            rev,
             plane,
             apply,
         } => {
@@ -2372,6 +2459,7 @@ fn run_replay(
                 path,
                 format: from.into(),
                 config: cfg.replay.clone(),
+                rev,
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }
@@ -2390,9 +2478,44 @@ fn run_replay(
             let db = commands::open(db_path, cfg)?;
             commands::replay_check(&db, &plane, &cfg.replay, apply, out)
         }
+        ReplayCmd::Judge { plane, apply } => {
+            let db = commands::open(db_path, cfg)?;
+            commands::replay_judge(&db, &plane, &cfg.replay, apply, out)
+        }
         ReplayCmd::Forget { runs, plane, apply } => {
             let db = commands::open(db_path, cfg)?;
             commands::replay_forget(&db, &plane, &runs, apply, out)
+        }
+        ReplayCmd::Stamp {
+            runs,
+            rev,
+            plane,
+            apply,
+        } => {
+            let db = commands::open(db_path, cfg)?;
+            let stamp = commands::RunStamp {
+                plane: &plane,
+                runs: &runs,
+                rev: &rev,
+                apply,
+            };
+            commands::replay_stamp(&db, &stamp, out)
+        }
+        ReplayCmd::Mcp {
+            plane,
+            name,
+            server,
+            stand_in,
+            command,
+        } => {
+            let base = server.unwrap_or_else(|| config::server_url(cfg));
+            mcp_shim::run(&mcp_shim::McpShim {
+                base: &base,
+                plane: &plane,
+                name: &name,
+                stand_in,
+                command: &command,
+            })
         }
     }
 }
@@ -3593,6 +3716,17 @@ mod tests {
 
     #[test]
     #[cfg(feature = "replay")]
+    fn only_the_mcp_shim_keeps_its_log_out_of_the_working_tree() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["drsg"][..], args].concat()).unwrap();
+        assert!(in_agent_tree(&parse(&[
+            "replay", "mcp", "--plane", "p", "--name", "fs", "--", "srv"
+        ])));
+        assert!(!in_agent_tree(&parse(&["replay", "runs", "--plane", "p"])));
+        assert!(!in_agent_tree(&parse(&["serve"])));
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
     fn every_replay_verb_parses_into_its_own_variant() {
         assert_each_parses(vec![
             (
@@ -3612,6 +3746,10 @@ mod tests {
             (vec!["replay", "check", "--plane", "repo", "--apply"], |c| {
                 matches!(c, Command::Replay(ReplayCmd::Check { apply: true, .. }))
             }),
+            (
+                vec!["replay", "judge", "--plane", "repo"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Judge { apply: false, plane }) if plane == "repo"),
+            ),
             (
                 vec!["replay", "diverge", "task:ab", "--plane", "repo"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),

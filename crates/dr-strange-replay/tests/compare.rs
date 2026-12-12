@@ -100,9 +100,162 @@ fn unchecked_runs_say_how_to_check_them_and_an_empty_side_compares_nothing() {
     assert!(none.contains("one side has no runs"), "{none}");
 }
 
+/// Answers PASS to every prompt.
+struct Passes;
+
+impl dr_strange_replay::judge::Model for Passes {
+    fn name(&self) -> String {
+        "passes".into()
+    }
+
+    fn ask(&self, _system: &str, _user: &str) -> Result<String, String> {
+        Ok("PASS".into())
+    }
+}
+
+fn judged(db: &Database, min_runs: usize) {
+    use dr_strange_replay::config::JudgeRule;
+    use dr_strange_replay::judge::{Judges, Model, judge};
+    let rules = [JudgeRule {
+        name: "right".into(),
+        rubric: "Names the region.".into(),
+        against: Some("south".into()),
+        min_runs,
+        ..JudgeRule::default()
+    }];
+    let judges = Judges::new(&rules, &[matches("south", "(?i)south")]).unwrap();
+    let models: ahash::AHashMap<String, Box<dyn Model>> =
+        ahash::AHashMap::from_iter([("right".to_string(), Box::new(Passes) as Box<dyn Model>)]);
+    judge(db, &RunsPlane::of("fixture"), &judges, &models, Mode::Apply).unwrap();
+}
+
+#[test]
+fn a_judge_is_compared_only_once_it_is_calibrated() {
+    let db = imported(&[matches("south", "(?i)south")]);
+    judged(&db, 20);
+    let out = report(&db, "", "", None);
+    assert!(!out.contains("right (judge)  A"), "{out}");
+    assert!(
+        out.contains(
+            "right (judge) not used: uncalibrated against south: agreed on 3/3 runs, κ n/a"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_calibrated_judge_is_compared_like_a_check() {
+    use dr_strange_core::{PropDesc, PropValue};
+    let db = imported(&[matches("south", "(?i)south")]);
+    judged(&db, 1);
+    let plane = db.plane("fixture_runs").unwrap();
+    plane
+        .update_properties(|p| {
+            p.insert(
+                "judges".into(),
+                PropDesc::new(PropValue::Str(
+                    r#"{"right":{"against":"south","runs":3,"agreed":3,"kappa":1.0,"flip_rate":null,"calibrated":true}}"#.into(),
+                )),
+            );
+        })
+        .unwrap();
+    let out = report(&db, "", "", None);
+    assert!(
+        out.contains("right (judge)  A 3/3 100%  B 3/3 100%"),
+        "{out}"
+    );
+    assert!(!out.contains("not used"), "{out}");
+}
+
 #[test]
 fn a_task_that_matches_nothing_says_so() {
     let db = imported(&[]);
     let out = report(&db, "", "", Some("no such task"));
     assert!(out.contains("no task matches"), "{out}");
+}
+
+/// Two commits sharing a sha prefix, `main` at the later one.
+fn history(db: &Database) {
+    use dr_strange_core::{PropDesc, PropValue, Properties};
+    let props = |pairs: Vec<(&str, PropValue)>| {
+        let mut out = Properties::new();
+        for (k, v) in pairs {
+            out.insert(k.into(), PropDesc::new(v));
+        }
+        out
+    };
+    let s = |v: &str| PropValue::Str(v.into());
+    let plane = db.create_plane("fixture_git", Properties::new()).unwrap();
+    let mut txn = plane.write().unwrap();
+    let mut ids = Vec::new();
+    for (sha, ts) in [(ROOT, 1000), (TOP, 2000)] {
+        let node = props(vec![
+            ("sha", s(sha)),
+            ("summary", s("c")),
+            ("author_name", s("Ada")),
+            ("committed_at", s("2026-08-01T10:00:00+00:00")),
+            ("committed_ts", PropValue::Int(ts)),
+            ("reachable", PropValue::Bool(true)),
+        ]);
+        ids.push(
+            txn.create_node_with_key(&format!("commit:{sha}"), &["Commit"], node)
+                .unwrap(),
+        );
+    }
+    txn.create_edge(
+        ids[1],
+        ids[0],
+        "PARENT",
+        props(vec![("order", PropValue::Int(1))]),
+    )
+    .unwrap();
+    let branch = props(vec![
+        ("name", s("main")),
+        ("ref", s("refs/heads/main")),
+        ("is_head", PropValue::Bool(true)),
+        ("remote", PropValue::Bool(false)),
+        ("tip", s(TOP)),
+    ]);
+    txn.create_node_with_key("branch:main", &["Branch"], branch)
+        .unwrap();
+    txn.commit().unwrap();
+}
+
+const ROOT: &str = "abcd100000000000000000000000000000000000";
+const TOP: &str = "abcd200000000000000000000000000000000000";
+
+#[test]
+fn a_rev_side_is_resolved_through_the_history_beside_the_runs() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
+    let export = claude_code::read(&dir, &claude_code::noise().unwrap()).unwrap();
+    let db = Database::in_memory().unwrap();
+    let plane = RunsPlane::of("fixture");
+    history(&db);
+    let import = Import {
+        rev: Some(TOP),
+        ..Import::plain(Source::CLAUDE_CODE, &export)
+    };
+    fold(&db, &plane, &import, Mode::Apply).unwrap();
+    let side = |written: &str| Selector::parse(written).unwrap().resolved(&db, &plane);
+    let (now, before) = (side("rev=main").unwrap(), side("rev=main~1").unwrap());
+    let out = compare(&plane.open(&db).unwrap(), &before, &now, None).unwrap();
+    assert!(out.contains("A: rev=main~1 · 0 run(s)"), "{out}");
+    assert!(out.contains("B: rev=main · 3 run(s)"), "{out}");
+    let listed = dr_strange_replay::runs::runs(&plane.open(&db).unwrap(), None).unwrap();
+    assert!(listed.contains("@ abcd20000000"), "{listed}");
+    let (built_on, dirty) = (side("base=main").unwrap(), side("dirty=true").unwrap());
+    let out = compare(&plane.open(&db).unwrap(), &dirty, &built_on, None).unwrap();
+    assert!(out.contains("A: dirty=true · 0 run(s)"), "{out}");
+    assert!(out.contains("B: base=main · 3 run(s)"), "{out}");
+    let err = Selector::parse("dirty=maybe").unwrap_err().to_string();
+    assert!(err.contains("dirty=true"), "{err}");
+
+    let err = side("rev=abcd").unwrap_err().to_string();
+    assert!(err.contains("fits 2 commits"), "{err}");
+    let err = side("rev=nowhere").unwrap_err().to_string();
+    assert!(err.contains("fixture_git"), "{err}");
+    assert!(
+        side("rev=abcd9").is_ok(),
+        "a sha the history lacks is matched as written"
+    );
 }

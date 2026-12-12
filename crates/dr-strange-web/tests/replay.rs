@@ -35,6 +35,13 @@ fn stub(answer: Value) -> (String, Arc<Mutex<Vec<Seen>>>) {
 
 /// A provider that answers every request with `body` as `content_type`.
 fn stub_raw(content_type: &'static str, body: String) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    stub_by(move |_| (content_type, body.clone()))
+}
+
+/// A server that answers each request with what `respond` makes of its body.
+fn stub_by(
+    respond: impl Fn(&Value) -> (&'static str, String) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -62,10 +69,12 @@ fn stub_raw(content_type: &'static str, body: String) -> (String, Arc<Mutex<Vec<
             }
             let mut request = vec![0; length];
             reader.read_exact(&mut request).unwrap();
+            let request = serde_json::from_slice(&request).unwrap_or(Value::Null);
+            let (content_type, body) = respond(&request);
             log.lock().unwrap().push(Seen {
                 line: line.trim_end().to_string(),
                 headers,
-                body: serde_json::from_slice(&request).unwrap_or(Value::Null),
+                body: request,
             });
             write!(
                 stream,
@@ -88,8 +97,21 @@ fn free_addr() -> SocketAddr {
 /// A server whose OpenAI and Anthropic upstreams are `upstream`; its database
 /// is handed back once it starts.
 fn serve(upstream: &str) -> (String, Arc<Database>) {
+    serve_tree(upstream, None)
+}
+
+/// [`serve`], given `root` as the source tree it may stamp runs from.
+fn serve_tree(upstream: &str, root: Option<std::path::PathBuf>) -> (String, Arc<Database>) {
+    serve_config(upstream, root, Config::default())
+}
+
+/// [`serve_tree`], with `config` as the rest of the `[replay]` section.
+fn serve_config(
+    upstream: &str,
+    root: Option<std::path::PathBuf>,
+    mut config: Config,
+) -> (String, Arc<Database>) {
     let addr = free_addr();
-    let mut config = Config::default();
     config.upstream.openai = upstream.to_string();
     config.upstream.anthropic = upstream.to_string();
     config.upstream.gemini = upstream.to_string();
@@ -97,6 +119,7 @@ fn serve(upstream: &str) -> (String, Arc<Database>) {
     std::thread::spawn(move || {
         let opts = dr_strange_web::ServeOptions {
             addr,
+            source_root: root,
             replay: ReplayOptions {
                 config,
                 ..ReplayOptions::default()
@@ -235,6 +258,125 @@ async fn a_call_is_recorded_then_replayed_without_reaching_the_provider() {
     assert!(
         !plane_text(&db).contains("sk-test-key"),
         "a key is never recorded"
+    );
+}
+
+fn code_props(pairs: &[(&str, &str)]) -> dr_strange_core::Properties {
+    let mut props = dr_strange_core::Properties::new();
+    for (k, v) in pairs {
+        props.insert(
+            (*k).into(),
+            dr_strange_core::PropDesc::new(PropValue::Str((*v).into())),
+        );
+    }
+    props
+}
+
+fn the_run(db: &Database) -> dr_strange_core::NodeRecord {
+    let mut runs = db
+        .plane("demo_runs")
+        .unwrap()
+        .query()
+        .scan_label("Run")
+        .nodes()
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    runs.remove(0)
+}
+
+fn prop(run: &dr_strange_core::NodeRecord, key: &str) -> Option<String> {
+    match run.properties.get(key).map(|p| &p.value) {
+        Some(PropValue::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_run_without_a_tree_keeps_the_commit_it_began_on_as_its_base() {
+    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": "four"}}]});
+    let (upstream, _seen) = stub(answer);
+    let (base, db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let code = db
+        .create_plane("demo", code_props(&[("synced_commit", "aaaa")]))
+        .unwrap();
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    post(&client, &url, &chat("2+2?")).await;
+    code.set_properties(code_props(&[("synced_commit", "bbbb")]))
+        .unwrap();
+    let mut next = chat("2+2?");
+    next["messages"].as_array_mut().unwrap().extend([
+        json!({"role": "assistant", "content": "four"}),
+        json!({"role": "user", "content": "sure?"}),
+    ]);
+    post(&client, &url, &next).await;
+    let run = the_run(&db);
+    assert_eq!(
+        prop(&run, "base").as_deref(),
+        Some("aaaa"),
+        "the commit it began on"
+    );
+    assert_eq!(
+        prop(&run, "rev"),
+        None,
+        "unread, the tree may have been dirty"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_run_on_uncommitted_code_has_a_base_and_a_tree_but_no_rev() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.path().join("agent.py"), "v1\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "v1"]);
+    std::fs::write(repo.path().join("agent.py"), "v2\n").unwrap();
+    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": "four"}}]});
+    let (upstream, _seen) = stub(answer);
+    let (base, db) = serve_tree(&upstream, Some(repo.path().to_path_buf()));
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let root = repo.path().to_str().unwrap();
+    db.create_plane(
+        "demo",
+        code_props(&[("synced_root", root), ("synced_commit", "stale")]),
+    )
+    .unwrap();
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    post(&client, &url, &chat("2+2?")).await;
+    let run = the_run(&db);
+    assert_eq!(
+        prop(&run, "base"),
+        Some(git(&["rev-parse", "HEAD"])),
+        "read from git, not the plane"
+    );
+    assert_eq!(prop(&run, "rev"), None);
+    git(&["commit", "-q", "-am", "v2"]);
+    assert_eq!(
+        prop(&run, "tree"),
+        Some(git(&["rev-parse", "HEAD^{tree}"])),
+        "the tree its commit has"
     );
 }
 
@@ -1001,4 +1143,330 @@ async fn a_call_pi_pushes_is_recorded_whole_and_served_back() {
     assert_eq!(unreadable.status(), 422, "a request with no messages");
     let why = unreadable.json::<Value>().await.unwrap();
     assert!(why["error"].as_str().unwrap().contains("messages"), "{why}");
+}
+
+/// An answer asking for `read` on `a`.
+fn asks_to_read() -> Value {
+    json!({"id": "chatcmpl-t", "model": "m", "choices": [{"finish_reason": "tool_calls",
+        "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1",
+        "type": "function", "function": {"name": "mcp__fs__read", "arguments": "{\"path\":\"a\"}"}}]}}]})
+}
+
+async fn tool_op(client: &reqwest::Client, base: &str, op: Value) -> Value {
+    post(client, &format!("{base}/replay/demo/tool/fs"), &op)
+        .await
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_result_is_recorded_under_the_answer_then_served_by_a_replay() {
+    let (upstream, _seen) = stub(asks_to_read());
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let early = tool_op(
+        &client,
+        &base,
+        json!({"op": "call", "tool": "read", "arguments": {"path": "a"}}),
+    )
+    .await;
+    assert_eq!(early["action"], "forward");
+    assert!(early.get("ticket").is_none(), "nothing to record under yet");
+
+    let route = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    post(&client, &route("record"), &chat("read a")).await;
+    let call = json!({"op": "call", "tool": "read", "arguments": {"path": "a"}});
+    let decided = tool_op(&client, &base, call.clone()).await;
+    assert_eq!(decided["action"], "forward", "{decided}");
+    let result =
+        json!({"content": [{"type": "text", "text": "A!"}], "structuredContent": {"size": 2}});
+    let kept = tool_op(
+        &client,
+        &base,
+        json!({"op": "result", "ticket": decided["ticket"],
+        "tool": "read", "arguments": {"path": "a"}, "result": result}),
+    )
+    .await;
+    assert_eq!(kept["recorded"], true, "{kept}");
+    tool_op(
+        &client,
+        &base,
+        json!({"op": "server", "initialize": {"serverInfo": {"name": "fs"}},
+        "tools": {"tools": [{"name": "read"}]}}),
+    )
+    .await;
+    let shake = tool_op(&client, &base, json!({"op": "handshake"})).await;
+    assert_eq!(shake["tools"]["tools"][0]["name"], "read");
+
+    post(&client, &route("replay"), &chat("read a")).await;
+    let served = tool_op(&client, &base, call.clone()).await;
+    assert_eq!(served["action"], "serve", "{served}");
+    assert_eq!(
+        served["result"]["structuredContent"]["size"], 2,
+        "as recorded"
+    );
+    assert_eq!(served["result"]["_meta"]["drsg"]["derived"], false);
+    assert!(
+        served["recorded"].get("_meta").is_none(),
+        "kept as recorded"
+    );
+
+    post(&client, &route("strict"), &chat("read a")).await;
+    let other = json!({"op": "call", "tool": "read", "arguments": {"path": "b"}});
+    let refused = tool_op(&client, &base, other.clone()).await;
+    assert_eq!(refused["action"], "refuse", "{refused}");
+    post(&client, &route("replay"), &chat("read a")).await;
+    assert_eq!(
+        tool_op(&client, &base, other).await["action"],
+        "forward",
+        "a replay goes live"
+    );
+    let bad = post(
+        &client,
+        &format!("{base}/replay/demo/tool/fs"),
+        &json!({"op": "nope"}),
+    )
+    .await;
+    assert_eq!(bad.status(), 422);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_result_no_proxy_saw_is_read_back_from_the_conversation() {
+    let (upstream, _seen) = stub(asks_to_read());
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let route = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    post(&client, &route("record"), &chat("read a")).await;
+    let mut told = chat("read a");
+    told["messages"].as_array_mut().unwrap().extend([
+        asks_to_read()["choices"][0]["message"].clone(),
+        json!({"role": "tool", "tool_call_id": "call_1", "content": "A, as the model saw it"}),
+    ]);
+    post(&client, &route("record"), &told).await;
+    post(&client, &route("replay"), &chat("read a")).await;
+    let served = tool_op(
+        &client,
+        &base,
+        json!({"op": "call", "tool": "read", "arguments": {"path": "a"}}),
+    )
+    .await;
+    assert_eq!(served["action"], "serve", "{served}");
+    assert_eq!(served["derived"], true);
+    assert_eq!(
+        served["result"]["content"][0]["text"],
+        "A, as the model saw it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tool_route_client_reaches_this_machine_only() {
+    let (upstream, _seen) = stub(asks_to_read());
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let op = |base: String, body: Value| {
+        tokio::task::spawn_blocking(move || {
+            dr_strange_web::replay::tool_op(&base, "demo", "fs", &body)
+        })
+    };
+    let kept = json!({"op": "server", "initialize": {"v": 1}, "tools": {"tools": []}});
+    assert_eq!(
+        op(base.clone(), kept).await.unwrap().unwrap()["recorded"],
+        true
+    );
+    let shake = op(base.clone(), json!({"op": "handshake"}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(shake["initialize"]["v"], 1);
+    let err = op(base.clone(), json!({"op": "nope"}))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(err.contains("422"), "{err}");
+    let err = op("http://192.0.2.1:7700".into(), json!({}))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(err.contains("loopback only"), "{err}");
+}
+
+/// An HTTP MCP server: JSON for the handshake, an event stream for a call.
+fn mcp_server() -> (String, Arc<Mutex<Vec<Seen>>>) {
+    stub_by(|request| {
+        let id = request["id"].clone();
+        match request["method"].as_str() {
+            Some("initialize") => (
+                "application/json",
+                json!({"jsonrpc": "2.0", "id": id, "result": {"serverInfo": {"name": "fs"}}})
+                    .to_string(),
+            ),
+            Some("tools/list") => (
+                "application/json",
+                json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "read"}]}})
+                    .to_string(),
+            ),
+            Some("tools/call") => {
+                let progress =
+                    json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {}});
+                let done = json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "live A"}]}});
+                (
+                    "text/event-stream",
+                    format!("event: message\ndata: {progress}\n\nevent: message\ndata: {done}\n\n"),
+                )
+            }
+            _ => ("application/json", "{}".to_string()),
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_http_mcp_server_is_forwarded_recorded_then_stood_in_for_by_a_replay() {
+    let (upstream, _) = stub(asks_to_read());
+    let (tools_at, seen) = mcp_server();
+    let mut config = Config::default();
+    config.mcp.insert(
+        "fs".into(),
+        dr_strange_replay::config::McpServer {
+            url: format!("{tools_at}/mcp"),
+        },
+    );
+    let (base, db) = serve_config(&upstream, None, config);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let mcp = format!("{base}/replay/demo/mcp/fs");
+    let rpc = |id: i64, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let init = post(&client, &mcp, &rpc(1, "initialize", json!({}))).await;
+    assert_eq!(
+        init.json::<Value>().await.unwrap()["result"]["serverInfo"]["name"],
+        "fs"
+    );
+    post(&client, &mcp, &rpc(2, "tools/list", json!({}))).await;
+    let (kept_init, kept_tools) = dr_strange_replay::tools::server(
+        &db,
+        &dr_strange_replay::fold::RunsPlane::of("demo"),
+        "fs",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (
+            kept_init["serverInfo"]["name"].as_str(),
+            kept_tools["tools"][0]["name"].as_str()
+        ),
+        (Some("fs"), Some("read"))
+    );
+
+    let route = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    post(&client, &route("record"), &chat("read a")).await;
+    let read = rpc(
+        3,
+        "tools/call",
+        json!({"name": "read", "arguments": {"path": "a"}}),
+    );
+    let live = post(&client, &mcp, &read).await;
+    assert_eq!(
+        header(&live, "content-type").as_deref(),
+        Some("text/event-stream")
+    );
+    assert!(
+        live.text().await.unwrap().contains("live A"),
+        "relayed as the server sent it"
+    );
+    let reached = seen.lock().unwrap().len();
+
+    post(&client, &route("strict"), &chat("read a")).await;
+    let served: Value = post(&client, &mcp, &read).await.json().await.unwrap();
+    assert_eq!(served["result"]["content"][0]["text"], "live A", "{served}");
+    assert_eq!(served["result"]["_meta"]["drsg"]["derived"], false);
+    let other = rpc(
+        4,
+        "tools/call",
+        json!({"name": "read", "arguments": {"path": "b"}}),
+    );
+    let refused: Value = post(&client, &mcp, &other).await.json().await.unwrap();
+    assert_eq!(refused["error"]["code"], dr_strange_replay::shim::REFUSED);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        reached,
+        "a strict replay never reached the server"
+    );
+
+    let unknown = post(&client, &format!("{base}/replay/demo/mcp/web"), &read).await;
+    assert_eq!(unknown.status(), 404);
+    let opened = client.get(&mcp).send().await.unwrap();
+    assert_eq!(
+        opened.text().await.unwrap(),
+        "{}",
+        "the server's own stream, relayed"
+    );
+    let other = post(
+        &client,
+        &mcp,
+        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    assert_eq!(other.status(), 200, "anything else is forwarded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ui_compares_runs_as_data_behind_the_token_check() {
+    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": "four"}}],
+        "usage": {"prompt_tokens": 9, "completion_tokens": 1}});
+    let (upstream, _) = stub(answer);
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    for _ in 0..2 {
+        assert_eq!(post(&client, &url, &chat("2+2?")).await.status(), 200);
+    }
+    let ask = |body: Value| {
+        client
+            .post(format!("{base}/runs/compare"))
+            .header("origin", base.clone())
+            .json(&body)
+            .send()
+    };
+
+    let outside = client
+        .post(format!("{base}/runs/compare"))
+        .json(&json!({"plane": "demo"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outside.status(), 401, "no token and not the local UI");
+
+    let both = ask(json!({"plane": "demo", "a": "", "vs": ""}))
+        .await
+        .unwrap();
+    assert_eq!(both.status(), 200);
+    let report = both.json::<Value>().await.unwrap()["report"].clone();
+    assert_eq!(report["plane"], "demo_runs");
+    assert_eq!(
+        (report["a"]["runs"].as_u64(), report["shared"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(report["distinct"], 1);
+    assert_eq!(report["costs"][0]["metric"], "model calls");
+    assert_eq!(report["checks"], json!([]));
+
+    let none = ask(json!({"plane": "demo_runs", "a": "", "vs": "", "task": "no such task"}))
+        .await
+        .unwrap();
+    let note = none.json::<Value>().await.unwrap();
+    assert!(
+        note["note"].as_str().unwrap().contains("no task matches"),
+        "{note}"
+    );
+
+    let bad = ask(json!({"plane": "demo", "a": "fast", "vs": ""}))
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+    assert!(bad.text().await.unwrap().contains("`fast`"));
 }

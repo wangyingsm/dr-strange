@@ -161,3 +161,79 @@ test "e2e: crud, plane admin, discover, auth" {
         try std.testing.expectEqual(@as(c_int, drsg.AUTH_ERROR_CODE), bad.err.code);
     }
 }
+
+// ---- replay: a second server relaying to a stub provider (test/run.sh) ----
+
+extern "c" fn curl_easy_init() ?*anyopaque;
+extern "c" fn curl_easy_setopt(handle: ?*anyopaque, option: c_int, ...) c_int;
+extern "c" fn curl_easy_perform(handle: ?*anyopaque) c_int;
+extern "c" fn curl_easy_cleanup(handle: ?*anyopaque) void;
+const CURLOPT_URL: c_int = 10002;
+const CURLOPT_POSTFIELDS: c_int = 10015;
+const CURLOPT_WRITEFUNCTION: c_int = 20011;
+
+fn discard(_: [*c]u8, size: usize, n: usize, _: ?*anyopaque) callconv(.c) usize {
+    return size * n;
+}
+
+/// POSTs a chat completion asking to read `a` through `policy`.
+fn ask(replay: *const drsg.Replay, policy: [*c]const u8) !void {
+    const base = try replay.baseUrl(policy, "openai");
+    defer c.free(base);
+    var url: [512]u8 = undefined;
+    const full = try std.fmt.bufPrintSentinel(&url, "{s}/v1/chat/completions", .{std.mem.span(base)}, 0);
+    const h = curl_easy_init() orelse return error.CurlInit;
+    defer curl_easy_cleanup(h);
+    _ = curl_easy_setopt(h, CURLOPT_URL, full.ptr);
+    _ = curl_easy_setopt(h, CURLOPT_POSTFIELDS, @as([*:0]const u8, "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"read a\"}]}"));
+    _ = curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, &discard);
+    if (curl_easy_perform(h) != 0) return error.AskFailed;
+}
+
+var ran: u32 = 0;
+
+fn readFile(args: ?*c.json_object, _: ?*anyopaque, _: [*c]c.drsg_error) callconv(.c) ?*c.json_object {
+    ran += 1;
+    const out = c.json_object_new_object();
+    _ = c.json_object_object_add(out, "path", c.json_object_get(c.json_object_object_get(args, "path")));
+    _ = c.json_object_object_add(out, "text", c.json_object_new_string("A!"));
+    return out;
+}
+
+fn readA(replay: *drsg.Replay, path: [*c]const u8) ![]const u8 {
+    const args = c.json_object_new_object();
+    defer _ = c.json_object_put(args);
+    _ = c.json_object_object_add(args, "path", c.json_object_new_string(path));
+    const tool = c.drsg_tool{ .server = "fs", .name = "read", .@"fn" = readFile, .userdata = null };
+    const result = try replay.tool(&tool, args);
+    defer _ = c.json_object_put(result);
+    return if (std.mem.eql(u8, std.mem.span(strField(result, "text")), "A!")) "A!" else "other";
+}
+
+test "e2e: a tool is recorded, then replayed without running" {
+    const base = c.getenv("DRSG_REPLAY_URL") orelse return error.SkipZigTest;
+    var replay = try drsg.Replay.init(base, "sdk-zig");
+    defer replay.deinit();
+
+    try replay.runBegin("reads-a");
+    try ask(&replay, "record");
+    try std.testing.expectEqualStrings("A!", try readA(&replay, "a"));
+    try replay.runEnd();
+    try std.testing.expectEqual(@as(u32, 1), ran);
+
+    try ask(&replay, "replay");
+    try std.testing.expectEqualStrings("A!", try readA(&replay, "a"));
+    try std.testing.expectEqual(@as(u32, 1), ran);
+
+    try ask(&replay, "strict");
+    try std.testing.expectError(error.Refused, readA(&replay, "b"));
+    try std.testing.expectEqual(@as(u32, 1), ran);
+}
+
+test "replay: baseUrl names plane, policy and api" {
+    var replay = try drsg.Replay.init("http://127.0.0.1:7700/", "my agent");
+    defer replay.deinit();
+    const url = try replay.baseUrl("pin:run 1", "anthropic");
+    defer c.free(url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:7700/replay/my%20agent/pin:run%201/anthropic", std.mem.span(url));
+}

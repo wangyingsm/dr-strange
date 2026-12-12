@@ -242,6 +242,28 @@ streams commits as they land, newest first: each entry shows the operation
 id, the labels, and the commit sequence. The stream can be paused and resumed,
 and narrowed to one label; selecting a node change focuses it in the canvas.
 
+## Runs
+
+The Runs view reads a `<name>_runs` plane ([Chapter 10](./coding-agent.md)):
+pick the plane, then a task from the filterable list, and its runs are drawn as
+one tree — each turn the runs share once, and a fork, labelled with how many
+runs took each branch, where they first differ. A legend lists the task's runs,
+each with its commit stamp, calls, tokens and model; selecting one dims every
+turn it did not pass through. Expanding a turn shows its whole message, and for
+each run through it the model, whether the answer was served from a recording,
+tokens, time and the normalisation rules that changed it. A task with more than
+50,000 nodes and edges is cut at that limit, and says that the tree is not
+whole.
+
+**Compare** sets two groups of runs against each other, as `replay compare`
+does: each side is written as `key=value` filters joined by `,` (`model=…`,
+`since=…`, `rev=…`, `dirty=true`), an empty side is every run, and the picked
+task narrows both. It shows each check's and each calibrated judge's pass rates
+with Fisher's exact test, the judges left out and why, the trajectories each
+side took, and calls and tokens with a bootstrap interval of the difference; a
+decided row is highlighted. The page asks `POST /runs/compare`
+([Appendix D](./appendix-d.md)).
+
 ## AIgest
 
 The AIgest view ingests a document into the current plane (see [Chapter
@@ -268,6 +290,16 @@ it is a standing preference rather than a per-run decision. Choosing `super`
 raises a notice directly under the control: it re-reads every entity against all
 of its passages, at roughly 15× the input token usage. See [Chapter
 3](./ai-native.md#extraction-precision) for what each mode buys.
+
+## Narrow windows
+
+The five views sit flat in the header while they fit beside the brand and the
+plane picker, search box and `semantic` toggle, with the search box at its
+narrowest. When the window is narrower than that, they fold into a menu button
+at the right of the header, which opens them as a list; the fold is measured,
+not a fixed width, so it follows what the header holds. A plane card too narrow
+for its Vectorize, Export and Delete labels keeps their icons, each named by its
+tooltip.
 
 ## Design
 

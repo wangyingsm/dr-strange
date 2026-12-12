@@ -347,6 +347,16 @@ final_matches = '(?i)south'                 # the final answer matches this regu
 [[replay.check]]
 name = "numbers-grounded"
 grounded_numbers = true                     # every number in the final answer was given to the run
+
+[[replay.judge]]                            # a model asked whether a run met a rubric; one per entry
+name = "names-region"
+rubric = "The answer names the region with the highest revenue."
+provider = "ollama"                         # default openai; model as `drsg ask` takes it
+model = "gemma4:e4b"
+against = "answers-south"                   # the check it is calibrated against; default all
+samples = 1                                 # asks per run, majority wins
+min_runs = 20                               # compare uses it once calibrated over this many runs
+min_kappa = 0.6                             # … with at least this Cohen's κ
 ```
 
 **`[fetch]` changes the server's network posture**, and is worth reading before

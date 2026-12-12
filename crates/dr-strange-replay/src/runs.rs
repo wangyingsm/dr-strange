@@ -97,10 +97,11 @@ fn line(run: &Run) -> String {
     let p = |k| text(&run.node, k);
     let changed = int(&run.node, "env_changes");
     format!(
-        "  {} {} {} · {} call(s) · {} · tokens in {} out {} cache read {} write {}{}\n",
+        "  {} {} {}{} · {} call(s) · {} · tokens in {} out {} cache read {} write {}{}\n",
         run.key,
         p("source"),
         p("started"),
+        at(&p("rev"), &p("base"), &p("rev_by")),
         int(&run.node, "calls"),
         p("model"),
         int(&run.node, "input_tokens"),
@@ -126,6 +127,19 @@ pub(crate) fn headline(text: &str) -> String {
     }
 }
 
+/// ` @ <commit>` for a run made at a commit, ` (by hand)` after it when it was
+/// stamped by hand, ` @ <base>+dirty` for one made on uncommitted code, and
+/// nothing for a run never stamped.
+fn at(rev: &str, base: &str, by: &str) -> String {
+    let short = |sha: &str| sha[..sha.len().min(12)].to_string();
+    match (rev, base) {
+        ("", "") => String::new(),
+        ("", base) => format!(" @ {}+dirty", short(base)),
+        (rev, _) if by.is_empty() => format!(" @ {}", short(rev)),
+        (rev, _) => format!(" @ {} (by {by})", short(rev)),
+    }
+}
+
 fn text_of(run: &Run, key: &str) -> String {
     text(&run.node, key)
 }
@@ -141,5 +155,19 @@ pub(crate) fn int(node: &NodeRecord, key: &str) -> i64 {
     match node.properties.get(key).map(|p| &p.value) {
         Some(PropValue::Int(n)) => *n,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::at;
+
+    #[test]
+    fn a_run_reads_as_its_commit_or_its_base_and_dirty() {
+        let sha = "0123456789abcdef0123";
+        assert_eq!(at(sha, sha, ""), " @ 0123456789ab");
+        assert_eq!(at("", sha, ""), " @ 0123456789ab+dirty");
+        assert_eq!(at(sha, sha, "hand"), " @ 0123456789ab (by hand)");
+        assert_eq!(at("", "", ""), "");
     }
 }

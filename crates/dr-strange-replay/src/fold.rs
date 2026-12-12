@@ -20,6 +20,7 @@ use dr_strange_core::{
 use crate::canon::{Message, NodeKey};
 use crate::claude_code::{Export, Skipped, Thread};
 use crate::error::Result;
+use crate::rev::Stamp;
 use crate::sig::Signatures;
 use crate::wire::{Request, Response, Usage};
 
@@ -66,6 +67,11 @@ impl RunsPlane {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The code plane it sits beside.
+    pub fn code(&self) -> &str {
+        self.0.strip_suffix("_runs").unwrap_or(&self.0)
+    }
 }
 
 /// Where a run was recorded from (`claude-code`, …).
@@ -101,6 +107,8 @@ pub struct Import<'a> {
     pub export: &'a Export,
     /// The `[replay.signature]` rules each answer's `sig` is taken under.
     pub signatures: &'a Signatures,
+    /// The agent's commit the runs were made at, when it is known.
+    pub rev: Option<&'a str>,
 }
 
 impl<'a> Import<'a> {
@@ -110,6 +118,7 @@ impl<'a> Import<'a> {
             source,
             export,
             signatures: Signatures::none_ref(),
+            rev: None,
         }
     }
 }
@@ -380,6 +389,13 @@ impl Batch {
         }
         if let Some(sig_rules) = import.signatures.fingerprint() {
             summary.extend(props([("sig_rules", s(&sig_rules))]));
+        }
+        for (key, value) in import
+            .rev
+            .map(|r| Stamp::at(r).entries())
+            .unwrap_or_default()
+        {
+            summary.extend(props([(key, s(&value))]));
         }
         self.node(run, RUN, summary);
         self.edge(run, &task, OF, Properties::new());

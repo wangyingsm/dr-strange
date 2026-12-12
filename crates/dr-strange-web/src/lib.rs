@@ -17,6 +17,8 @@ pub mod fetch;
 // `Database::apply_replicated`, which only the native engine provides.
 #[cfg(feature = "native-backend")]
 mod follow;
+#[cfg(feature = "replay")]
+mod mcp_proxy;
 mod methods;
 #[cfg(feature = "replay")]
 mod mirror;
@@ -26,6 +28,8 @@ mod pi;
 pub mod replay;
 mod rpc;
 mod server;
+#[cfg(feature = "replay")]
+mod tools;
 
 pub use auth::{FREE_FAILURES, MAX_LOCKOUT, TRACKED_PEERS};
 pub use rpc::MAX_BATCH;

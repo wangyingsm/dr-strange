@@ -326,7 +326,10 @@ branch; `pin:<run>` serves one run's answers instead. `strict` refuses a call it
 has no answer for, naming what was recorded where the conversation left the
 tree, which is how a test shows that a change to an agent did not take a new
 path. A state is exact: another system prompt or tool list is another input,
-and is never served a recorded answer. One recording serves both kinds of
+and is never served a recorded answer. Each answer keeps the system prompt and
+tools of its own call, so an agent that loads a tool mid-run, as Claude Code
+does through `ToolSearch`, is served from there on when it loads the same one.
+One recording serves both kinds of
 client — an answer is kept whole, and played back as a stream when the call
 asks for one. A call continues the run whose last answer its conversation
 extends, and otherwise starts a run; `POST /replay/<plane>/run/<name>` names
@@ -383,6 +386,99 @@ with no setting to raise it; record a long conversation with
 every task is lost; record OpenCode through the proxy instead, by pointing its
 provider's `baseURL` at `/replay/<plane>/record/openai/v1` (or `…/anthropic`),
 which keeps every call, each with a body a replay can serve.
+
+A replayed model asks for tools, and a replay that ran them would not be one:
+a file read twice is two reads of whatever is there now. `drsg replay mcp`
+stands where the agent's config names a stdio MCP server's command, with the
+server's own command after `--`:
+
+```json
+{ "mcpServers": { "fs": {
+    "command": "drsg",
+    "args": ["replay", "mcp", "--plane", "myrepo", "--name", "fs",
+             "--", "npx", "@modelcontextprotocol/server-filesystem", "."] } } }
+```
+
+Every message passes through unread except a `tools/call`, which it puts to
+`drsg serve` under the policy of the model call the agent last made through
+`/replay`. Under `record` the server answers, and its result is kept as a
+`ToolResult` node under the model answer that asked for it, by a `CALLED` edge
+naming the run. Under `replay` a kept result is served without the server,
+marked `_meta.drsg.replayed_from` with the run it came from; a call the
+recording never made goes to the server and is recorded. Under `strict` such a
+call is refused, as an MCP error naming the tool and the server. A run recorded before any tool
+call was still holds each result as the `tool_result` the agent sent back to the
+model; a replay serves that text and marks it `derived`, because it is the
+agent's copy of the result and not the server's. The server's handshake
+(`initialize` and `tools/list`) is kept too, so with `--stand-in` the shim
+answers it from the plane and starts the server only when a call has no kept
+result — a replay that never touches the tool never starts it. Tools that are
+not an MCP server — functions an agent's own code calls — are recorded and
+replayed by the [SDKs](./sdk.md#recording-and-replaying-an-agent), which wrap
+each function the same way.
+
+A run is a measurement of the agent's code as it stood, so each run is placed in
+the repository's history. At its first call it is stamped from the repository
+the plane was digested from: `base` is the commit the working tree sat on,
+`tree` the git tree the working tree would commit as, and `rev` the commit whose
+code ran — set only when that is exact, so a run on uncommitted code has a
+`base` and no `rev`. When a later commit's tree is a run's own tree, the run is
+settled on it without being asked: `drsg serve` looks each time it syncs a
+commit. A commit that is not exactly what ran — a partial commit, an edit made
+after the run — settles nothing, and `replay stamp <run>… --rev <rev> --apply`
+says so by hand, marking the run `rev_by: hand`; `tree:<prefix>` names every
+run made on one working tree. An untracked file over 8 MiB is left out of the
+tree, which is then marked partial. `compare` selects on these: `rev=` the
+commit the code was exactly, `base=` the one it was made on, and `dirty=true`
+the runs on uncommitted code, each resolved through `<name>_git`, so a branch,
+a tag or `HEAD~3` names a side:
+
+```console
+$ drsg replay compare rev=v2.3.0 --vs dirty=true --plane myrepo
+```
+
+Some outcomes a regular expression cannot judge. A `[[replay.judge]]` puts a
+rubric to a model instead:
+
+```toml
+[[replay.judge]]
+name = "region"
+rubric = "The answer names the region with the highest revenue."
+provider = "ollama"        # any provider `drsg ask` takes; default openai
+model = "gemma4:e4b"
+against = "south"          # the check it is calibrated against; default: all of them
+samples = 3                # asks per run; the majority is the verdict
+min_runs = 20              # calibration needs this many runs judged by both
+min_kappa = 0.6
+```
+
+`replay judge --plane myrepo --apply` shows the model each run's task, what the
+agent was given — its user turns and tool results, the newest kept first, 2,000
+characters each and 20,000 in all — its final answer and the rubric, and reads
+PASS or FAIL off the first line of the reply. Each sample is cached on the run's
+last message, under the model's name and a hash of the prompt, so runs that end
+alike share it, a second run asks only for the samples still missing, and a
+rewritten rubric starts over. A reply that fails or says neither is reported
+and not cached. With more than one sample, the majority is the verdict; an even
+split is no verdict, and the report gives how often repeated asks flipped.
+Without `--apply` it asks nothing and says how many calls applying would make.
+
+A judge is trusted only as far as it agrees with what is already trusted. Each
+report gives its agreement with its check over the runs both judged, and
+Cohen's κ, which discounts the agreement chance alone would give; κ is `n/a`
+when either side gave one verdict to every run, since there is then nothing to
+measure. A judge is *calibrated* once both thresholds are met, and only then
+does `compare` test its verdicts, as a row named `<judge> (judge)`; an
+uncalibrated one is listed with its numbers and left out. The threshold is not
+a formality: on three recorded Claude Code runs, a 4B local model asked
+whether an answer stated a dollar amount said no to one that opened with
+`$2,744.50`, every time, agreeing with the check on one run in three (κ 0.00);
+the same model, asked whether the first sentence contained a `$`, agreed on
+every run (κ 1.00). Run `replay check --apply` before judging, since
+calibration reads the checks' stored verdicts.
+
+The web UI's [Runs](./web-ui.md#runs) view draws a task's runs as this chapter
+describes them: one tree, each shared turn once, a fork where runs first differ.
 
 ## Routes: where the graph stops being one repository
 
