@@ -1,7 +1,10 @@
 //! Runs made on uncommitted code, given the commit their code became.
 //!
 //! [`settle`] does it unasked, and only exactly: a run whose `tree` a commit
-//! has ran that commit's code, so it gains that `rev`.
+//! has ran that commit's code, so it gains that `rev`. [`stamp`] does it by
+//! hand for the rest — a partial commit, edits made after the run, a tree too
+//! large to read — and marks the run `rev_by: hand`, since its code was not
+//! that commit's.
 
 use ahash::AHashMap;
 use dr_strange_core::{
@@ -10,10 +13,13 @@ use dr_strange_core::{
 use std::path::Path;
 
 use crate::error::Result;
-use crate::fold::{RUN, RunsPlane};
+use crate::fold::{Mode, RUN, RunsPlane};
 use crate::live::run_name;
 use crate::rev::git;
 use crate::runs::text;
+
+/// What `rev_by` reads on a run stamped by hand.
+pub const BY_HAND: &str = "hand";
 
 /// Each run settled, by name, with the commit it gained.
 pub type Settled = Vec<(String, String)>;
@@ -83,6 +89,103 @@ fn commits_since(root: &Path, base: &str) -> AHashMap<String, String> {
         }
     }
     trees
+}
+
+/// What a stamp by hand came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stamped {
+    /// The commit stamped.
+    pub rev: String,
+    /// The runs stamped, by name.
+    pub runs: Vec<String>,
+    /// Names, and `tree` prefixes, that matched no run.
+    pub unknown: Vec<String>,
+    /// Whether anything was written.
+    pub applied: bool,
+}
+
+impl Stamped {
+    /// A short report.
+    pub fn render(&self, plane: &RunsPlane) -> String {
+        let mut out = String::new();
+        if !self.runs.is_empty() {
+            let verb = if self.applied {
+                "stamped"
+            } else {
+                "would stamp"
+            };
+            out.push_str(&format!(
+                "{verb} {} run(s) in `{}` @ {} by hand: their code was not exactly that commit's\n",
+                self.runs.len(),
+                plane.as_str(),
+                &self.rev[..self.rev.len().min(12)]
+            ));
+            for run in &self.runs {
+                out.push_str(&format!("  {run}\n"));
+            }
+            if !self.applied {
+                out.push_str("dry run: pass --apply to stamp them\n");
+            }
+        }
+        for name in &self.unknown {
+            out.push_str(&format!("no run named `{name}`, nor one with that tree\n"));
+        }
+        out
+    }
+}
+
+/// Stamps the runs `names` names — by name, key, or `tree:<prefix>` — with
+/// `rev`, a commit already resolved.
+pub fn stamp(
+    db: &Database,
+    plane: &RunsPlane,
+    names: &[String],
+    rev: &str,
+    mode: Mode,
+) -> Result<Stamped> {
+    let mut stamped = Stamped {
+        rev: rev.to_string(),
+        ..Stamped::default()
+    };
+    let Some(handle) = open(db, plane)? else {
+        stamped.unknown = names.to_vec();
+        return Ok(stamped);
+    };
+    let all = handle.query().scan_label(RUN[0]).nodes()?;
+    let mut ids = Vec::new();
+    for name in names {
+        let matched: Vec<&NodeRecord> = all.iter().filter(|run| names_run(run, name)).collect();
+        if matched.is_empty() {
+            stamped.unknown.push(name.clone());
+        }
+        for run in matched {
+            if !ids.contains(&run.id) {
+                ids.push(run.id);
+                stamped
+                    .runs
+                    .push(run_name(run.external_key.as_deref().unwrap_or_default()));
+            }
+        }
+    }
+    if mode == Mode::Apply && !ids.is_empty() {
+        let mut txn = handle.write()?;
+        for id in ids {
+            txn.set_prop(id, "rev", PropDesc::new(PropValue::Str(rev.to_string())))?;
+            txn.set_prop(id, "rev_by", PropDesc::new(PropValue::Str(BY_HAND.into())))?;
+        }
+        txn.commit()?;
+        stamped.applied = true;
+    }
+    Ok(stamped)
+}
+
+/// Whether `name` names `run`: its key, its name, or `tree:` and a prefix of its tree.
+fn names_run(run: &NodeRecord, name: &str) -> bool {
+    let key = run.external_key.as_deref().unwrap_or_default();
+    match name.strip_prefix("tree:") {
+        Some(prefix) => !prefix.is_empty() && text(run, "tree").starts_with(prefix),
+        None => key == name || run_name(key) == name,
+    }
 }
 
 /// The runs plane, when there is one.
@@ -206,5 +309,56 @@ mod tests {
         let amended = sh(root, &["rev-parse", "HEAD"]);
         let settled = settle(&db, &RunsPlane::of("repo"), root).unwrap();
         assert_eq!(settled, vec![("r".to_string(), amended)]);
+    }
+
+    #[test]
+    fn a_stamp_by_hand_names_runs_or_a_tree_and_is_marked() {
+        let dir = repo();
+        let root = dir.path();
+        let db = Database::in_memory().unwrap();
+        let plane = RunsPlane::of("repo");
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        run_now(&db, "a", root);
+        run_now(&db, "b", root);
+        let tree = prop(&db, "a", "tree");
+        let names = [format!("tree:{}", &tree[..8]), "a".into(), "nope".into()];
+        let preview = stamp(&db, &plane, &names, "cafe", Mode::Preview).unwrap();
+        assert_eq!((preview.runs.len(), preview.applied), (2, false));
+        assert_eq!(preview.unknown, vec!["nope".to_string()]);
+        assert!(
+            preview.render(&plane).contains("dry run"),
+            "{}",
+            preview.render(&plane)
+        );
+        assert_eq!(prop(&db, "a", "rev"), "");
+        let done = stamp(&db, &plane, &names, "cafe", Mode::Apply).unwrap();
+        assert!(done.applied && done.render(&plane).contains("stamped 2 run(s)"));
+        assert_eq!(
+            (prop(&db, "b", "rev"), prop(&db, "b", "rev_by")),
+            ("cafe".into(), BY_HAND.into())
+        );
+        let none = stamp(
+            &db,
+            &RunsPlane::of("other"),
+            &["a".into()],
+            "cafe",
+            Mode::Apply,
+        )
+        .unwrap();
+        assert_eq!(none.unknown, vec!["a".to_string()]);
+        assert!(
+            !names_run(&none_run(), "tree:"),
+            "an empty prefix names nothing"
+        );
+    }
+
+    fn none_run() -> NodeRecord {
+        let db = Database::in_memory().unwrap();
+        let handle = db.create_plane("x", Properties::new()).unwrap();
+        let mut txn = handle.write().unwrap();
+        txn.create_node_with_key("run:proxy:x", RUN, Properties::new())
+            .unwrap();
+        txn.commit().unwrap();
+        handle.query().scan_label("Run").nodes().unwrap().remove(0)
     }
 }

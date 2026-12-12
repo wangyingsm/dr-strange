@@ -4919,6 +4919,35 @@ pub fn replay_forget(
     Ok(())
 }
 
+/// What `replay stamp` is asked to do.
+#[cfg(feature = "replay")]
+pub struct RunStamp<'a> {
+    /// The code plane, or the runs plane beside it.
+    pub plane: &'a str,
+    /// The runs: names, keys, or `tree:<prefix>`.
+    pub runs: &'a [String],
+    /// The commit, as written.
+    pub rev: &'a str,
+    /// Whether to write it.
+    pub apply: bool,
+}
+
+/// `replay stamp`: gives runs a commit by hand, resolved through the history.
+#[cfg(feature = "replay")]
+pub fn replay_stamp(db: &Database, stamp: &RunStamp<'_>, out: &mut dyn Write) -> Result<()> {
+    use dr_strange_replay::{fold, rev};
+    let plane = fold::RunsPlane::named(stamp.plane);
+    let sha = rev::resolve(db, &plane, stamp.rev)?;
+    let mode = if stamp.apply {
+        fold::Mode::Apply
+    } else {
+        fold::Mode::Preview
+    };
+    let stamped = dr_strange_replay::stamp::stamp(db, &plane, stamp.runs, &sha, mode)?;
+    out.write_all(stamped.render(&plane).as_bytes())?;
+    Ok(())
+}
+
 /// Gives the runs recorded beside `plane` on uncommitted code the commit
 /// whose tree they ran, now that one may exist; a failure is logged.
 #[cfg(feature = "replay")]
@@ -5581,6 +5610,49 @@ mod tests {
         assert!(done.starts_with("forgot 1 run(s)"), "{done}");
         let listed = cap(|o| replay_runs(&db, "code", None, o));
         assert!(listed.contains("2 run(s)"), "{listed}");
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn replay_stamp_resolves_the_commit_then_marks_the_run_by_hand() {
+        let db = Database::in_memory().unwrap();
+        let import = RunImport {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dr-strange-replay/tests/fixtures/claude-code"),
+            format: RunFormat::ClaudeCode,
+            config: Default::default(),
+            rev: None,
+        };
+        cap(|o| replay_import(&db, &import, "code", true, o));
+        let run = db
+            .plane("code_runs")
+            .unwrap()
+            .query()
+            .scan_label("Run")
+            .nodes()
+            .unwrap()[0]
+            .external_key
+            .clone()
+            .unwrap();
+        let runs = [run];
+        let mut stamp = RunStamp {
+            plane: "code",
+            runs: &runs,
+            rev: "CAFE1234",
+            apply: false,
+        };
+        let dry = cap(|o| replay_stamp(&db, &stamp, o));
+        assert!(
+            dry.starts_with("would stamp 1 run(s) in `code_runs` @ cafe1234"),
+            "{dry}"
+        );
+        stamp.apply = true;
+        cap(|o| replay_stamp(&db, &stamp, o));
+        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        assert!(listed.contains("@ cafe1234 (by hand)"), "{listed}");
+        stamp.rev = "main";
+        let err = replay_stamp(&db, &stamp, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("code_git"), "{err}");
     }
 
     #[test]

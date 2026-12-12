@@ -1082,6 +1082,27 @@ enum ReplayCmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Stamp runs made on uncommitted code with a commit by hand, for those
+    /// no commit's tree matches exactly; marked `rev_by: hand`. Dry-run by
+    /// default.
+    Stamp {
+        /// The runs, by the name `runs` lists, by key, or `tree:<prefix>` for
+        /// every run made on that working tree.
+        #[arg(required = true)]
+        runs: Vec<String>,
+        /// The commit: a sha, or a branch, tag or `HEAD~n` the repository's
+        /// history plane resolves.
+        #[arg(long)]
+        rev: String,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Write the stamp (default is a dry-run preview).
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 /// What wrote the export `replay import` reads.
@@ -2401,6 +2422,21 @@ fn run_replay(
         ReplayCmd::Forget { runs, plane, apply } => {
             let db = commands::open(db_path, cfg)?;
             commands::replay_forget(&db, &plane, &runs, apply, out)
+        }
+        ReplayCmd::Stamp {
+            runs,
+            rev,
+            plane,
+            apply,
+        } => {
+            let db = commands::open(db_path, cfg)?;
+            let stamp = commands::RunStamp {
+                plane: &plane,
+                runs: &runs,
+                rev: &rev,
+                apply,
+            };
+            commands::replay_stamp(&db, &stamp, out)
         }
     }
 }
