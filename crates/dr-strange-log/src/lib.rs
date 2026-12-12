@@ -41,7 +41,7 @@ use tracing_subscriber::prelude::*;
 /// buffered log lines and stops the worker, so keep it bound in `main` for the
 /// whole process lifetime — drop it too early and late log lines vanish.
 #[must_use = "dropping the guard stops file logging; bind it for the process lifetime"]
-pub struct LogGuard(#[allow(dead_code)] WorkerGuard);
+pub struct LogGuard(#[allow(dead_code)] Option<WorkerGuard>);
 
 /// Install the global subscriber. `service` is the log-file name stem (e.g.
 /// `drsg` / `drsg-mcp`) so the binaries don't interleave into one file.
@@ -49,13 +49,23 @@ pub struct LogGuard(#[allow(dead_code)] WorkerGuard);
 /// Call once, early in `main`; a second call is a no-op that logs a warning
 /// (a global subscriber can only be set once).
 pub fn init(service: &str) -> LogGuard {
-    let dir = std::env::var_os("DRSG_LOG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("logs"));
+    install(
+        service,
+        Some(named_dir().unwrap_or_else(|| PathBuf::from("logs"))),
+    )
+}
 
-    let file_appender = tracing_appender::rolling::daily(&dir, format!("{service}.log"));
-    let (file_writer, guard) = tracing_appender::non_blocking(file_appender);
+/// As [`init`], but writes a file only where `DRSG_LOG_DIR` names its
+/// directory: for a process that runs inside a tree it must not change.
+pub fn init_named_dir_only(service: &str) -> LogGuard {
+    install(service, named_dir())
+}
 
+fn named_dir() -> Option<PathBuf> {
+    std::env::var_os("DRSG_LOG_DIR").map(PathBuf::from)
+}
+
+fn install(service: &str, dir: Option<PathBuf>) -> LogGuard {
     // EnvFilter isn't Clone, so build a fresh one per layer.
     let make_filter =
         || EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
@@ -65,11 +75,19 @@ pub fn init(service: &str) -> LogGuard {
         .with_target(false)
         .with_filter(make_filter());
 
-    // No ANSI colour codes in the file — it's read as plain text / grep'd.
-    let file_layer = fmt::layer()
-        .with_writer(file_writer)
-        .with_ansi(false)
-        .with_filter(make_filter());
+    let (file_layer, guard) = match dir {
+        Some(dir) => {
+            let file_appender = tracing_appender::rolling::daily(&dir, format!("{service}.log"));
+            let (file_writer, guard) = tracing_appender::non_blocking(file_appender);
+            // No ANSI colour codes in the file — it's read as plain text / grep'd.
+            let layer = fmt::layer()
+                .with_writer(file_writer)
+                .with_ansi(false)
+                .with_filter(make_filter());
+            (Some(layer), Some(guard))
+        }
+        None => (None, None),
+    };
 
     let already_set = tracing_subscriber::registry()
         .with(stderr_layer)

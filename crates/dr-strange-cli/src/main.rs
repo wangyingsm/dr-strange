@@ -1417,6 +1417,19 @@ impl From<MetricArg> for Metric {
     }
 }
 
+/// Whether the command runs in an agent's working tree, which a log file there
+/// would change, and with it the tree a run is stamped with.
+#[cfg(feature = "replay")]
+fn in_agent_tree(cli: &Cli) -> bool {
+    matches!(cli.command, Command::Replay(ReplayCmd::Mcp { .. }))
+}
+
+/// Whether the command runs in an agent's working tree: none does without replay.
+#[cfg(not(feature = "replay"))]
+fn in_agent_tree(_: &Cli) -> bool {
+    false
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     // Load config and fold its env-backed values (token, log dir, LLM keys)
@@ -1425,7 +1438,11 @@ fn main() -> Result<()> {
     let cfg = with_flags(config::load(cli.config.as_deref())?, &cli);
     config::apply_env(&cfg);
     // Hold the guard for the whole run so the file writer flushes on exit.
-    let _log = dr_strange_log::init("drsg");
+    let _log = if in_agent_tree(&cli) {
+        dr_strange_log::init_named_dir_only("drsg")
+    } else {
+        dr_strange_log::init("drsg")
+    };
     let out = io::stdout();
     let mut out = out.lock();
     run(cli, &cfg, &mut out)?;
@@ -3695,6 +3712,17 @@ mod tests {
                 args.join(" ")
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "replay")]
+    fn only_the_mcp_shim_keeps_its_log_out_of_the_working_tree() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["drsg"][..], args].concat()).unwrap();
+        assert!(in_agent_tree(&parse(&[
+            "replay", "mcp", "--plane", "p", "--name", "fs", "--", "srv"
+        ])));
+        assert!(!in_agent_tree(&parse(&["replay", "runs", "--plane", "p"])));
+        assert!(!in_agent_tree(&parse(&["serve"])));
     }
 
     #[test]
