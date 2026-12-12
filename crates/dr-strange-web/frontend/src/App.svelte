@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { rpc } from './rpc.js'
   import { loadPref, savePref } from './prefs.js'
   import Dashboard from './Dashboard.svelte'
@@ -13,6 +13,63 @@ import Runs from './Runs.svelte'
   const EMBED_PROVIDERS = ['openai', 'qwen', 'ollama']
 
   let view = $state('dashboard')
+  const VIEWS = [
+    { id: 'dashboard', icon: 'dashboard', label: 'Dashboard' },
+    { id: 'explore', icon: 'explore', label: 'Explore' },
+    { id: 'query', icon: 'query', label: 'Query' },
+    { id: 'runs', icon: 'runs', label: 'Runs' },
+    { id: 'digest', icon: 'aigest', label: 'AIgest' },
+  ]
+  // The views fold into a menu only when the flat row cannot fit beside the
+  // brand and the centre group with its search box at its narrowest.
+  let folded = $state(false)
+  let menuOpen = $state(false)
+  let navEl = $state(null)
+  let headerEl = $state(null)
+  let flatNav = 0
+
+  function fit() {
+    if (!headerEl || !navEl) return
+    const items = navEl.querySelector('.nav-items')
+    if (!folded) flatNav = items.getBoundingClientRect().width
+    const brand = headerEl.querySelector('.brand')
+    const tools = headerEl.querySelector('.tools')
+    const search = tools.querySelector('.search')
+    const gap = parseFloat(getComputedStyle(headerEl).columnGap) || 0
+    const shown = [...brand.children].filter((c) => c.getClientRects().length)
+    const brandW = shown.length ? shown.at(-1).getBoundingClientRect().right - shown[0].getBoundingClientRect().left : 0
+    const parts = [...tools.children].filter((c) => c.getClientRects().length)
+    const toolsGap = parseFloat(getComputedStyle(tools).columnGap) || 0
+    const toolsW =
+      parts.reduce((w, c) => w + (c === search ? parseFloat(getComputedStyle(search).minWidth) || 0 : c.getBoundingClientRect().width), 0) +
+      toolsGap * Math.max(parts.length - 1, 0)
+    folded = headerEl.clientWidth < Math.ceil(brandW + toolsW + flatNav + 2 * gap)
+    if (!folded) menuOpen = false
+  }
+
+  $effect(() => {
+    if (!headerEl) return
+    const watch = new ResizeObserver(fit)
+    watch.observe(headerEl)
+    return () => watch.disconnect()
+  })
+
+  $effect(() => {
+    // What the centre group shows changes how much room it needs.
+    semantic
+    asOf
+    planes
+    tick().then(fit)
+  })
+
+  function go(id) {
+    view = id
+    menuOpen = false
+  }
+
+  function closeMenu(e) {
+    if (menuOpen && navEl && !navEl.contains(e.target)) menuOpen = false
+  }
   let planes = $state([]) // [{ id, name, ... }]
   let plane = $state(loadPref('plane', 'startup')) // app-wide current plane
   let q = $state('') // search box
@@ -129,7 +186,9 @@ import Runs from './Runs.svelte'
   }
 </script>
 
-<header>
+<svelte:window onclick={closeMenu} onkeydown={(e) => e.key === 'Escape' && (menuOpen = false)} />
+
+<header bind:this={headerEl} class:folded>
   <h1 class="brand">
     <svg class="logo" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
       <circle cx="32" cy="32" r="30" />
@@ -227,22 +286,22 @@ import Runs from './Runs.svelte'
     {/if}
   </div>
 
-  <nav>
-    <button class:active={view === 'dashboard'} onclick={() => (view = 'dashboard')}>
-      <Icon name="dashboard" /> Dashboard
+  <nav bind:this={navEl}>
+    <button
+      class="menu-toggle"
+      aria-label="Menu"
+      aria-haspopup="true"
+      aria-expanded={menuOpen}
+      onclick={() => (menuOpen = !menuOpen)}>
+      <Icon name="menu" size={18} />
     </button>
-    <button class:active={view === 'explore'} onclick={() => (view = 'explore')}>
-      <Icon name="explore" /> Explore
-    </button>
-    <button class:active={view === 'query'} onclick={() => (view = 'query')}>
-      <Icon name="query" /> Query
-    </button>
-    <button class:active={view === 'runs'} onclick={() => (view = 'runs')}>
-      <Icon name="runs" /> Runs
-    </button>
-    <button class:active={view === 'digest'} onclick={() => (view = 'digest')}>
-      <Icon name="aigest" /> AIgest
-    </button>
+    <div class="nav-items" class:open={menuOpen}>
+      {#each VIEWS as v (v.id)}
+        <button class:active={view === v.id} onclick={() => go(v.id)}>
+          <Icon name={v.icon} /> {v.label}
+        </button>
+      {/each}
+    </div>
   </nav>
 </header>
 

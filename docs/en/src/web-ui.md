@@ -291,6 +291,14 @@ raises a notice directly under the control: it re-reads every entity against all
 of its passages, at roughly 15× the input token usage. See [Chapter
 3](./ai-native.md#extraction-precision) for what each mode buys.
 
+## Narrow windows
+
+The five views sit flat in the header while they fit beside the brand and the
+plane picker, search box and `semantic` toggle, with the search box at its
+narrowest. When the window is narrower than that, they fold into a menu button
+at the right of the header, which opens them as a list; the fold is measured,
+not a fixed width, so it follows what the header holds.
+
 ## Design
 
 The dashboard is theme-aware (it follows the viewer's light/dark preference) and
