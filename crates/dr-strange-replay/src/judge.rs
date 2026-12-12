@@ -115,9 +115,10 @@ pub struct Calibration {
 impl Calibration {
     /// One line for a person.
     pub fn render(&self) -> String {
-        let kappa = self
-            .kappa
-            .map_or_else(|| "κ n/a".to_string(), |k| format!("κ {k:.2}"));
+        let kappa = self.kappa.map_or_else(
+            || "κ n/a".to_string(),
+            |k| format!("κ {:.2}", if k.abs() < 0.005 { 0.0 } else { k }),
+        );
         let flips = self
             .flip_rate
             .map(|f| format!(", {:.0}% of repeated asks flipped", f * 100.0))
@@ -804,6 +805,18 @@ mod tests {
         .unwrap();
         assert_eq!(tied.asked, 3, "only the missing sample is asked for");
         assert_eq!(tied.reports[0].split, 3, "two each way is no verdict");
+    }
+
+    #[test]
+    fn a_kappa_that_rounds_to_zero_is_shown_without_a_sign() {
+        let c = Calibration {
+            against: "said".into(),
+            runs: 3,
+            agreed: 1,
+            kappa: Some(-1e-17),
+            ..Calibration::default()
+        };
+        assert!(c.render().contains("κ 0.00"), "{}", c.render());
     }
 
     #[test]
