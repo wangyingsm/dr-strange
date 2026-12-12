@@ -313,6 +313,16 @@ final_matches = '(?i)south'                 # 最终回答匹配这个正则表�
 [[replay.check]]
 name = "numbers-grounded"
 grounded_numbers = true                     # 最终回答中的每个数字都曾提供给这次运行
+
+[[replay.judge]]                            # 询问模型一次运行是否满足评分标准；每项一个
+name = "names-region"
+rubric = "The answer names the region with the highest revenue."
+provider = "ollama"                         # 默认 openai；model 的写法与 `drsg ask` 相同
+model = "gemma4:e4b"
+against = "answers-south"                   # 用于校准它的检查；默认为全部
+samples = 1                                 # 每次运行询问的次数，以多数为准
+min_runs = 20                               # 在这么多次运行上校准后，compare 才使用它
+min_kappa = 0.6                             # ……且 Cohen's κ 至少为此值
 ```
 
 **`[fetch]` 改变的是服务端的网络姿态**，在启用其中任何一项之前值得先读一读。当 URL

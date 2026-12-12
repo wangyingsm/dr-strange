@@ -134,6 +134,23 @@ UTF-8），**401** 表示令牌有误，**422** 表示存储方面的原因（�
 `POST /replay/{plane}/run/{name}` 为该平面上其后的运行命名；`POST /replay/{plane}/run`
 清除该名称。两者都应答 `{plane, run}`。
 
+`POST /replay/{plane}/otlp/v1/logs` 与 `…/v1/traces` 接受智能体自身的 OTLP/HTTP 导出，
+JSON 或 protobuf 编码，可经 gzip 压缩；无法折叠的内容以 OTLP 的 `partial_success` 应答。
+
+`POST /replay/{plane}/tool/{server}` 供 `drsg replay mcp` 与各 SDK 的工具包装询问一次
+工具调用，每个请求一个 JSON 操作，按该平面上智能体最近一次模型调用所用的策略决定：
+
+| `op` | 请求体 | 应答 |
+|---|---|---|
+| `call` | `tool`、`args` | `{action: "serve", result, recorded, run, derived}`、`{action: "forward", ticket}` 或 `{action: "refuse", why}` |
+| `result` | `ticket`、`tool`、`args`、`result` | 服务器的结果，保存在 ticket 所指的回答之下 |
+| `server` | `initialize`、`tools` | 服务器的握手，予以保存 |
+| `handshake` | — | 已保存的握手，或 `null` |
+
+`serve` 应答中的 `result` 为 MCP 客户端带有 `_meta.drsg`；`recorded` 是与保存时完全
+相同的结果。`derived` 为真表示该结果是智能体自己的副本，读自下一次模型调用，而非服务器
+给出的结果。
+
 所有 replay 路由都不经令牌：只应答来自回环对端、`Host` 为回环且不带 `Origin` 的请求，
 对其他任何请求一律 **403**，无论出示什么令牌。
 
