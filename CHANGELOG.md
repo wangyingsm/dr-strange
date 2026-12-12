@@ -6,6 +6,93 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-13
+
+A change to a coding agent is usually judged by running it once and reading the
+result, which cannot tell a regression from the model's jitter. This release
+adds **`drsg replay`** (ROADMAP §19). It records agent runs into a
+`<plane>_runs` plane as one content-addressed conversation tree per task: runs
+that said the same thing share nodes, and the tree forks where they first
+differ. It then compares two sets of runs with the statistics that tell a change
+from noise, and serves a recording back as a mock model so a test can show that
+a change did not take a new path.
+
+Runs arrive by import, by a relay on `drsg serve` that the agent reaches by
+changing only its base URL, or by the agent's own OpenTelemetry export. MCP tool
+results are recorded and replayed beside the model's answers. Each run is stamped
+with the commit it ran on, and the web UI draws a task's runs as one tree.
+
+The major version marks this second subject. Until now drsg read code and its
+history; from here it also records, compares and serves an agent's model and
+tool calls, with its own plane, routes, verbs, SDK helpers and web view.
+Existing planes, methods and SDK calls are unchanged: a 2.x database opens as
+it is, and the plugin contract stays at 1.0.0.
+
+### Added
+
+- **The runs plane.** Each run is a path `Task → Env → Msg…` in `<plane>_runs`,
+  with a `Run` node holding its totals. What differs per run (model, tokens,
+  request id, time) lives on that run's own `NEXT` edges. Messages are canonical,
+  tool-call ids are positional, and text that changes between runs while the
+  model sees the same conversation is normalised.
+- **Imports**: `drsg replay import <export> --from claude-code|codex|codebuddy|pi`.
+  The import is a dry run until `--apply`, and idempotent per run.
+- **Reading runs**, as MCP tools and CLI verbs:
+  - `runs` groups runs by task;
+  - `diverge` shows where a task's runs split, and names the tool whose
+    definition differs when the split is the harness's rather than the model's;
+  - `forget` removes one run and only what no other run reaches.
+- **`[replay]` in `drsg.toml`**, behind a default-on `replay` cargo feature:
+  - normalisation rules (`[replay.normalise]`);
+  - step signatures (`[replay.signature.<tool>]`);
+  - checks (`[[replay.check]]`): `final_matches` and `grounded_numbers`;
+  - judges (`[[replay.judge]]`).
+- **`compare`** (MCP and CLI): two sides, each a filter over run properties,
+  including `rev=`. For each check it gives both pass rates with Fisher's exact
+  test, and about how many runs would decide an open result. Trajectories are
+  tested with a Bonferroni correction, and calls and tokens get bootstrap
+  intervals. `replay check [--apply]` re-judges every run after a check changes.
+- **The model relay on `drsg serve`**:
+  `/replay/{plane}/{record|replay|strict|pin:<run>}/{anthropic|openai|gemini|responses}/…`.
+  - It covers Anthropic Messages, OpenAI Chat Completions, OpenAI Responses and
+    Gemini `generateContent`, streamed or not.
+  - `replay` serves the answer most runs gave at that exact state, and records
+    a new branch on a miss.
+  - `strict` refuses a miss with 422, naming what was recorded there.
+  - Threaded calls (`previous_response_id`, Anthropic `thread`) are made whole.
+  - The routes answer loopback peers only.
+- **OTLP routes**: `/replay/{plane}/otlp/v1/logs` and `/v1/traces`, in JSON or
+  protobuf. They read Claude Code, CodeBuddy Code, and OpenCode or any Vercel AI
+  SDK app. A pi extension (`integrations/pi`) posts each call as it is made.
+- **Tool-result replay**:
+  - `drsg replay mcp` wraps a stdio MCP server, and asks
+    `POST /replay/{plane}/tool/{server}` about each call.
+  - The policy is the one the agent's last model call used.
+  - Each result is kept under the answer that called it and served back as
+    recorded.
+  - The Python, TypeScript, Go, Java, C and Zig SDKs each gain a `replay` helper
+    for provider base URLs, named runs and tool calls.
+- **Run stamps.** A run records:
+  - `base`, the commit checked out;
+  - `tree`, its working tree, read through a scratch index and never the user's;
+  - `rev`, only when the tree is exactly that commit.
+
+  `serve watch` settles a run made on a dirty tree onto the commit whose tree it
+  ran, and `drsg replay stamp` stamps runs by hand.
+- **`drsg replay judge`.** A model grades run outcomes against a rubric. Each
+  verdict is cached, and the judge is calibrated against a check (agreement and
+  Cohen's κ). `compare` uses a judge only once it is calibrated.
+- **The Runs view** in the web UI:
+  - each task's runs drawn as one tree, with their stamps and checks;
+  - a Compare panel, backed by `POST /runs/compare`.
+
+### Changed
+
+- The header folds its views into a menu when they do not fit the window.
+- A narrow plane card keeps only its buttons' icons.
+- The header search shrinks before it would overlap the views.
+- The ollama preset sends an API key only when one is set.
+
 ## [2.35.2] - 2026-12-06
 
 ### Fixed
@@ -3709,7 +3796,8 @@ dashboard, and a WebSocket change feed.
   <https://wangyingsm.github.io/dr-strange/>.
 - Dual-licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v2.35.2...HEAD
+[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.0.0
 [2.35.2]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.2
 [2.35.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.1
 [2.35.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.0
