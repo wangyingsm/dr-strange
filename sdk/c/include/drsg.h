@@ -111,6 +111,58 @@ int drsg_watch_cancellable(drsg_client *client, const char *plane, const char *l
                            drsg_change_cb cb, void *userdata, drsg_watch_ctl *ctl,
                            drsg_error *err);
 
+/* ---- record and replay (ROADMAP §19) ------------------------------------ */
+/*
+ * For an agent's own tests: point its provider client at
+ * drsg_replay_base_url, name each test's run with drsg_replay_run_begin/_end,
+ * and call each tool through drsg_replay_tool. Under `record` each tool runs
+ * and its result is kept under the model answer that asked for it; under
+ * `replay` a kept result is returned without running the tool, else the tool
+ * runs and is recorded; under `strict` a call with no kept result fails with
+ * DRSG_TOOL_REFUSED_CODE. The policy is the one the agent's last model call
+ * went through. The routes answer this machine only and carry no token.
+ */
+
+/* Error code drsg_replay_tool fails with when a strict replay refuses a call. */
+#define DRSG_TOOL_REFUSED_CODE (-32010)
+
+typedef struct drsg_replay drsg_replay;
+
+/* Replay for plane on the drsg at base_url (NULL -> DRSG_DEFAULT_BASE_URL). Same threading rule as a client. */
+drsg_replay *drsg_replay_new(const char *base_url, const char *plane);
+void drsg_replay_free(drsg_replay *r);
+
+/*
+ * The URL to give a provider client, malloc'd (free it): policy is record,
+ * replay, strict or pin:<run>; api is openai, responses, anthropic or gemini.
+ */
+char *drsg_replay_base_url(const drsg_replay *r, const char *policy, const char *api);
+
+/* Names the runs the model calls that follow start, until drsg_replay_run_end. */
+int drsg_replay_run_begin(drsg_replay *r, const char *name, drsg_error *err);
+int drsg_replay_run_end(drsg_replay *r, drsg_error *err);
+
+/* A tool function: borrowed args in, an owned result out, or NULL with err filled. */
+typedef struct json_object *(*drsg_tool_fn)(struct json_object *args, void *userdata,
+                                             drsg_error *err);
+
+/* One tool, as the agent's tool server names it. */
+typedef struct {
+    const char *server;
+    const char *name;
+    drsg_tool_fn fn;
+    void *userdata;
+} drsg_tool;
+
+/*
+ * Call tool with borrowed args, recorded or replayed. Returns an owned
+ * json_object, or NULL with err filled. A result read back from a
+ * conversation rather than recorded is a JSON string: the text the model was
+ * shown.
+ */
+struct json_object *drsg_replay_tool(drsg_replay *r, const drsg_tool *tool,
+                                     struct json_object *args, drsg_error *err);
+
 #include "drsg_generated.h"
 
 #ifdef __cplusplus

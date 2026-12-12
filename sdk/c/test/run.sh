@@ -40,11 +40,17 @@ fake=$!
 # `drsg serve` may still be flushing files there, and rm -rf racing it
 # fails with "Directory not empty" and turns a green run red.
 cleanup() {
-    kill "$server" "$fake" 2>/dev/null || true
-    wait "$server" "$fake" 2>/dev/null || true
+    # shellcheck disable=SC2086
+    kill "$server" "$fake" $replay_pids 2>/dev/null || true
+    # shellcheck disable=SC2086
+    wait "$server" "$fake" $replay_pids 2>/dev/null || true
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+
+replay_pids=""
+# shellcheck source-path=SCRIPTDIR
+source "$here/replay_server.sh"
 
 for p in "$port" "$fake_port"; do
     for _ in $(seq 1 100); do
@@ -56,3 +62,4 @@ for p in "$port" "$fake_port"; do
 done
 
 "$here/e2e"
+"$here/replay"

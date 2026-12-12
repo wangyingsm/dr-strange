@@ -1,5 +1,6 @@
 /* Hand-written JSON-RPC transport for the dr-strange C client. */
 #include "drsg.h"
+#include "drsg_internal.h"
 
 #include <curl/curl.h>
 #include <stdlib.h>
@@ -104,6 +105,54 @@ static int set_err(drsg_error *err, int code, const char *msg) {
         snprintf(err->message, sizeof err->message, "%s", msg ? msg : "");
     }
     return -1;
+}
+
+const char *drsg__base_url(const drsg_client *c) {
+    return c->base_url;
+}
+
+int drsg__post(drsg_client *c, const char *path, struct json_object *body,
+               struct json_object **out, drsg_error *err) {
+    *out = NULL;
+    size_t un = strlen(c->base_url) + strlen(path) + 1;
+    char *url = malloc(un);
+    if (!url) {
+        return set_err(err, DRSG_TRANSPORT_ERROR_CODE, "out of memory");
+    }
+    snprintf(url, un, "%s%s", c->base_url, path);
+    struct curl_slist *hdr = curl_slist_append(NULL, "Content-Type: application/json");
+    struct buf resp = {0};
+    CURL *h = c->curl;
+    curl_easy_reset(h);
+    curl_easy_setopt(h, CURLOPT_URL, url);
+    curl_easy_setopt(h, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(h, CURLOPT_POST, 1L);
+    curl_easy_setopt(h, CURLOPT_COPYPOSTFIELDS,
+                     json_object_to_json_string_ext(body, JSON_C_TO_STRING_PLAIN));
+    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, on_write);
+    curl_easy_setopt(h, CURLOPT_WRITEDATA, &resp);
+    curl_easy_setopt(h, CURLOPT_TIMEOUT, 30L);
+    CURLcode rc = curl_easy_perform(h);
+    long status = 0;
+    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
+    curl_slist_free_all(hdr);
+    free(url);
+    if (rc != CURLE_OK) {
+        free(resp.data);
+        char m[128];
+        snprintf(m, sizeof m, "connection failed: %s", curl_easy_strerror(rc));
+        return set_err(err, DRSG_TRANSPORT_ERROR_CODE, m);
+    }
+    if (status / 100 != 2) {
+        char m[sizeof err->message];
+        snprintf(m, sizeof m, "HTTP %ld: %s", status, resp.data ? resp.data : "");
+        free(resp.data);
+        return set_err(err, DRSG_TRANSPORT_ERROR_CODE, m);
+    }
+    *out = resp.data && resp.data[0] ? json_tokener_parse(resp.data) : NULL;
+    int bad = resp.data && resp.data[0] && !*out;
+    free(resp.data);
+    return bad ? set_err(err, DRSG_TRANSPORT_ERROR_CODE, "decode response failed") : 0;
 }
 
 int drsg_call(drsg_client *c, const char *method, struct json_object *params,

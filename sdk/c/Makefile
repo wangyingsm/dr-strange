@@ -14,13 +14,13 @@ SCHEMA := ../../crates/dr-strange-web/openrpc.json
 GEN_H  := include/drsg_generated.h
 GEN_C  := src/drsg_generated.c
 
-SRC := src/drsg.c src/drsg_generated.c
+SRC := src/drsg.c src/drsg_generated.c src/drsg_replay.c
 OBJ := $(SRC:.c=.o)
 
 libdrsg.a: $(OBJ)
 	ar rcs $@ $(OBJ)
 
-src/%.o: src/%.c include/drsg.h $(GEN_H)
+src/%.o: src/%.c include/drsg.h src/drsg_internal.h $(GEN_H)
 	$(CC) $(ALL_CFLAGS) -c $< -o $@
 
 drsg-codegen: codegen/codegen.c
@@ -40,15 +40,18 @@ check-drift: drsg-codegen
 test/e2e: test/e2e.c libdrsg.a
 	$(CC) $(ALL_CFLAGS) -pthread $< -o $@ libdrsg.a $(ALL_LIBS)
 
+test/replay: test/replay.c libdrsg.a
+	$(CC) $(ALL_CFLAGS) $< -o $@ libdrsg.a $(ALL_LIBS)
+
 # Build the quickstart example (run against a drsg serve on :7700).
 example: examples/quickstart.c libdrsg.a
 	$(CC) $(ALL_CFLAGS) $< -o $@ libdrsg.a $(ALL_LIBS)
 
 # Drift check + end-to-end suite against a real drsg serve.
-test: check-drift test/e2e
+test: check-drift test/e2e test/replay
 	./test/run.sh
 
 clean:
-	rm -f $(OBJ) libdrsg.a drsg-codegen test/e2e example
+	rm -f $(OBJ) libdrsg.a drsg-codegen test/e2e test/replay example
 
 .PHONY: generate check-drift test clean
