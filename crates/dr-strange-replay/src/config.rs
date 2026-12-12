@@ -15,6 +15,8 @@ pub struct Config {
     pub signature: BTreeMap<String, ToolSignature>,
     /// `[[replay.check]]`: assertions over a finished run.
     pub check: Vec<CheckRule>,
+    /// `[[replay.judge]]`: a model's verdict on a finished run, against a rubric.
+    pub judge: Vec<JudgeRule>,
     /// `[replay.upstream]`: where `drsg serve` sends a call it does not replay.
     pub upstream: Upstream,
     /// `[replay.mcp.<name>]`: the HTTP MCP servers `drsg serve` stands in front of.
@@ -64,6 +66,56 @@ pub struct CheckRule {
     /// or in what the user said.
     pub grounded_numbers: bool,
 }
+
+/// One `[[replay.judge]]`: a model asked whether a run's outcome meets a rubric.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JudgeRule {
+    /// What the verdict is reported under; unique among checks and judges.
+    pub name: String,
+    /// What a passing outcome is, in the user's words.
+    pub rubric: String,
+    /// The provider preset or base URL the model is reached through; `openai` when absent.
+    pub provider: Option<String>,
+    /// The model; the provider's default when absent.
+    pub model: Option<String>,
+    /// Times the model is asked per run; more than one takes the majority.
+    pub samples: u32,
+    /// The check the verdicts are calibrated against; every check together when absent.
+    pub against: Option<String>,
+    /// Runs judged by both before the verdicts may be used.
+    pub min_runs: usize,
+    /// Cohen's kappa against the check before the verdicts may be used.
+    pub min_kappa: Threshold,
+}
+
+impl Default for JudgeRule {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            rubric: String::new(),
+            provider: None,
+            model: None,
+            samples: 1,
+            against: None,
+            min_runs: 20,
+            min_kappa: Threshold(0.6),
+        }
+    }
+}
+
+/// A fractional threshold in a config, compared by value.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(transparent)]
+pub struct Threshold(pub f64);
+
+impl PartialEq for Threshold {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for Threshold {}
 
 /// How one tool's calls are signed; for `sig` only, never for a node key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

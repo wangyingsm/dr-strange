@@ -19,6 +19,7 @@ pub mod error;
 pub mod fold;
 pub mod forget;
 pub mod gemini;
+pub mod judge;
 pub mod live;
 pub mod lookup;
 pub mod mirror;
