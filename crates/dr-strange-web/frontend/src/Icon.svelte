@@ -28,6 +28,7 @@
       '<path d="M9.5 14.5 14.5 9.5"/><path d="M14 6l1-1a3.5 3.5 0 0 1 5 5l-2 2"/><path d="M10 18l-1 1a3.5 3.5 0 0 1-5-5l2-2"/>',
     labels:
       '<path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0l-7-7A2 2 0 0 1 3 12V4a1 1 0 0 1 1-1h8a2 2 0 0 1 1.4.6l7.2 7.2a2 2 0 0 1 0 2.6z"/><circle cx="7.5" cy="7.5" r="1.1"/>',
+    runs: '<circle cx="5" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M6.5 6.5l4 4M13.5 11l4-3.6M13.5 13l4 3.6"/>',
     edgetypes:
       '<polyline points="16 3 21 3 21 8"/><line x1="21" y1="3" x2="13.5" y2="10.5"/><polyline points="8 21 3 21 3 16"/><line x1="3" y1="21" x2="10.5" y2="13.5"/>',
     indexes: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',

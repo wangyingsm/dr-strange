@@ -6,6 +6,7 @@
   import Explore from './Explore.svelte'
   import Query from './Query.svelte'
   import Digest from './Digest.svelte'
+import Runs from './Runs.svelte'
   import Icon from './Icon.svelte'
 
   // Providers with an embedding endpoint (deepseek is chat-only, so excluded).
@@ -236,6 +237,9 @@
     <button class:active={view === 'query'} onclick={() => (view = 'query')}>
       <Icon name="query" /> Query
     </button>
+    <button class:active={view === 'runs'} onclick={() => (view = 'runs')}>
+      <Icon name="runs" /> Runs
+    </button>
     <button class:active={view === 'digest'} onclick={() => (view = 'digest')}>
       <Icon name="aigest" /> AIgest
     </button>
@@ -250,6 +254,8 @@
   <Explore {plane} {focus} {onPlaneCreated} bind:asOf {history} {timeTravel} />
 {:else if view === 'query'}
   <Query {plane} />
+{:else if view === 'runs'}
+  <Runs {plane} />
 {:else}
   <Digest {plane} {onPlaneCreated} />
 {/if}
