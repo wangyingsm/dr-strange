@@ -196,6 +196,12 @@ Runs 视图读取一个 `<name>_runs` 平面（[第 10 章](./coding-agent.md)�
 以及改变了它的规范化规则。节点与边合计超过 50,000 的任务在该上限处截断，并注明这棵树
 并不完整。
 
+**Compare** 与 `replay compare` 一样把两组运行相互对照：每一侧写作用 `,` 连接的
+`key=value` 过滤条件（`model=…`、`since=…`、`rev=…`、`dirty=true`），空的一侧即全部
+运行，已选中的任务会同时限定两侧。它给出每项检查与每个已校准评判者的通过率及 Fisher
+精确检验、被排除的评判者及其原因、每侧走过的轨迹，以及调用数与令牌数及其差的 bootstrap
+区间；已有定论的行会突出显示。页面请求的是 `POST /runs/compare`（[附录 D](./appendix-d.md)）。
+
 ## AIgest
 
 AIgest 视图把一篇文档导入当前平面（见[第 3 章](./ai-native.md)）：先上传或粘贴

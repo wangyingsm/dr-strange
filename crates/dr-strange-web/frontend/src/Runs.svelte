@@ -2,6 +2,7 @@
   import { rpc } from './rpc.js'
   import { unwrap } from './wires.js'
   import { buildTree, runName, runsPlaneOf, stampOf } from './runtree.js'
+  import { compareRuns, intervalText, rateText, sideLabel, signed } from './compare.js'
 
   // `plane` is the app-wide current plane; its runs sit beside it in `<plane>_runs`.
   let { plane } = $props()
@@ -24,6 +25,11 @@
   let open = $state(new Set())
   let busy = $state(false)
   let error = $state(null)
+  let view = $state('tree')
+  let sideA = $state('')
+  let sideB = $state('')
+  let compared = $state(null)
+  let comparing = $state(false)
 
   let target = $derived(chosen ?? runsPlaneOf(plane))
   let byKey = $derived(new Map(runs.map((r) => [r.external_key, r])))
@@ -98,6 +104,20 @@
     }
   }
 
+  async function runCompare() {
+    comparing = true
+    error = null
+    try {
+      const task = tasks.find((t) => t.id === taskId)?.external_key
+      compared = await compareRuns({ plane: target, a: sideA, vs: sideB, task })
+    } catch (e) {
+      compared = null
+      error = e.message
+    } finally {
+      comparing = false
+    }
+  }
+
   function toggle(id) {
     const next = new Set(open)
     if (next.has(id)) next.delete(id)
@@ -154,7 +174,16 @@
   </aside>
 
   <div class="main">
+    {#if runsPlanes.includes(target)}
+      <div class="views" role="tablist">
+        <button role="tab" aria-selected={view === 'tree'} class:active={view === 'tree'} onclick={() => (view = 'tree')}>Tree</button>
+        <button role="tab" aria-selected={view === 'compare'} class:active={view === 'compare'} onclick={() => (view = 'compare')}>Compare</button>
+      </div>
+    {/if}
     {#if error}<p class="error">{error}</p>{/if}
+    {#if view === 'compare' && runsPlanes.includes(target)}
+      {@render comparePanel()}
+    {:else}
     {#if busy}<p class="muted">Loading…</p>{/if}
     {#if !taskId && !busy}
       <p class="muted">Pick a task to see its runs as one tree: shared turns once, a fork where runs first differ.</p>
@@ -184,8 +213,90 @@
       </p>
       <div class="tree">{@render chain(tree.root)}</div>
     {/if}
+    {/if}
   </div>
 </section>
+
+{#snippet comparePanel()}
+  <form class="sides" onsubmit={(e) => { e.preventDefault(); runCompare() }}>
+    <label>A <input bind:value={sideA} placeholder="every run — or model=…, since=…, rev=…, dirty=true" /></label>
+    <label>B <input bind:value={sideB} placeholder="every run — or model=…, since=…, rev=…, dirty=true" /></label>
+    <button type="submit" disabled={comparing}>{comparing ? 'Comparing…' : 'Compare'}</button>
+  </form>
+  <p class="muted">
+    {#if taskId}Within the picked task.{:else}Across every task; pick one on the left to narrow it.{/if}
+    Filters are <code>key=value</code> joined by <code>,</code>; an empty side is every run.
+  </p>
+  {#if compared?.note}<pre class="note">{compared.note}</pre>{/if}
+  {#if compared?.report}
+    {@const r = compared.report}
+    <p class="summary">
+      <b>A</b> {sideLabel(r.a)} · {r.a.runs} run{r.a.runs === 1 ? '' : 's'}
+      &nbsp; <b>B</b> {sideLabel(r.b)} · {r.b.runs} run{r.b.runs === 1 ? '' : 's'}
+      {#if r.shared}&nbsp;· {r.shared} on both sides{/if}
+    </p>
+    {#if !r.a.runs || !r.b.runs}
+      <p class="muted">One side has no runs: nothing to compare.</p>
+    {:else}
+      <h3>Checks <span class="muted">Fisher exact, two-sided</span></h3>
+      {#if r.checks.length}
+        <table>
+          <thead><tr><th>Check</th><th>A</th><th>B</th><th>p</th><th></th></tr></thead>
+          <tbody>
+            {#each r.checks as c (c.name + c.judge)}
+              <tr class:decided={c.decided}>
+                <td>{c.name}{#if c.judge} <span class="tag">judge</span>{/if}</td>
+                <td>{rateText(c.a)}</td><td>{rateText(c.b)}</td>
+                <td>{c.p.toFixed(3)}</td><td>{c.verdict}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <p class="muted">No run has been checked: add a <code>[[replay.check]]</code> and run <code>replay check --apply</code>.</p>
+      {/if}
+      {#each r.unused_judges as j (j.name)}
+        <p class="unused">
+          <span class="tag">judge</span> {j.name} not used:
+          {j.calibration.calibrated ? 'calibrated' : 'uncalibrated'} against {j.calibration.against},
+          agreed on {j.calibration.agreed}/{j.calibration.runs} runs,
+          κ {j.calibration.kappa == null ? 'n/a' : (Math.abs(j.calibration.kappa) < 0.005 ? 0 : j.calibration.kappa).toFixed(2)}
+        </p>
+      {/each}
+
+      <h3>Trajectories <span class="muted">{r.distinct} distinct · Fisher, Bonferroni over {r.distinct}</span></h3>
+      <table>
+        <thead><tr><th>A</th><th>B</th><th>p</th><th>Tools called, step by step</th></tr></thead>
+        <tbody>
+          {#each r.trajectories as t, i (i)}
+            <tr class:decided={t.decided}>
+              <td>{t.a}</td><td>{t.b}</td><td>{t.p.toFixed(3)}</td>
+              <td>
+                <code>{t.shape}</code>
+                {#if t.differs_at}<div class="muted step">differs at step {t.differs_at}: <code>{t.step}</code></div>{/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if r.distinct > r.trajectories.length}<p class="muted">… {r.distinct - r.trajectories.length} more</p>{/if}
+
+      <h3>Costs <span class="muted">mean · 95% bootstrap interval of B − A</span></h3>
+      <table>
+        <thead><tr><th></th><th>A</th><th>B</th><th>B − A</th><th>Interval</th></tr></thead>
+        <tbody>
+          {#each r.costs as c (c.metric)}
+            <tr class:decided={c.decided}>
+              <td>{c.metric}</td><td>{c.a.toFixed(1)}</td><td>{c.b.toFixed(1)}</td>
+              <td>{signed(c.b - c.a)}</td><td>{intervalText(c)}{#if c.interval}&nbsp;{c.decided ? 'decided' : 'undecided'}{/if}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <p class="muted">Decided at p &lt; {r.alpha}; an interval decides when it leaves out 0.</p>
+    {/if}
+  {/if}
+{/snippet}
 
 {#snippet chain(node)}
   <div class="turn" class:dim={focus && !node.runs.includes(focus)}>
@@ -231,6 +342,78 @@
 {/snippet}
 
 <style>
+  .views {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 12px;
+  }
+  .views button {
+    padding: 4px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border, #333);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  .views button.active {
+    background: var(--accent-soft, rgba(124, 58, 237, 0.18));
+    border-color: var(--accent, #7c3aed);
+  }
+  .sides {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .sides label {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex: 1 1 260px;
+  }
+  .sides input {
+    flex: 1;
+    min-width: 0;
+  }
+  .main table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 6px 0 4px;
+    font-size: 0.9em;
+  }
+  .main th,
+  .main td {
+    text-align: left;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border, #333);
+    vertical-align: top;
+  }
+  .main tr.decided td {
+    font-weight: 600;
+    color: var(--warn, #d97706);
+  }
+  .main h3 {
+    margin: 16px 0 2px;
+    font-size: 1em;
+  }
+  .tag {
+    font-size: 0.75em;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--accent, #7c3aed);
+  }
+  .unused {
+    font-size: 0.85em;
+    opacity: 0.8;
+    margin: 4px 0;
+  }
+  .step {
+    margin-top: 2px;
+    font-size: 0.85em;
+  }
+  pre.note {
+    white-space: pre-wrap;
+  }
   .runs {
     display: grid;
     grid-template-columns: minmax(220px, 300px) 1fr;

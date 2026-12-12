@@ -1411,3 +1411,62 @@ async fn an_http_mcp_server_is_forwarded_recorded_then_stood_in_for_by_a_replay(
     .await;
     assert_eq!(other.status(), 200, "anything else is forwarded");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ui_compares_runs_as_data_behind_the_token_check() {
+    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": "four"}}],
+        "usage": {"prompt_tokens": 9, "completion_tokens": 1}});
+    let (upstream, _) = stub(answer);
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    for _ in 0..2 {
+        assert_eq!(post(&client, &url, &chat("2+2?")).await.status(), 200);
+    }
+    let ask = |body: Value| {
+        client
+            .post(format!("{base}/runs/compare"))
+            .header("origin", base.clone())
+            .json(&body)
+            .send()
+    };
+
+    let outside = client
+        .post(format!("{base}/runs/compare"))
+        .json(&json!({"plane": "demo"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outside.status(), 401, "no token and not the local UI");
+
+    let both = ask(json!({"plane": "demo", "a": "", "vs": ""}))
+        .await
+        .unwrap();
+    assert_eq!(both.status(), 200);
+    let report = both.json::<Value>().await.unwrap()["report"].clone();
+    assert_eq!(report["plane"], "demo_runs");
+    assert_eq!(
+        (report["a"]["runs"].as_u64(), report["shared"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(report["distinct"], 1);
+    assert_eq!(report["costs"][0]["metric"], "model calls");
+    assert_eq!(report["checks"], json!([]));
+
+    let none = ask(json!({"plane": "demo_runs", "a": "", "vs": "", "task": "no such task"}))
+        .await
+        .unwrap();
+    let note = none.json::<Value>().await.unwrap();
+    assert!(
+        note["note"].as_str().unwrap().contains("no task matches"),
+        "{note}"
+    );
+
+    let bad = ask(json!({"plane": "demo", "a": "fast", "vs": ""}))
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+    assert!(bad.text().await.unwrap().contains("`fast`"));
+}

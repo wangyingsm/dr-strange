@@ -255,6 +255,15 @@ tokens, time and the normalisation rules that changed it. A task with more than
 50,000 nodes and edges is cut at that limit, and says that the tree is not
 whole.
 
+**Compare** sets two groups of runs against each other, as `replay compare`
+does: each side is written as `key=value` filters joined by `,` (`model=…`,
+`since=…`, `rev=…`, `dirty=true`), an empty side is every run, and the picked
+task narrows both. It shows each check's and each calibrated judge's pass rates
+with Fisher's exact test, the judges left out and why, the trajectories each
+side took, and calls and tokens with a bootstrap interval of the difference; a
+decided row is highlighted. The page asks `POST /runs/compare`
+([Appendix D](./appendix-d.md)).
+
 ## AIgest
 
 The AIgest view ingests a document into the current plane (see [Chapter

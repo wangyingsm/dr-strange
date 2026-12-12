@@ -154,6 +154,16 @@ JSON 或 protobuf 编码，可经 gzip 压缩；无法折叠的内容以 OTLP �
 所有 replay 路由都不经令牌：只应答来自回环对端、`Host` 为回环且不带 `Origin` 的请求，
 对其他任何请求一律 **403**，无论出示什么令牌。
 
+### `POST /runs/compare`
+
+Web 界面 Runs 视图对照两组运行（[第 10 章](./coding-agent.md)）。请求体为
+`{plane, a, vs, task?}`：`plane` 为代码平面或其 `_runs` 平面，`a` 与 `vs` 为两侧的
+选择器，写法与 `replay compare` 相同，`task` 为任务键或任务所含的文本。应答为
+`{report}`，即以数据形式给出的对照结果——两侧、各检查行及其计数、`p` 与结论、被排除的
+评判者及其校准、轨迹，以及带区间的成本——或在任务匹配不到或匹配到多个时应答
+`{note}`。无法解析的选择器返回 **400**。与 `/replay/` 路由不同，它与 `/cypher` 一样
+需要令牌，也与 `/cypher` 一样不进入 `/rpc`。
+
 ### `POST /export`
 
 以 JSON lines 流式输出 `plane`，作为名为 `<plane>.jsonl` 的下载文件——即 `drsg import`
