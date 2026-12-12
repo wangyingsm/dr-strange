@@ -20,6 +20,7 @@ use dr_strange_core::{
 use crate::canon::{Message, NodeKey};
 use crate::claude_code::{Export, Skipped, Thread};
 use crate::error::Result;
+use crate::rev::Stamp;
 use crate::sig::Signatures;
 use crate::wire::{Request, Response, Usage};
 
@@ -389,8 +390,12 @@ impl Batch {
         if let Some(sig_rules) = import.signatures.fingerprint() {
             summary.extend(props([("sig_rules", s(&sig_rules))]));
         }
-        if let Some(rev) = import.rev {
-            summary.extend(props([("rev", s(rev))]));
+        for (key, value) in import
+            .rev
+            .map(|r| Stamp::at(r).entries())
+            .unwrap_or_default()
+        {
+            summary.extend(props([(key, s(&value))]));
         }
         self.node(run, RUN, summary);
         self.edge(run, &task, OF, Properties::new());

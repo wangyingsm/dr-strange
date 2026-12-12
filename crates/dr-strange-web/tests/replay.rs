@@ -88,6 +88,11 @@ fn free_addr() -> SocketAddr {
 /// A server whose OpenAI and Anthropic upstreams are `upstream`; its database
 /// is handed back once it starts.
 fn serve(upstream: &str) -> (String, Arc<Database>) {
+    serve_tree(upstream, None)
+}
+
+/// [`serve`], given `root` as the source tree it may stamp runs from.
+fn serve_tree(upstream: &str, root: Option<std::path::PathBuf>) -> (String, Arc<Database>) {
     let addr = free_addr();
     let mut config = Config::default();
     config.upstream.openai = upstream.to_string();
@@ -97,6 +102,7 @@ fn serve(upstream: &str) -> (String, Arc<Database>) {
     std::thread::spawn(move || {
         let opts = dr_strange_web::ServeOptions {
             addr,
+            source_root: root,
             replay: ReplayOptions {
                 config,
                 ..ReplayOptions::default()
@@ -238,33 +244,19 @@ async fn a_call_is_recorded_then_replayed_without_reaching_the_provider() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_live_run_keeps_the_commit_its_code_plane_was_synced_to_when_it_began() {
-    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
-        "message": {"role": "assistant", "content": "four"}}]});
-    let (upstream, _seen) = stub(answer);
-    let (base, db) = serve(&upstream);
-    let client = reqwest::Client::new();
-    wait_ready(&client, &base).await;
-    let synced = |sha: &str| {
-        let mut props = dr_strange_core::Properties::new();
+fn code_props(pairs: &[(&str, &str)]) -> dr_strange_core::Properties {
+    let mut props = dr_strange_core::Properties::new();
+    for (k, v) in pairs {
         props.insert(
-            "synced_commit".into(),
-            dr_strange_core::PropDesc::new(PropValue::Str(sha.into())),
+            (*k).into(),
+            dr_strange_core::PropDesc::new(PropValue::Str((*v).into())),
         );
-        props
-    };
-    let code = db.create_plane("demo", synced("aaaa")).unwrap();
-    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
-    post(&client, &url, &chat("2+2?")).await;
-    code.set_properties(synced("bbbb")).unwrap();
-    let mut next = chat("2+2?");
-    next["messages"].as_array_mut().unwrap().extend([
-        json!({"role": "assistant", "content": "four"}),
-        json!({"role": "user", "content": "sure?"}),
-    ]);
-    post(&client, &url, &next).await;
-    let runs = db
+    }
+    props
+}
+
+fn the_run(db: &Database) -> dr_strange_core::NodeRecord {
+    let mut runs = db
         .plane("demo_runs")
         .unwrap()
         .query()
@@ -272,10 +264,102 @@ async fn a_live_run_keeps_the_commit_its_code_plane_was_synced_to_when_it_began(
         .nodes()
         .unwrap();
     assert_eq!(runs.len(), 1);
+    runs.remove(0)
+}
+
+fn prop(run: &dr_strange_core::NodeRecord, key: &str) -> Option<String> {
+    match run.properties.get(key).map(|p| &p.value) {
+        Some(PropValue::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_run_without_a_tree_keeps_the_commit_it_began_on_as_its_base() {
+    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": "four"}}]});
+    let (upstream, _seen) = stub(answer);
+    let (base, db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let code = db
+        .create_plane("demo", code_props(&[("synced_commit", "aaaa")]))
+        .unwrap();
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    post(&client, &url, &chat("2+2?")).await;
+    code.set_properties(code_props(&[("synced_commit", "bbbb")]))
+        .unwrap();
+    let mut next = chat("2+2?");
+    next["messages"].as_array_mut().unwrap().extend([
+        json!({"role": "assistant", "content": "four"}),
+        json!({"role": "user", "content": "sure?"}),
+    ]);
+    post(&client, &url, &next).await;
+    let run = the_run(&db);
     assert_eq!(
-        runs[0].properties.get("rev").map(|p| &p.value),
-        Some(&PropValue::Str("aaaa".into())),
-        "a run is at the commit it began at"
+        prop(&run, "base").as_deref(),
+        Some("aaaa"),
+        "the commit it began on"
+    );
+    assert_eq!(
+        prop(&run, "rev"),
+        None,
+        "unread, the tree may have been dirty"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_run_on_uncommitted_code_has_a_base_and_a_tree_but_no_rev() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.path().join("agent.py"), "v1\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "v1"]);
+    std::fs::write(repo.path().join("agent.py"), "v2\n").unwrap();
+    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": "four"}}]});
+    let (upstream, _seen) = stub(answer);
+    let (base, db) = serve_tree(&upstream, Some(repo.path().to_path_buf()));
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let root = repo.path().to_str().unwrap();
+    db.create_plane(
+        "demo",
+        code_props(&[("synced_root", root), ("synced_commit", "stale")]),
+    )
+    .unwrap();
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    post(&client, &url, &chat("2+2?")).await;
+    let run = the_run(&db);
+    assert_eq!(
+        prop(&run, "base"),
+        Some(git(&["rev-parse", "HEAD"])),
+        "read from git, not the plane"
+    );
+    assert_eq!(prop(&run, "rev"), None);
+    git(&["commit", "-q", "-am", "v2"]);
+    assert_eq!(
+        prop(&run, "tree"),
+        Some(git(&["rev-parse", "HEAD^{tree}"])),
+        "the tree its commit has"
     );
 }
 

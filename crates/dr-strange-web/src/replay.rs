@@ -21,6 +21,7 @@
 
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -40,6 +41,7 @@ use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
 use dr_strange_replay::lookup::{self, Ask, Lookup, Miss};
 use dr_strange_replay::mirror::{Dialect, Mirror};
 use dr_strange_replay::noise::Noise;
+use dr_strange_replay::rev::Stamper;
 use dr_strange_replay::sig::Signatures;
 use dr_strange_replay::thread::{self, Threaded, Threads};
 use dr_strange_replay::{claude_code, sse, wire};
@@ -56,6 +58,9 @@ pub struct ReplayOptions {
     pub config: Config,
     /// `[network]`: the proxy calls to a provider take, the environment winning.
     pub network: NetworkConfig,
+    /// The source tree this server was given: the only one git is run in to
+    /// stamp a run.
+    pub source_root: Option<PathBuf>,
 }
 
 /// What the replay routes share: their options and the run each plane is told.
@@ -68,6 +73,11 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
+    /// What stamps a run recorded into `plane`.
+    pub(crate) fn stamper(&self, db: &Database, plane: &RunsPlane) -> Stamper {
+        Stamper::of(db, plane, self.options.source_root.as_deref())
+    }
+
     /// Checks the options can be used at all, so a bad rule fails `serve` at start.
     pub(crate) fn new(options: ReplayOptions) -> anyhow::Result<Self> {
         noise(&options.config)?;
@@ -602,14 +612,14 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
         let signatures = Signatures::new(state.relay.options.config.signature.clone());
         let declared = state.relay.declared(&r.route);
         let rules = r.noise.fingerprint();
-        let rev = dr_strange_replay::rev::agent_rev(&r.db, &r.plane);
+        let stamp = state.relay.stamper(&r.db, &r.plane);
         let recorder = Recorder {
             plane: &r.plane,
             source: Source::PROXY,
             declared: declared.as_deref(),
             signatures: &signatures,
             rules: rules.as_deref(),
-            rev: rev.as_deref(),
+            stamp: &stamp,
         };
         let at = dr_strange_core::time::epoch_ms_to_rfc3339(now_ms());
         let request_id = r.format.response_id(&body).unwrap_or_default();

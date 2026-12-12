@@ -1036,7 +1036,9 @@ enum ReplayCmd {
     Compare {
         /// Side A: `key=value` filters over run properties joined by `,`
         /// (`model=…`, `session=…`), with `since=`/`until=` on the start
-        /// time; `""` selects every run.
+        /// time, `rev=` the commit the agent's code was exactly, `base=` the
+        /// one it was made on and `dirty=true` the runs on uncommitted code;
+        /// `""` selects every run.
         a: String,
         /// Side B, written as side A is.
         #[arg(long)]

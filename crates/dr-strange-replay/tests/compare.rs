@@ -176,6 +176,12 @@ fn a_rev_side_is_resolved_through_the_history_beside_the_runs() {
     assert!(out.contains("B: rev=main · 3 run(s)"), "{out}");
     let listed = dr_strange_replay::runs::runs(&plane.open(&db).unwrap(), None).unwrap();
     assert!(listed.contains("@ abcd20000000"), "{listed}");
+    let (built_on, dirty) = (side("base=main").unwrap(), side("dirty=true").unwrap());
+    let out = compare(&plane.open(&db).unwrap(), &dirty, &built_on, None).unwrap();
+    assert!(out.contains("A: dirty=true · 0 run(s)"), "{out}");
+    assert!(out.contains("B: base=main · 3 run(s)"), "{out}");
+    let err = Selector::parse("dirty=maybe").unwrap_err().to_string();
+    assert!(err.contains("dirty=true"), "{err}");
 
     let err = side("rev=abcd").unwrap_err().to_string();
     assert!(err.contains("fits 2 commits"), "{err}");

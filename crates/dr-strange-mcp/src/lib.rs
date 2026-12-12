@@ -4121,8 +4121,10 @@ impl DrStrange {
         a real change in an agent from the model's own jitter. Each side (`a`, \
         `vs`) is `key=value` filters over run properties joined by `,` — \
         `model=…`, `session=…`, `source=…`, `since=`/`until=` on the start \
-        time, `rev=` the agent's commit (a sha, or a branch, tag or `HEAD~n` \
-        the repository's history resolves); empty is every run. Reports each check's pass rate per side with \
+        time, `rev=` the commit the agent's code was exactly and `base=` the \
+        one it was made on, uncommitted changes included (each a sha, or a \
+        branch, tag or `HEAD~n` the repository's history resolves), \
+        `dirty=true` the runs made on uncommitted code; empty is every run. Reports each check's pass rate per side with \
         Fisher's exact test and, when undecided, about how many runs would \
         decide it; the step-signature trajectories each side took, tested per \
         trajectory; and model calls and tokens with a bootstrap interval of the \

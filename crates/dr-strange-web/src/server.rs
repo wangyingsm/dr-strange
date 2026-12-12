@@ -333,7 +333,10 @@ pub(crate) type Relay = ();
 
 #[cfg(feature = "replay")]
 fn relay(opts: &ServeOptions) -> anyhow::Result<Relay> {
-    crate::replay::Relay::new(opts.replay.clone())
+    crate::replay::Relay::new(crate::replay::ReplayOptions {
+        source_root: opts.source_root.clone(),
+        ..opts.replay.clone()
+    })
 }
 
 #[cfg(not(feature = "replay"))]

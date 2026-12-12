@@ -21,6 +21,7 @@ use crate::fold::{
     self, Batch, ENDS, NEXT, OF, RUN, RunsPlane, Source, answer, int, opt, props, s, usage,
 };
 use crate::noise::Noise;
+use crate::rev::{Stamp, Stamper};
 use crate::runs;
 use crate::sig::Signatures;
 use crate::wire::{Request, Response, Usage};
@@ -143,8 +144,8 @@ pub struct Recorder<'a> {
     pub signatures: &'a Signatures,
     /// The fingerprint of the normalisation rules the call was read under.
     pub rules: Option<&'a str>,
-    /// The agent's commit, kept on a run from its first call.
-    pub rev: Option<&'a str>,
+    /// Where the agent's code stood, read once at a run's first call.
+    pub stamp: &'a Stamper,
 }
 
 /// What one call did to the plane.
@@ -383,12 +384,17 @@ impl Summary<'_> {
         if let Some(sig_rules) = self.rec.signatures.fingerprint() {
             p.extend(props([("sig_rules", s(&sig_rules))]));
         }
-        let rev = before
-            .map(|r| runs::text(r, "rev"))
-            .filter(|r| !r.is_empty())
-            .or_else(|| self.rec.rev.map(str::to_string));
-        if let Some(rev) = rev {
-            p.extend(props([("rev", s(&rev))]));
+        let stamp = match before {
+            Some(run) => Stamp::kept(run),
+            None => self
+                .rec
+                .stamp
+                .read()
+                .map(|s| s.entries())
+                .unwrap_or_default(),
+        };
+        for (key, value) in stamp {
+            p.extend(props([(key, s(&value))]));
         }
         p
     }
@@ -518,7 +524,7 @@ mod tests {
             declared,
             signatures: Signatures::none_ref(),
             rules: None,
-            rev: None,
+            stamp: &Stamper::NONE,
         };
         let raw = raw.to_string();
         let call = Call {

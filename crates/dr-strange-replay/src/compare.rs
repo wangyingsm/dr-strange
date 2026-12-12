@@ -29,9 +29,10 @@ const STEP_CHARS: usize = 80;
 const SEED: u64 = 0x5eed;
 
 /// One side of a comparison: `key=value` filters over `Run` properties, joined
-/// by `,`; `since=`/`until=` bound `started`, and `rev=` names the agent's
-/// commit as the history resolves it ([`Selector::resolved`]). Empty selects
-/// every run.
+/// by `,`; `since=`/`until=` bound `started`; `rev=` names the commit a run's
+/// code was exactly, and `base=` the one it was made on, uncommitted changes
+/// included, each as the history resolves it ([`Selector::resolved`]);
+/// `dirty=true` keeps the runs made on uncommitted code. Empty selects every run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selector {
     written: String,
@@ -44,6 +45,8 @@ enum Filter {
     Since(String),
     Until(String),
     Rev(String),
+    Base(String),
+    Dirty(bool),
 }
 
 impl Selector {
@@ -61,6 +64,16 @@ impl Selector {
                 "since" => Filter::Since(value),
                 "until" => Filter::Until(value),
                 "rev" => Filter::Rev(value),
+                "base" => Filter::Base(value),
+                "dirty" => Filter::Dirty(match value.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(Error::Selector(format!(
+                            "`dirty={value}` in `{written}`: write `dirty=true` or `dirty=false`"
+                        )));
+                    }
+                }),
                 _ => Filter::Is(key.to_string(), value),
             });
         }
@@ -80,14 +93,18 @@ impl Selector {
             Filter::Since(at) => text(run, "started") >= *at,
             Filter::Until(at) => text(run, "started") < *at,
             Filter::Rev(sha) => text(run, "rev").starts_with(sha.as_str()),
+            Filter::Base(sha) => text(run, "base").starts_with(sha.as_str()),
+            Filter::Dirty(dirty) => {
+                *dirty == (text(run, "rev").is_empty() && !text(run, "base").is_empty())
+            }
         })
     }
 
-    /// The selector with each `rev=` resolved to the commit it names in the
+    /// The selector with each `rev=` and `base=` resolved to the commit it names in the
     /// history beside `plane`.
     pub fn resolved(mut self, db: &Database, plane: &RunsPlane) -> Result<Self> {
         for filter in &mut self.filters {
-            if let Filter::Rev(written) = filter {
+            if let Filter::Rev(written) | Filter::Base(written) = filter {
                 *written = crate::rev::resolve(db, plane, written)?;
             }
         }
