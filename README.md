@@ -102,6 +102,21 @@ trip. See [For coding agents](#for-coding-agents).
 For applications built around a knowledge graph, a GraphRAG pipeline, or an
 agent's long-term memory, Dr Strange aims to be the single store for all of it.
 
+## Replaying agent runs
+
+A change to a coding agent — a prompt, a tool, a model — is usually judged by
+running it once and reading the result, and one run cannot tell a regression
+from the model's jitter. `drsg replay` records every run of an agent into a
+plane as one conversation tree per task: runs that said the same thing share
+nodes, the tree forks where they first differ, and each run is stamped with the
+commit it ran on. Point the agent's base URL at `drsg serve`
+(`…/replay/<plane>/record/anthropic`) and its calls are recorded as they are
+answered; change `record` to `replay` or `strict` and the recording answers
+instead, MCP tool results included, so a test shows the agent still takes a
+recorded path. `drsg replay compare` then sets two groups of runs side by side,
+by model or by commit, with the statistics that say whether a difference is
+real. See the [Coding Agent chapter](https://wangyingsm.github.io/dr-strange/en/book/coding-agent.html).
+
 ## Web UI screenshots
 
 `drsg serve` ships a browser console. More of it in the [Web UI
@@ -119,6 +134,9 @@ chapter](https://wangyingsm.github.io/dr-strange/en/book/web-ui.html).
   <tr>
     <td width="50%"><a href="screenshots/06.png"><img src="screenshots/06.png" width="100%" alt="Ask — a natural-language question turned into a plan and plotted"></a><br><sub><b>Ask</b> — a plain-language question turned into a read-only plan, shown and then run</sub></td>
     <td width="50%"><a href="screenshots/07.png"><img src="screenshots/07.png" width="100%" alt="Time-travel — the graph as of an earlier commit"></a><br><sub><b>Time-travel</b> — the same plane as of an earlier commit, on a slider over its history</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><a href="screenshots/10.png"><img src="screenshots/10.png" width="50%" alt="Runs — five recorded runs of one task drawn as one tree"></a><br><sub><b>Runs</b> — five runs of one task as one tree: the turns they share once, a fork where their tool calls first differ, and the runs that took each branch</sub></td>
   </tr>
 </table>
 

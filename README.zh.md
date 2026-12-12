@@ -96,6 +96,17 @@ JSON-RPC 2.0 接口、浏览器控制台以及 WebSocket 变更流，并配有�
 对于围绕知识图谱、GraphRAG 流水线或智能体长期记忆构建的应用，Dr Strange 力求成为
 承载这一切的单一存储。
 
+## 回放智能体运行
+
+对编码智能体的一次改动——提示词、工具或模型——通常靠跑一次、读一读结果来评判，而
+单次运行分不清是退化还是模型本身的抖动。`drsg replay` 把智能体的每次运行录入一个平面，
+每个任务一棵对话树：说了同样内容的运行共享节点，在首次出现差异处分叉，每次运行都标记
+它所基于的提交。把智能体的 base URL 指向 `drsg serve`
+（`…/replay/<plane>/record/anthropic`），它的调用便在得到回答时被录制；把 `record`
+换成 `replay` 或 `strict`，就改由录制来回答，MCP 工具结果也一样，测试由此证明智能体
+仍走在已录制的路径上。`drsg replay compare` 再把两组运行——按模型或按提交——并排比较，
+用统计检验说明差异是否真实。参见[编码智能体一章](https://wangyingsm.github.io/dr-strange/zh/book/coding-agent.html)。
+
 ## Web UI 截图
 
 `drsg serve` 附带一个浏览器控制台。更多内容见 [Web 界面
@@ -113,6 +124,9 @@ JSON-RPC 2.0 接口、浏览器控制台以及 WebSocket 变更流，并配有�
   <tr>
     <td width="50%"><a href="screenshots/06.png"><img src="screenshots/06.png" width="100%" alt="Ask —— 自然语言问题转为计划并绘出结果"></a><br><sub><b>Ask</b> —— 一个自然语言问题被转成只读计划，先展示、再执行</sub></td>
     <td width="50%"><a href="screenshots/07.png"><img src="screenshots/07.png" width="100%" alt="Time-travel —— 图在较早某次提交时的样子"></a><br><sub><b>时间旅行</b> —— 同一个平面在较早某次提交时的样子，由一条覆盖其历史的滑块控制</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><a href="screenshots/10.png"><img src="screenshots/10.png" width="50%" alt="Runs —— 同一任务的五次录制运行画成一棵树"></a><br><sub><b>Runs</b> —— 同一任务的五次运行画成一棵树：共享的轮次只画一次，工具调用首次不同处分叉，并标出走每条分支的运行</sub></td>
   </tr>
 </table>
 
