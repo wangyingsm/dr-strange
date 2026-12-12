@@ -122,8 +122,8 @@ UTF-8），**401** 表示令牌有误，**422** 表示存储方面的原因（�
 ### `/replay/{plane}/{policy}/{format}/…`
 
 中继并录制一次模型 API 调用（[第 10 章](./coding-agent.md)）。路径的其余部分即提供方
-自己的路径：智能体的 base URL 止于 `{format}`，取值为 `anthropic`、`openai` 或
-`gemini`；`{policy}` 为 `record`、`replay`、`strict` 或 `pin:<run>`。查询串与一组固定
+自己的路径：智能体的 base URL 止于 `{format}`，取值为 `anthropic`、`openai`（Chat
+Completions）、`responses`（OpenAI Responses）或 `gemini`；`{policy}` 为 `record`、`replay`、`strict` 或 `pin:<run>`。查询串与一组固定
 的请求头——提供方的密钥与版本请求头、`content-type`、`accept`、`user-agent`——会发往
 `[replay.upstream]` 指定的提供方；返回的是 `content-type`、`request-id`、
 `x-request-id` 与 `retry-after`，另加 `x-drsg-served`（`live` 或 `replay`），以及

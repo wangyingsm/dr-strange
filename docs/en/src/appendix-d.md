@@ -143,7 +143,8 @@ Kubernetes, GitHub, GitLab, Jenkins and a pipeline's own records.
 
 A model API relayed and recorded ([Chapter 10](./coding-agent.md)). The rest of
 the path is the provider's own: an agent's base URL ends at `{format}`, which is
-`anthropic`, `openai` or `gemini`, and `{policy}` is `record`, `replay`,
+`anthropic`, `openai` (Chat Completions), `responses` (OpenAI Responses) or
+`gemini`, and `{policy}` is `record`, `replay`,
 `strict` or `pin:<run>`. The query string and a fixed set of headers — the
 provider's key and version headers, `content-type`, `accept`, `user-agent` —
 go to the provider named in `[replay.upstream]`; `content-type`,
