@@ -1208,6 +1208,10 @@ async fn a_tool_result_is_recorded_under_the_answer_then_served_by_a_replay() {
         "as recorded"
     );
     assert_eq!(served["result"]["_meta"]["drsg"]["derived"], false);
+    assert!(
+        served["recorded"].get("_meta").is_none(),
+        "kept as recorded"
+    );
 
     post(&client, &route("strict"), &chat("read a")).await;
     let other = json!({"op": "call", "tool": "read", "arguments": {"path": "b"}});

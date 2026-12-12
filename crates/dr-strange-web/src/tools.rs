@@ -5,8 +5,10 @@
 //!
 //! - `{"op": "call", "tool", "args"}` — what to do with a call, under the
 //!   policy of the answer the plane's agent last got: `serve` a recorded
-//!   result, `forward` it to the real server (with a `ticket` to record the
-//!   result under), or `refuse` it. A `strict` replay never forwards.
+//!   result (`result` stamped with where it came from for an MCP client,
+//!   `recorded` exactly as kept), `forward` it to the real server (with a
+//!   `ticket` to record the result under), or `refuse` it. A `strict` replay
+//!   never forwards.
 //! - `{"op": "result", "ticket", "tool", "args", "result"}` — the real
 //!   server's result, kept under the answer the ticket names.
 //! - `{"op": "server", "initialize", "tools"}` — the server's handshake, kept.
@@ -143,6 +145,7 @@ pub(crate) fn decide(
     };
     match find(at)? {
         Some(hit) => {
+            let recorded = hit.result.clone();
             let mut result = hit.result;
             if let Some(obj) = result.as_object_mut() {
                 obj.insert(
@@ -150,7 +153,10 @@ pub(crate) fn decide(
                     json!({"drsg": {"replayed_from": hit.run, "derived": hit.derived}}),
                 );
             }
-            Ok(json!({"action": "serve", "result": result, "run": hit.run, "derived": hit.derived}))
+            Ok(
+                json!({"action": "serve", "result": result, "recorded": recorded,
+                "run": hit.run, "derived": hit.derived}),
+            )
         }
         None if last.policy == Policy::Strict => Ok(json!({
             "action": "refuse",
