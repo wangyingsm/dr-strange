@@ -306,6 +306,7 @@ pub fn build_provider(
         // surfaces gave no way to follow.
         .or_else(|| looks_like_url(provider).then(|| provider.to_string()))
         .ok_or_else(|| anyhow!("unknown provider '{provider}'; give a base URL instead"))?;
+    let optional = key_env.is_none() && p.is_some_and(|p| p.key_optional);
     let key_env = key_env.or_else(|| p.map(|p| p.key_env)).unwrap_or("");
     // A missing key is not an error *here* — providers are built eagerly for
     // runs that may never call them (`--no-embed`, dry runs). It is recorded,
@@ -316,6 +317,7 @@ pub fn build_provider(
     } else {
         match std::env::var(key_env) {
             Ok(k) if !k.trim().is_empty() => (k, None),
+            _ if optional => (String::new(), None),
             _ => (String::new(), Some(key_env.to_string())),
         }
     };
@@ -907,6 +909,25 @@ mod tests {
         assert!(
             msg.contains("DRSG_TEST_KEY_THAT_IS_NEVER_SET") && msg.contains("not set"),
             "{msg}"
+        );
+    }
+
+    #[test]
+    fn ollama_needs_no_key_unless_one_is_named() {
+        let p = build_provider("ollama", Some("m"), None, None, false).unwrap();
+        assert_eq!(p.missing_key_env, None, "the preset's key is optional");
+        let named = build_provider(
+            "ollama",
+            Some("m"),
+            None,
+            Some("DRSG_TEST_KEY_THAT_IS_NEVER_SET"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            named.missing_key_env.as_deref(),
+            Some("DRSG_TEST_KEY_THAT_IS_NEVER_SET"),
+            "a key the caller names is required"
         );
     }
 

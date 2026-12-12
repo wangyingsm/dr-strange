@@ -12,6 +12,8 @@
 pub struct ProviderPreset {
     pub base_url: &'static str,
     pub key_env: &'static str,
+    /// Whether a request may go out with no key when `key_env` is unset.
+    pub key_optional: bool,
     pub chat_model: &'static str,
     /// Empty when the provider has no embeddings endpoint (e.g. DeepSeek).
     pub embed_model: &'static str,
@@ -25,6 +27,7 @@ pub fn preset(name: &str) -> Option<ProviderPreset> {
         "openai" => ProviderPreset {
             base_url: "https://api.openai.com/v1",
             key_env: "OPENAI_API_KEY",
+            key_optional: false,
             chat_model: "gpt-4o-mini",
             embed_model: "text-embedding-3-small",
             embed_batch: 256,
@@ -34,6 +37,7 @@ pub fn preset(name: &str) -> Option<ProviderPreset> {
         "deepseek" => ProviderPreset {
             base_url: "https://api.deepseek.com",
             key_env: "DEEPSEEK_API_KEY",
+            key_optional: false,
             chat_model: "deepseek-chat",
             embed_model: "",
             embed_batch: 0,
@@ -43,14 +47,16 @@ pub fn preset(name: &str) -> Option<ProviderPreset> {
         "qwen" => ProviderPreset {
             base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
             key_env: "DASHSCOPE_API_KEY",
+            key_optional: false,
             chat_model: "qwen-plus",
             embed_model: "text-embedding-v4",
             embed_batch: 10, // DashScope caps embedding batches
         },
-        // Local OpenAI-compatible server (Ollama). No key needed.
+        // Local OpenAI-compatible server (Ollama). A key is sent only if set.
         "ollama" => ProviderPreset {
             base_url: "http://localhost:11434/v1",
             key_env: "OLLAMA_API_KEY",
+            key_optional: true,
             chat_model: "llama3.1",
             embed_model: "nomic-embed-text",
             embed_batch: 64,
