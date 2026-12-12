@@ -34,7 +34,11 @@ server=$!
 # Wait for the server to exit before removing its directory: it saves its index
 # sidecars while shutting down, and a file landing in a directory `rm -rf` has
 # just emptied fails the whole removal with ENOTEMPTY.
-trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+replay_pids=""
+# shellcheck disable=SC2086
+trap 'kill "$server" $replay_pids 2>/dev/null || true; wait "$server" $replay_pids 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# shellcheck source=../c/test/replay_server.sh
+source "$zig_dir/../c/test/replay_server.sh"
 
 for _ in $(seq 1 100); do
     if python3 -c "import socket,sys; s=socket.socket(); sys.exit(0 if s.connect_ex(('127.0.0.1',$port))==0 else 1)"; then

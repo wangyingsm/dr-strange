@@ -16,7 +16,7 @@ fn wireC(mod: *std.Build.Module, b: *std.Build) void {
     mod.addSystemIncludePath(.{ .cwd_relative = jsonc_inc });
     mod.addCSourceFiles(.{
         .root = b.path("../c"),
-        .files = &.{ "src/drsg.c", "src/drsg_generated.c" },
+        .files = &.{ "src/drsg.c", "src/drsg_generated.c", "src/drsg_replay.c" },
         .flags = &.{"-std=gnu11"},
     });
     mod.linkSystemLibrary("json-c", .{ .use_pkg_config = .force });
