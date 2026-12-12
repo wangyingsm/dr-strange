@@ -239,6 +239,47 @@ async fn a_call_is_recorded_then_replayed_without_reaching_the_provider() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_live_run_keeps_the_commit_its_code_plane_was_synced_to_when_it_began() {
+    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": "four"}}]});
+    let (upstream, _seen) = stub(answer);
+    let (base, db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let synced = |sha: &str| {
+        let mut props = dr_strange_core::Properties::new();
+        props.insert(
+            "synced_commit".into(),
+            dr_strange_core::PropDesc::new(PropValue::Str(sha.into())),
+        );
+        props
+    };
+    let code = db.create_plane("demo", synced("aaaa")).unwrap();
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    post(&client, &url, &chat("2+2?")).await;
+    code.set_properties(synced("bbbb")).unwrap();
+    let mut next = chat("2+2?");
+    next["messages"].as_array_mut().unwrap().extend([
+        json!({"role": "assistant", "content": "four"}),
+        json!({"role": "user", "content": "sure?"}),
+    ]);
+    post(&client, &url, &next).await;
+    let runs = db
+        .plane("demo_runs")
+        .unwrap()
+        .query()
+        .scan_label("Run")
+        .nodes()
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].properties.get("rev").map(|p| &p.value),
+        Some(&PropValue::Str("aaaa".into())),
+        "a run is at the commit it began at"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_declared_name_labels_the_runs_that_follow_until_it_is_cleared() {
     let (upstream, _) = stub(
         json!({"id": "msg_1", "type": "message", "role": "assistant",

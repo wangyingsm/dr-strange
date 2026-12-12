@@ -994,6 +994,10 @@ enum ReplayCmd {
         /// What wrote it.
         #[arg(long, value_enum)]
         from: RunFormatArg,
+        /// The agent's commit the runs were made at: a sha, or a branch, tag
+        /// or `HEAD~n` the repository's history plane resolves.
+        #[arg(long)]
+        rev: Option<String>,
         /// The code plane whose runs plane to write. Defaults to `startup`,
         /// which is empty on a normal install — name the plane this tree was
         /// digested into.
@@ -2365,6 +2369,7 @@ fn run_replay(
         ReplayCmd::Import {
             path,
             from,
+            rev,
             plane,
             apply,
         } => {
@@ -2372,6 +2377,7 @@ fn run_replay(
                 path,
                 format: from.into(),
                 config: cfg.replay.clone(),
+                rev,
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }

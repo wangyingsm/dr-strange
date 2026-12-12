@@ -171,12 +171,14 @@ fn take(
                 .iter()
                 .map(|r| format!("{}: {}", r.id, r.reason)),
         );
+        let rev = dr_strange_replay::rev::agent_rev(&db, &runs);
         let recorder = Recorder {
             plane: &runs,
             source: *source,
             declared: declared.as_deref(),
             signatures: &signatures,
             rules: rules.as_deref(),
+            rev: rev.as_deref(),
         };
         for call in &taken.calls {
             let appended = live::append(

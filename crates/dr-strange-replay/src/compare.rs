@@ -8,12 +8,12 @@
 use std::collections::BTreeMap;
 
 use ahash::AHashMap;
-use dr_strange_core::{Dir, NodeRecord, PlaneHandle, PropValue};
+use dr_strange_core::{Database, Dir, NodeRecord, PlaneHandle, PropValue};
 
 use crate::checks::CHECKS;
 use crate::diverge::{Resolved, candidates, resolve};
 use crate::error::{Error, Result};
-use crate::fold::OF;
+use crate::fold::{OF, RunsPlane};
 use crate::path::Paths;
 use crate::runs::{headline, int, text};
 use crate::sig::ANSWER;
@@ -29,7 +29,9 @@ const STEP_CHARS: usize = 80;
 const SEED: u64 = 0x5eed;
 
 /// One side of a comparison: `key=value` filters over `Run` properties, joined
-/// by `,`; `since=`/`until=` bound `started`. Empty selects every run.
+/// by `,`; `since=`/`until=` bound `started`, and `rev=` names the agent's
+/// commit as the history resolves it ([`Selector::resolved`]). Empty selects
+/// every run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selector {
     written: String,
@@ -41,6 +43,7 @@ enum Filter {
     Is(String, String),
     Since(String),
     Until(String),
+    Rev(String),
 }
 
 impl Selector {
@@ -57,6 +60,7 @@ impl Selector {
             filters.push(match key {
                 "since" => Filter::Since(value),
                 "until" => Filter::Until(value),
+                "rev" => Filter::Rev(value),
                 _ => Filter::Is(key.to_string(), value),
             });
         }
@@ -75,7 +79,19 @@ impl Selector {
             },
             Filter::Since(at) => text(run, "started") >= *at,
             Filter::Until(at) => text(run, "started") < *at,
+            Filter::Rev(sha) => text(run, "rev").starts_with(sha.as_str()),
         })
+    }
+
+    /// The selector with each `rev=` resolved to the commit it names in the
+    /// history beside `plane`.
+    pub fn resolved(mut self, db: &Database, plane: &RunsPlane) -> Result<Self> {
+        for filter in &mut self.filters {
+            if let Filter::Rev(written) = filter {
+                *written = crate::rev::resolve(db, plane, written)?;
+            }
+        }
+        Ok(self)
     }
 
     fn label(&self) -> &str {

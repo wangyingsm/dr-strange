@@ -66,6 +66,11 @@ impl RunsPlane {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The code plane it sits beside.
+    pub fn code(&self) -> &str {
+        self.0.strip_suffix("_runs").unwrap_or(&self.0)
+    }
 }
 
 /// Where a run was recorded from (`claude-code`, …).
@@ -101,6 +106,8 @@ pub struct Import<'a> {
     pub export: &'a Export,
     /// The `[replay.signature]` rules each answer's `sig` is taken under.
     pub signatures: &'a Signatures,
+    /// The agent's commit the runs were made at, when it is known.
+    pub rev: Option<&'a str>,
 }
 
 impl<'a> Import<'a> {
@@ -110,6 +117,7 @@ impl<'a> Import<'a> {
             source,
             export,
             signatures: Signatures::none_ref(),
+            rev: None,
         }
     }
 }
@@ -380,6 +388,9 @@ impl Batch {
         }
         if let Some(sig_rules) = import.signatures.fingerprint() {
             summary.extend(props([("sig_rules", s(&sig_rules))]));
+        }
+        if let Some(rev) = import.rev {
+            summary.extend(props([("rev", s(rev))]));
         }
         self.node(run, RUN, summary);
         self.edge(run, &task, OF, Properties::new());

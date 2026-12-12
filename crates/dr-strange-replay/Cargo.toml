@@ -11,7 +11,7 @@ homepage.workspace = true
 
 [dependencies]
 ahash = { workspace = true }
-dr-strange-core = { workspace = true }
+dr-strange-core = { workspace = true, features = ["json"] }
 prost = "0.14"
 regex = "1"
 serde = { version = "1", features = ["derive"] }

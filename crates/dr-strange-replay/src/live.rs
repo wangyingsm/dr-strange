@@ -143,6 +143,8 @@ pub struct Recorder<'a> {
     pub signatures: &'a Signatures,
     /// The fingerprint of the normalisation rules the call was read under.
     pub rules: Option<&'a str>,
+    /// The agent's commit, kept on a run from its first call.
+    pub rev: Option<&'a str>,
 }
 
 /// What one call did to the plane.
@@ -381,6 +383,13 @@ impl Summary<'_> {
         if let Some(sig_rules) = self.rec.signatures.fingerprint() {
             p.extend(props([("sig_rules", s(&sig_rules))]));
         }
+        let rev = before
+            .map(|r| runs::text(r, "rev"))
+            .filter(|r| !r.is_empty())
+            .or_else(|| self.rec.rev.map(str::to_string));
+        if let Some(rev) = rev {
+            p.extend(props([("rev", s(&rev))]));
+        }
         p
     }
 }
@@ -509,6 +518,7 @@ mod tests {
             declared,
             signatures: Signatures::none_ref(),
             rules: None,
+            rev: None,
         };
         let raw = raw.to_string();
         let call = Call {

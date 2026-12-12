@@ -28,6 +28,7 @@ pub mod otlp;
 mod path;
 pub mod pi;
 pub mod responses;
+pub mod rev;
 pub mod runs;
 pub mod sig;
 pub mod sse;

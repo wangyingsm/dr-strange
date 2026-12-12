@@ -602,12 +602,14 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
         let signatures = Signatures::new(state.relay.options.config.signature.clone());
         let declared = state.relay.declared(&r.route);
         let rules = r.noise.fingerprint();
+        let rev = dr_strange_replay::rev::agent_rev(&r.db, &r.plane);
         let recorder = Recorder {
             plane: &r.plane,
             source: Source::PROXY,
             declared: declared.as_deref(),
             signatures: &signatures,
             rules: rules.as_deref(),
+            rev: rev.as_deref(),
         };
         let at = dr_strange_core::time::epoch_ms_to_rfc3339(now_ms());
         let request_id = r.format.response_id(&body).unwrap_or_default();

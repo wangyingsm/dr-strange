@@ -4748,6 +4748,8 @@ pub struct RunImport {
     pub format: RunFormat,
     /// The `[replay]` section it is read under.
     pub config: dr_strange_replay::config::Config,
+    /// The agent's commit the runs were made at, as the history resolves it.
+    pub rev: Option<String>,
 }
 
 /// Import recorded agent runs into `<code_plane>_runs` (ROADMAP §19).
@@ -4800,10 +4802,15 @@ pub fn replay_import(
         fold::Mode::Preview
     };
     let signatures = Signatures::new(import.config.signature.clone());
+    let rev = match &import.rev {
+        Some(written) => Some(dr_strange_replay::rev::resolve(db, &plane, written)?),
+        None => None,
+    };
     let import = fold::Import {
         source,
         export: &export,
         signatures: &signatures,
+        rev: rev.as_deref(),
     };
     let folded = fold::fold(db, &plane, &import, mode)?;
     out.write_all(folded.render(&plane, &export.skipped).as_bytes())?;
@@ -4855,8 +4862,10 @@ pub fn replay_compare(
     out: &mut dyn Write,
 ) -> Result<()> {
     use dr_strange_replay::compare::{Selector, compare};
-    let (a, b) = (Selector::parse(sides.a)?, Selector::parse(sides.vs)?);
-    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    let runs = dr_strange_replay::fold::RunsPlane::named(plane);
+    let a = Selector::parse(sides.a)?.resolved(db, &runs)?;
+    let b = Selector::parse(sides.vs)?.resolved(db, &runs)?;
+    let plane = runs.open(db)?;
     out.write_all(compare(&plane, &a, &b, task)?.as_bytes())?;
     Ok(())
 }
@@ -5524,6 +5533,7 @@ mod tests {
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
             config: Default::default(),
+            rev: None,
         };
         cap(|o| replay_import(&db, &import, "code", true, o));
         let run = db
@@ -5558,6 +5568,7 @@ mod tests {
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
             config: Default::default(),
+            rev: None,
         };
         let dry = cap(|o| replay_import(&db, &import, "code", false, o));
         assert!(
@@ -5613,6 +5624,7 @@ mod tests {
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
             config: south("(?i)south"),
+            rev: None,
         };
         let dry = cap(|o| replay_import(&db, &import, "code", false, o));
         assert!(!dry.contains("judged"), "a dry run judges nothing: {dry}");
@@ -5650,6 +5662,7 @@ mod tests {
             path: PathBuf::from("/nonexistent/export"),
             format: RunFormat::ClaudeCode,
             config,
+            rev: None,
         };
         let db = Database::in_memory().unwrap();
         let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
@@ -5670,6 +5683,7 @@ mod tests {
                 path: PathBuf::from("/nonexistent/export"),
                 format,
                 config: Default::default(),
+                rev: None,
             };
             let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
             assert!(err.to_string().contains("/nonexistent/export"), "{err}");
@@ -5694,6 +5708,7 @@ mod tests {
                 .join("../dr-strange-replay/tests/fixtures/claude-code"),
             format: RunFormat::ClaudeCode,
             config,
+            rev: None,
         };
         let err = replay_import(&db, &import, "code", true, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("`(`"), "{err}");

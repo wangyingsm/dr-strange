@@ -353,6 +353,7 @@ mod tests {
                 declared: Some(run),
                 signatures: Signatures::none_ref(),
                 rules: None,
+                rev: None,
             },
             &Call {
                 format: Format::OpenAi,

@@ -2518,8 +2518,10 @@ fn forget_logic(db: &Database, req: ForgetReq) -> AnyResult<Value> {
 /// `compare`: two sets of runs against each other.
 fn compare_logic(db: &Database, req: CompareReq) -> AnyResult<Value> {
     use dr_strange_replay::compare::{Selector, compare};
-    let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
-    let (a, b) = (Selector::parse(&req.a)?, Selector::parse(&req.vs)?);
+    let runs = dr_strange_replay::fold::RunsPlane::named(&req.plane);
+    let plane = runs.open(db)?;
+    let a = Selector::parse(&req.a)?.resolved(db, &runs)?;
+    let b = Selector::parse(&req.vs)?.resolved(db, &runs)?;
     Ok(Value::String(compare(&plane, &a, &b, req.task.as_deref())?))
 }
 
@@ -4119,7 +4121,8 @@ impl DrStrange {
         a real change in an agent from the model's own jitter. Each side (`a`, \
         `vs`) is `key=value` filters over run properties joined by `,` — \
         `model=…`, `session=…`, `source=…`, `since=`/`until=` on the start \
-        time; empty is every run. Reports each check's pass rate per side with \
+        time, `rev=` the agent's commit (a sha, or a branch, tag or `HEAD~n` \
+        the repository's history resolves); empty is every run. Reports each check's pass rate per side with \
         Fisher's exact test and, when undecided, about how many runs would \
         decide it; the step-signature trajectories each side took, tested per \
         trajectory; and model calls and tokens with a bootstrap interval of the \

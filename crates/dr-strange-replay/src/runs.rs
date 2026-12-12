@@ -97,10 +97,14 @@ fn line(run: &Run) -> String {
     let p = |k| text(&run.node, k);
     let changed = int(&run.node, "env_changes");
     format!(
-        "  {} {} {} · {} call(s) · {} · tokens in {} out {} cache read {} write {}{}\n",
+        "  {} {} {}{} · {} call(s) · {} · tokens in {} out {} cache read {} write {}{}\n",
         run.key,
         p("source"),
         p("started"),
+        match p("rev") {
+            rev if rev.is_empty() => String::new(),
+            rev => format!(" @ {}", &rev[..rev.len().min(12)]),
+        },
         int(&run.node, "calls"),
         p("model"),
         int(&run.node, "input_tokens"),
