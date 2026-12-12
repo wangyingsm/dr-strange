@@ -704,6 +704,12 @@ mod tests {
         assert!(judged.render(&plane).contains("3 model call(s) needed"));
         let run = plane.open(&db).unwrap();
         assert!(calibrations(&run).unwrap().is_empty(), "nothing written");
+
+        let passes = || models("right", scripted(&["PASS", "PASS", "PASS"]));
+        judge(&db, &plane, &judges, &passes(), Mode::Apply).unwrap();
+        let after = judge(&db, &plane, &judges, &passes(), Mode::Preview).unwrap();
+        assert_eq!((after.wanted, after.asked), (0, 0), "the cache is read");
+        assert_eq!(after.reports[0].judged, 3);
     }
 
     #[test]

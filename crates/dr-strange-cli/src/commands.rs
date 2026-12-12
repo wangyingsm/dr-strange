@@ -4892,7 +4892,7 @@ impl dr_strange_replay::judge::Model for ChatJudge {
 }
 
 /// Puts every run to every `[[replay.judge]]`: a preview tallies the cache and
-/// asks nothing; apply builds each judge's model and asks for what is missing.
+/// asks nothing; apply asks each judge's model for what is missing.
 #[cfg(feature = "replay")]
 pub fn replay_judge(
     db: &Database,
@@ -4903,28 +4903,28 @@ pub fn replay_judge(
 ) -> Result<()> {
     use dr_strange_replay::judge::Model;
     let mut models: ahash::AHashMap<String, Box<dyn Model>> = ahash::AHashMap::new();
-    if apply {
-        for rule in &config.judge {
-            let provider = dr_strange_llm::build_provider(
-                rule.provider.as_deref().unwrap_or("openai"),
-                rule.model.as_deref(),
-                None,
-                None,
-                false,
-            )?;
-            models.insert(rule.name.clone(), Box::new(ChatJudge(provider)));
-        }
+    for rule in &config.judge {
+        // Built even for a preview: the cache is keyed by the model's name, and building asks nothing.
+        let provider = dr_strange_llm::build_provider(
+            rule.provider.as_deref().unwrap_or("openai"),
+            rule.model.as_deref(),
+            None,
+            None,
+            false,
+        )?;
+        models.insert(rule.name.clone(), Box::new(ChatJudge(provider)));
     }
-    replay_judge_with(db, plane, config, &models, out)
+    replay_judge_with(db, plane, config, &models, apply, out)
 }
 
-/// [`replay_judge`] with the models given: none is a preview.
+/// [`replay_judge`] with the models given.
 #[cfg(feature = "replay")]
 fn replay_judge_with(
     db: &Database,
     plane: &str,
     config: &dr_strange_replay::config::Config,
     models: &ahash::AHashMap<String, Box<dyn dr_strange_replay::judge::Model>>,
+    apply: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
     use dr_strange_replay::{fold, judge};
@@ -4934,10 +4934,10 @@ fn replay_judge_with(
         return Ok(());
     }
     let plane = fold::RunsPlane::named(plane);
-    let mode = if models.is_empty() {
-        fold::Mode::Preview
-    } else {
+    let mode = if apply {
         fold::Mode::Apply
+    } else {
+        fold::Mode::Preview
     };
     let judged = judge::judge(db, &plane, &judges, models, mode)?;
     out.write_all(judged.render(&plane).as_bytes())?;
@@ -5825,13 +5825,19 @@ mod tests {
 
         let models: ahash::AHashMap<String, Box<dyn Model>> =
             ahash::AHashMap::from_iter([("right".to_string(), Box::new(Fails) as Box<dyn Model>)]);
-        let applied = cap(|o| replay_judge_with(&db, "code", &config, &models, o));
+        let applied = cap(|o| replay_judge_with(&db, "code", &config, &models, true, o));
         assert!(applied.contains("right: 0/3 passed"), "{applied}");
         assert!(
             applied.contains("uncalibrated against south: agreed on 0/3"),
             "{applied}"
         );
         assert!(applied.contains("3 model call(s) made"), "{applied}");
+        let cached = cap(|o| replay_judge_with(&db, "code", &config, &models, false, o));
+        assert!(cached.contains("right: 0/3 passed"), "{cached}");
+        assert!(
+            !cached.contains("needed"),
+            "a preview reads the cache: {cached}"
+        );
 
         let clash = Config {
             judge: vec![JudgeRule {
