@@ -35,6 +35,7 @@ pub mod sse;
 pub mod stamp;
 pub mod stats;
 pub mod thread;
+pub mod tools;
 pub mod wire;
 
 pub use error::{Error, Result};
