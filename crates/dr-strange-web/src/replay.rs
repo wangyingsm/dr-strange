@@ -168,6 +168,45 @@ const FORWARDED: &[&str] = &[
 /// Response headers a client may act on; nothing else is relayed back.
 const RETURNED: &[&str] = &["content-type", "request-id", "x-request-id", "retry-after"];
 
+/// How long the tool route may take to answer one op.
+const TOOL_OP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Sends one op to the tool route of the drsg at `base`, which must be on
+/// this machine: the route answers loopback only, and nothing is proxied.
+pub fn tool_op(base: &str, plane: &str, server: &str, op: &Value) -> Result<Value, String> {
+    let url = format!(
+        "{}/replay/{plane}/tool/{server}",
+        base.trim_end_matches('/')
+    );
+    let parsed = url::Url::parse(&url).map_err(|e| format!("{url} is not a url: {e}"))?;
+    if !parsed.host_str().is_some_and(is_loopback_host) {
+        return Err(format!(
+            "{base} is not on this machine; the tool route answers loopback only"
+        ));
+    }
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_global(Some(TOOL_OP_TIMEOUT))
+        .http_status_as_error(false)
+        .build();
+    let mut reply = ureq::Agent::new_with_config(config)
+        .post(parsed.as_str())
+        .send_json(op)
+        .map_err(|e| format!("{url}: {e}"))?;
+    let status = reply.status();
+    let text = reply
+        .body_mut()
+        .with_config()
+        .limit(MAX_ANSWER)
+        .read_to_string()
+        .map_err(|e| format!("reading what {url} answered: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("{url} answered HTTP {status}: {text}"));
+    }
+    serde_json::from_str(&text)
+        .map_err(|_| format!("{url} answered {} bytes that are not json", text.len()))
+}
+
 /// The replay routes.
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()

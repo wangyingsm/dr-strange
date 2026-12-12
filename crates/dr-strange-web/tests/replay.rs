@@ -1239,3 +1239,36 @@ async fn a_tool_result_no_proxy_saw_is_read_back_from_the_conversation() {
         "A, as the model saw it"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tool_route_client_reaches_this_machine_only() {
+    let (upstream, _seen) = stub(asks_to_read());
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let op = |base: String, body: Value| {
+        tokio::task::spawn_blocking(move || {
+            dr_strange_web::replay::tool_op(&base, "demo", "fs", &body)
+        })
+    };
+    let kept = json!({"op": "server", "initialize": {"v": 1}, "tools": {"tools": []}});
+    assert_eq!(
+        op(base.clone(), kept).await.unwrap().unwrap()["recorded"],
+        true
+    );
+    let shake = op(base.clone(), json!({"op": "handshake"}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(shake["initialize"]["v"], 1);
+    let err = op(base.clone(), json!({"op": "nope"}))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(err.contains("422"), "{err}");
+    let err = op("http://192.0.2.1:7700".into(), json!({}))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(err.contains("loopback only"), "{err}");
+}

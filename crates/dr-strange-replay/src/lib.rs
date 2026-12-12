@@ -30,6 +30,7 @@ pub mod pi;
 pub mod responses;
 pub mod rev;
 pub mod runs;
+pub mod shim;
 pub mod sig;
 pub mod sse;
 pub mod stamp;

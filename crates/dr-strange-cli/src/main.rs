@@ -14,6 +14,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod commands;
 mod config;
+#[cfg(feature = "replay")]
+mod mcp_shim;
 mod update;
 
 use std::io::{self, BufReader, Write};
@@ -1102,6 +1104,30 @@ enum ReplayCmd {
         /// Write the stamp (default is a dry-run preview).
         #[arg(long)]
         apply: bool,
+    },
+    /// Stand between an agent and one stdio MCP server, as the command the
+    /// agent's config names: each tool call is recorded through the running
+    /// drsg, or answered from what it recorded, under the policy of the model
+    /// call the agent last made through `/replay`.
+    Mcp {
+        /// The code plane, or the runs plane beside it — the one the agent's
+        /// model calls go through.
+        #[arg(long)]
+        plane: String,
+        /// The server's name, as the agent's config gives it.
+        #[arg(long)]
+        name: String,
+        /// The running drsg, as `http://host:port`; it must be on this machine.
+        /// Defaults to the configured server address.
+        #[arg(long)]
+        server: Option<String>,
+        /// Answer the handshake from the plane and start the server only when
+        /// a call has no recorded result.
+        #[arg(long)]
+        stand_in: bool,
+        /// The server's command and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
     },
 }
 
@@ -2437,6 +2463,22 @@ fn run_replay(
                 apply,
             };
             commands::replay_stamp(&db, &stamp, out)
+        }
+        ReplayCmd::Mcp {
+            plane,
+            name,
+            server,
+            stand_in,
+            command,
+        } => {
+            let base = server.unwrap_or_else(|| config::server_url(cfg));
+            mcp_shim::run(&mcp_shim::McpShim {
+                base: &base,
+                plane: &plane,
+                name: &name,
+                stand_in,
+                command: &command,
+            })
         }
     }
 }
