@@ -139,7 +139,8 @@ chapter](https://wangyingsm.github.io/dr-strange/en/book/web-ui.html).
     <td width="50%"><a href="screenshots/07.png"><img src="screenshots/07.png" width="100%" alt="Time-travel — the graph as of an earlier commit"></a><br><sub><b>Time-travel</b> — the same plane as of an earlier commit, on a slider over its history</sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><a href="screenshots/10.png"><img src="screenshots/10.png" width="50%" alt="Runs — five recorded runs of one task drawn as one tree"></a><br><sub><b>Runs</b> — five runs of one task as one tree: the turns they share once, a fork where their tool calls first differ, and the runs that took each branch</sub></td>
+    <td width="50%"><a href="screenshots/10.png"><img src="screenshots/10.png" width="100%" alt="Runs — five recorded runs of one task drawn as one tree"></a><br><sub><b>Runs</b> — five runs of one task as one tree: the turns they share once, a fork where their tool calls first differ, and the runs that took each branch</sub></td>
+    <td width="50%"><a href="screenshots/11.png"><img src="screenshots/11.png" width="100%" alt="Compare — two sets of runs, their checks, and where the task's runs first fork"></a><br><sub><b>Compare</b> — two sets of runs side by side: each check's pass rates with Fisher's test, then the task's first fork, what changed there, and what each branch led to</sub></td>
   </tr>
 </table>
 

@@ -128,7 +128,8 @@ JSON-RPC 2.0 接口、浏览器控制台以及 WebSocket 变更流，并配有�
     <td width="50%"><a href="screenshots/07.png"><img src="screenshots/07.png" width="100%" alt="Time-travel —— 图在较早某次提交时的样子"></a><br><sub><b>时间旅行</b> —— 同一个平面在较早某次提交时的样子，由一条覆盖其历史的滑块控制</sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><a href="screenshots/10.png"><img src="screenshots/10.png" width="50%" alt="Runs —— 同一任务的五次录制运行画成一棵树"></a><br><sub><b>Runs</b> —— 同一任务的五次运行画成一棵树：共享的轮次只画一次，工具调用首次不同处分叉，并标出走每条分支的运行</sub></td>
+    <td width="50%"><a href="screenshots/10.png"><img src="screenshots/10.png" width="100%" alt="Runs —— 同一任务的五次录制运行画成一棵树"></a><br><sub><b>Runs</b> —— 同一任务的五次运行画成一棵树：共享的轮次只画一次，工具调用首次不同处分叉，并标出走每条分支的运行</sub></td>
+    <td width="50%"><a href="screenshots/11.png"><img src="screenshots/11.png" width="100%" alt="Compare —— 两组运行、各项检查，以及任务的运行首次分叉之处"></a><br><sub><b>Compare</b> —— 两组运行相互对照：每项检查的通过率及 Fisher 检验，然后是任务的首个分叉、那里改变了什么、每个分支导向了什么结局</sub></td>
   </tr>
 </table>
 
