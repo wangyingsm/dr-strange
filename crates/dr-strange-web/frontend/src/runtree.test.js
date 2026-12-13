@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { buildTree, preview, runName, runsPlaneOf, stampOf } from './runtree.js'
+import { buildTree, preview, replayedRuns, runName, runsPlaneOf, stampOf } from './runtree.js'
 
 const node = (id, label, properties) => ({ id, labels: [label], properties })
 const msg = (id, role, blocks) => node(id, 'Msg', { role, content: JSON.stringify(blocks) })
@@ -94,5 +94,15 @@ describe('the tree a task’s runs share', () => {
 
   test('no such task is no tree', () => {
     expect(buildTree(42, nodes, edges)).toEqual({ root: null, forks: 0, missing: 0 })
+  })
+})
+
+describe('a replayed run', () => {
+  const run = (key, served) => ({ id: key, external_key: key, properties: served ? { served } : {} })
+  test('is marked on the run, or, recorded before runs were marked, on a hop', () => {
+    const runs = [run('live', 'live'), run('copy', 'replay'), run('old')]
+    const hops = [next(1, 2, 'old'), next(2, 3, 'old', { served: 'replay' }), next(1, 2, 'live', { served: 'live' })]
+    expect([...replayedRuns(runs, hops)].sort()).toEqual(['copy', 'old'])
+    expect([...replayedRuns(runs, [])]).toEqual(['copy'])
   })
 })

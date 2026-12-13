@@ -184,6 +184,8 @@ pub struct Checked {
     pub mode: Mode,
     /// Runs judged.
     pub runs: usize,
+    /// Replayed runs left unjudged.
+    pub replays: usize,
     /// Runs whose stored verdicts differ from these.
     pub changed: usize,
     /// Per check, in name order: runs that passed it.
@@ -201,6 +203,12 @@ impl Checked {
             plane.as_str(),
             self.changed
         );
+        if self.replays > 0 {
+            out.push_str(&format!(
+                "  {} replayed run(s) left out: served recorded answers, so not samples of the model\n",
+                self.replays
+            ));
+        }
         if self.default {
             out.push_str(&format!(
                 "no checks: `{OUTCOME}` reads each final answer for signs of failure or success, and passes one that shows neither\n"
@@ -216,18 +224,23 @@ impl Checked {
     }
 }
 
-/// Judges every run in `plane` and, on apply, stores the verdicts on each run.
+/// Judges every live run in `plane` and, on apply, stores the verdicts on each
+/// run; a replayed run is counted and left unjudged.
 pub fn check(db: &Database, plane: &RunsPlane, checks: &Checks, mode: Mode) -> Result<Checked> {
     let handle = plane.open(db)?;
     let mut paths = Paths::new(&handle);
     let mut tally: BTreeMap<String, usize> = BTreeMap::new();
     let mut writes = Vec::new();
-    let mut runs = 0;
+    let (mut runs, mut replays) = (0, 0);
     for task in handle.query().scan_label("Task").nodes()? {
         for path in paths.of_task(task.id)? {
             let Some(run) = handle.node_by_key(&path.run)? else {
                 continue;
             };
+            if crate::path::replayed(&handle, &run, &path)? {
+                replays += 1;
+                continue;
+            }
             let verdicts = checks.judge(&Transcript::of(&handle, &path)?);
             runs += 1;
             for (name, pass) in &verdicts {
@@ -242,6 +255,7 @@ pub fn check(db: &Database, plane: &RunsPlane, checks: &Checks, mode: Mode) -> R
     let checked = Checked {
         mode,
         runs,
+        replays,
         changed: writes.len(),
         passed: tally.into_iter().collect(),
         default: checks.is_default(),

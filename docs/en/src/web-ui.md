@@ -253,11 +253,14 @@ turn it did not pass through. Expanding a turn shows its whole message, and for
 each run through it the model, whether the answer was served from a recording,
 tokens, time and the normalisation rules that changed it. A task with more than
 50,000 nodes and edges is cut at that limit, and says that the tree is not
-whole.
+whole. Replayed runs ([Chapter 11](./agent-runs.md#recording-through-the-relay))
+are left out of the tree and the counts, and the summary says how many; **show
+replays** draws them, marked `replay`.
 
 **Compare** sets two groups of runs against each other, as `replay compare`
 does: each side is written as `key=value` filters joined by `,` (`model=…`,
-`since=…`, `rev=…`, `dirty=true`), an empty side is every run, and the picked
+`since=…`, `rev=…`, `dirty=true`), an empty side is every run but the replayed
+ones, which `served=replay` selects, and the picked
 task narrows both. It shows each check's and each calibrated judge's pass rates
 with Fisher's exact test, the judges left out and why, each task's first fork —
 what changed there, and what each branch led to, with the checks whose rates

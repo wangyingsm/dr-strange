@@ -1,7 +1,7 @@
 <script>
   import { rpc } from './rpc.js'
   import { unwrap } from './wires.js'
-  import { buildTree, runName, runsPlaneOf, stampOf } from './runtree.js'
+  import { buildTree, replayedRuns, runName, runsPlaneOf, stampOf } from './runtree.js'
   import { checkText, compareRuns, forkOutcome, intervalText, rateText, sideLabel, signed } from './compare.js'
 
   // `plane` is the app-wide current plane; its runs sit beside it in `<plane>_runs`.
@@ -19,7 +19,9 @@
   let runTask = $state(new Map())
   let filter = $state('')
   let taskId = $state(null)
-  let tree = $state(null)
+  let picked = $state(null)
+  let hops = $state([])
+  let showReplays = $state(false)
   let truncated = $state(false)
   let focus = $state(null)
   let open = $state(new Set())
@@ -33,11 +35,23 @@
 
   let target = $derived(chosen ?? runsPlaneOf(plane))
   let byKey = $derived(new Map(runs.map((r) => [r.external_key, r])))
-  let taskRuns = $derived(runs.filter((r) => runTask.get(r.id) === taskId))
+  let replayed = $derived(replayedRuns(runs, hops))
+  let kept = $derived(showReplays ? runs : runs.filter((r) => !replayed.has(r.external_key)))
+  let taskReplays = $derived(runs.filter((r) => runTask.get(r.id) === taskId && replayed.has(r.external_key)).length)
+  let taskRuns = $derived(kept.filter((r) => runTask.get(r.id) === taskId))
+  let tree = $derived(
+    picked
+      ? buildTree(
+          taskId,
+          picked,
+          showReplays ? hops : hops.filter((e) => !replayed.has(unwrap(e.properties?.run))),
+        )
+      : null,
+  )
   let color = $derived(new Map(taskRuns.map((r, i) => [r.external_key, COLORS[i % COLORS.length]])))
   let shown = $derived(
     tasks
-      .map((t) => ({ ...t, count: runs.filter((r) => runTask.get(r.id) === t.id).length }))
+      .map((t) => ({ ...t, count: kept.filter((r) => runTask.get(r.id) === t.id).length }))
       .filter((t) => !filter || String(unwrap(t.properties?.text) ?? '').toLowerCase().includes(filter.toLowerCase()))
       .sort((a, b) => b.count - a.count || a.id - b.id),
   )
@@ -64,7 +78,8 @@
     busy = true
     error = null
     taskId = null
-    tree = null
+    picked = null
+    hops = []
     try {
       const [t, r, of] = await Promise.all([
         cypher(`MATCH (t:Task) RETURN t LIMIT ${LIMIT}`),
@@ -85,6 +100,8 @@
     taskId = id
     focus = null
     open = new Set()
+    picked = null
+    hops = []
     busy = true
     error = null
     try {
@@ -96,7 +113,8 @@
       const rows = (edges?.rows ?? []).map(([e]) => e)
       const task = tasks.find((t) => t.id === id)
       truncated = rows.length >= LIMIT || (nodes?.nodes?.length ?? 0) >= LIMIT
-      tree = buildTree(id, [task, ...(nodes?.nodes ?? [])], rows)
+      hops = rows
+      picked = [task, ...(nodes?.nodes ?? [])]
     } catch (e) {
       error = e.message
     } finally {
@@ -199,6 +217,7 @@
             title={r.external_key}>
             <span class="dot"></span>
             <b>{runName(r)}</b>
+            {#if replayed.has(r.external_key)}<span class="replay">replay</span>{/if}
             <span>{stampOf(r.properties)}</span>
             <span class="muted">
               {unwrap(r.properties?.calls) ?? 0} calls · {tokens(r.properties)} tok · {unwrap(r.properties?.model) ?? '—'}
@@ -210,6 +229,10 @@
         {taskRuns.length} run{taskRuns.length === 1 ? '' : 's'}, {tree.forks} fork{tree.forks === 1 ? '' : 's'}
         {#if tree.missing}· {tree.missing} hop{tree.missing === 1 ? '' : 's'} to a node not in the answer{/if}
         {#if truncated}· <span class="warn">truncated at {LIMIT}: this tree is not whole</span>{/if}
+        {#if taskReplays}
+          · {taskReplays} replayed run{taskReplays === 1 ? '' : 's'} {showReplays ? 'shown' : 'left out'}
+          <label class="replays"><input type="checkbox" bind:checked={showReplays} /> show replays</label>
+        {/if}
       </p>
       <div class="tree">{@render chain(tree.root)}</div>
     {/if}
@@ -225,14 +248,14 @@
   </form>
   <p class="muted">
     {#if taskId}Within the picked task.{:else}Across every task; pick one on the left to narrow it.{/if}
-    Filters are <code>key=value</code> joined by <code>,</code>; an empty side is every run.
+    Filters are <code>key=value</code> joined by <code>,</code>; an empty side is every run but the replayed ones, which <code>served=replay</code> selects.
   </p>
   {#if compared?.note}<pre class="note">{compared.note}</pre>{/if}
   {#if compared?.report}
     {@const r = compared.report}
     <p class="summary">
-      <b>A</b> {sideLabel(r.a)} · {r.a.runs} run{r.a.runs === 1 ? '' : 's'}
-      &nbsp; <b>B</b> {sideLabel(r.b)} · {r.b.runs} run{r.b.runs === 1 ? '' : 's'}
+      <b>A</b> {sideLabel(r.a)} · {r.a.runs} run{r.a.runs === 1 ? '' : 's'}{#if r.a.replays_left_out}, {r.a.replays_left_out} replayed left out{/if}
+      &nbsp; <b>B</b> {sideLabel(r.b)} · {r.b.runs} run{r.b.runs === 1 ? '' : 's'}{#if r.b.replays_left_out}, {r.b.replays_left_out} replayed left out{/if}
       {#if r.shared}&nbsp;· {r.shared} on both sides{/if}
     </p>
     {#if !r.a.runs || !r.b.runs}
@@ -489,6 +512,17 @@
   .tasks .text {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .replay {
+    font-size: 0.75em;
+    padding: 0 0.35em;
+    border: 1px solid currentColor;
+    border-radius: 3px;
+    opacity: 0.7;
+  }
+  .replays {
+    margin-left: 0.5em;
     white-space: nowrap;
   }
   .count,

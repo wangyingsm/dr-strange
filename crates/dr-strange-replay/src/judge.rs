@@ -171,8 +171,10 @@ const UNREAD_SHOWN: usize = 5;
 pub struct Judged {
     /// Whether the model was asked and the verdicts written.
     pub mode: Mode,
-    /// Runs in the plane.
+    /// Live runs in the plane.
     pub runs: usize,
+    /// Replayed runs left unjudged.
+    pub replays: usize,
     /// Samples still to ask for (preview), or asked for and not answered (apply).
     pub wanted: usize,
     /// Samples the model was asked for.
@@ -190,6 +192,12 @@ impl Judged {
     /// A report for a person.
     pub fn render(&self, plane: &RunsPlane) -> String {
         let mut out = format!("{} run(s) in `{}`\n", self.runs, plane.as_str());
+        if self.replays > 0 {
+            out.push_str(&format!(
+                "  {} replayed run(s) left out: served recorded answers, so not samples of the model\n",
+                self.replays
+            ));
+        }
         if self.reports.is_empty() {
             out.push_str(
                 "no judges: no run is put to a model, and its outcome is left to people\n",
@@ -278,10 +286,11 @@ pub fn judge(
     mode: Mode,
 ) -> Result<Judged> {
     let handle = plane.open(db)?;
-    let runs = read_runs(&handle)?;
+    let (runs, replays) = read_runs(&handle)?;
     let mut judged = Judged {
         mode,
         runs: runs.len(),
+        replays,
         retired: calibrations(&handle)?
             .into_keys()
             .filter(|name| !judges.rules().iter().any(|r| &r.name == name))
@@ -358,15 +367,20 @@ pub fn judge(
     Ok(judged)
 }
 
-/// Every run of every task, with what judging needs of it.
-fn read_runs(handle: &PlaneHandle<'_>) -> Result<Vec<Run>> {
+/// Every live run of every task, with what judging needs of it, and how many
+/// replayed runs were left out.
+fn read_runs(handle: &PlaneHandle<'_>) -> Result<(Vec<Run>, usize)> {
     let mut paths = Paths::new(handle);
-    let mut runs = Vec::new();
+    let (mut runs, mut replays) = (Vec::new(), 0);
     for task in handle.query().scan_label("Task").nodes()? {
         for path in paths.of_task(task.id)? {
             let Some(node) = handle.node_by_key(&path.run)? else {
                 continue;
             };
+            if crate::path::replayed(handle, &node, &path)? {
+                replays += 1;
+                continue;
+            }
             if path.nodes.len() < 3 {
                 continue;
             }
@@ -379,7 +393,7 @@ fn read_runs(handle: &PlaneHandle<'_>) -> Result<Vec<Run>> {
             });
         }
     }
-    Ok(runs)
+    Ok((runs, replays))
 }
 
 /// The key a judge's samples are cached under: its model and the prompt's hash.
@@ -760,6 +774,23 @@ mod tests {
     }
 
     #[test]
+    fn a_replayed_run_is_left_unjudged_and_counted() {
+        let (db, plane) = db();
+        let handle = plane.open(&db).unwrap();
+        let first = handle.query().scan_label("Run").nodes().unwrap()[0].id;
+        let mut txn = handle.write().unwrap();
+        let replay = dr_strange_core::PropDesc::new(PropValue::Str("replay".into()));
+        txn.set_prop(first, "served", replay).unwrap();
+        txn.commit().unwrap();
+
+        let judges = Judges::new(&[rule("right")], &[check_rule("said")]).unwrap();
+        let judged = judge(&db, &plane, &judges, &AHashMap::new(), Mode::Preview).unwrap();
+        assert_eq!((judged.runs, judged.replays, judged.wanted), (2, 1, 2));
+        let said = judged.render(&plane);
+        assert!(said.contains("1 replayed run(s) left out"), "{said}");
+    }
+
+    #[test]
     fn with_no_judge_nothing_is_asked_and_apply_retires_the_stored_verdicts() {
         let (db, plane) = db();
         let checks = [check_rule("said")];
@@ -790,7 +821,7 @@ mod tests {
                 .contains("retired the verdicts of right")
         );
         assert!(calibrations(&handle).unwrap().is_empty());
-        for run in read_runs(&handle).unwrap() {
+        for run in read_runs(&handle).unwrap().0 {
             let node = handle.node(run.id).unwrap().unwrap();
             assert_eq!(text(&node, JUDGED), "{}");
         }

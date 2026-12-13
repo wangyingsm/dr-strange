@@ -38,7 +38,9 @@ const JUDGE_SUFFIX: &str = " (judge)";
 /// by `,`; `since=`/`until=` bound `started`; `rev=` names the commit a run's
 /// code was exactly, and `base=` the one it was made on, uncommitted changes
 /// included, each as the history resolves it ([`Selector::resolved`]);
-/// `dirty=true` keeps the runs made on uncommitted code. Empty selects every run.
+/// `dirty=true` keeps the runs made on uncommitted code; `served=replay` keeps
+/// the runs served any recorded answer, which every other selector leaves out.
+/// Empty selects every live run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selector {
     written: String,
@@ -53,6 +55,7 @@ enum Filter {
     Rev(String),
     Base(String),
     Dirty(bool),
+    Replayed(bool),
 }
 
 impl Selector {
@@ -80,6 +83,15 @@ impl Selector {
                         )));
                     }
                 }),
+                "served" => Filter::Replayed(match value.as_str() {
+                    "replay" => true,
+                    "live" => false,
+                    _ => {
+                        return Err(Error::Selector(format!(
+                            "`served={value}` in `{written}`: write `served=live` or `served=replay`"
+                        )));
+                    }
+                }),
                 _ => Filter::Is(key.to_string(), value),
             });
         }
@@ -89,8 +101,30 @@ impl Selector {
         })
     }
 
-    fn admits(&self, run: &NodeRecord) -> bool {
+    /// Whether the selector admits `run`, `replayed` when it was served any
+    /// recorded answer; a replayed run only through `served=replay`.
+    fn admits(&self, run: &NodeRecord, replayed: bool) -> bool {
+        replayed == self.served().unwrap_or(false) && self.matches(run)
+    }
+
+    /// Whether the selector would admit `run`, a replayed run, had it written
+    /// `served=replay`: one it leaves out only for being replayed.
+    fn leaves_out(&self, run: &NodeRecord, replayed: bool) -> bool {
+        replayed && self.served().is_none() && self.matches(run)
+    }
+
+    /// The `served=` filter written, if any.
+    fn served(&self) -> Option<bool> {
+        self.filters.iter().find_map(|f| match f {
+            Filter::Replayed(r) => Some(*r),
+            _ => None,
+        })
+    }
+
+    /// Whether every filter but `served=` admits `run`.
+    fn matches(&self, run: &NodeRecord) -> bool {
         self.filters.iter().all(|f| match f {
+            Filter::Replayed(_) => true,
             Filter::Is(key, value) => match run.properties.get(key).map(|p| &p.value) {
                 Some(PropValue::Str(s)) => s == value,
                 Some(PropValue::Int(n)) => n.to_string() == *value,
@@ -121,6 +155,7 @@ impl Selector {
 /// What `compare` reads of one run.
 struct Sample {
     key: String,
+    replayed: bool,
     task: NodeId,
     path: Path,
     checks: BTreeMap<String, bool>,
@@ -177,6 +212,24 @@ pub struct SideShown {
     pub selector: String,
     /// The runs it selected.
     pub runs: usize,
+    /// The replayed runs it left out, which `served=replay` would select.
+    pub replays_left_out: usize,
+}
+
+impl SideShown {
+    /// The side's line in the report, named `name`.
+    fn line(&self, name: &str) -> String {
+        let label = if self.selector.is_empty() {
+            "every run"
+        } else {
+            &self.selector
+        };
+        let left_out = match self.replays_left_out {
+            0 => String::new(),
+            n => format!(", {n} replayed run(s) left out"),
+        };
+        format!("  {name}: {label} · {} run(s){left_out}\n", self.runs)
+    }
 }
 
 /// One check's, or one calibrated judge's, pass rates on both sides.
@@ -333,9 +386,15 @@ pub fn comparison(
     let side = |s: &Selector| -> Vec<&Sample> {
         samples
             .iter()
-            .filter(|(run, _)| s.admits(run))
+            .filter(|(run, x)| s.admits(run, x.replayed))
             .map(|(_, x)| x)
             .collect()
+    };
+    let left_out = |s: &Selector| {
+        samples
+            .iter()
+            .filter(|(run, x)| s.leaves_out(run, x.replayed))
+            .count()
     };
     let (left, right) = (side(a), side(b));
     let shared = left
@@ -351,10 +410,12 @@ pub fn comparison(
         a: SideShown {
             selector: a.written.clone(),
             runs: left.len(),
+            replays_left_out: left_out(a),
         },
         b: SideShown {
             selector: b.written.clone(),
             runs: right.len(),
+            replays_left_out: left_out(b),
         },
         shared,
         checks: Vec::new(),
@@ -384,24 +445,19 @@ pub fn comparison(
 impl Comparison {
     /// The comparison as text for a person.
     pub fn render(&self) -> String {
-        let label = |s: &SideShown| {
-            if s.selector.is_empty() {
-                "every run".to_string()
-            } else {
-                s.selector.clone()
-            }
-        };
         let mut out = format!("`{}` · compare", self.plane);
         if let Some(task) = &self.task {
             out.push_str(&format!(" · {}\n  {}", task.key, task.text));
         }
-        out.push_str(&format!(
-            "\n  A: {} · {} run(s)\n  B: {} · {} run(s)\n",
-            label(&self.a),
-            self.a.runs,
-            label(&self.b),
-            self.b.runs
-        ));
+        out.push('\n');
+        for (name, side) in [("A", &self.a), ("B", &self.b)] {
+            out.push_str(&side.line(name));
+        }
+        if self.a.replays_left_out + self.b.replays_left_out > 0 {
+            out.push_str(
+                "  a replayed run was served recorded answers, so it is not a sample of the model; `served=replay` selects them\n",
+            );
+        }
         if self.shared > 0 {
             out.push_str(&format!("  {} run(s) are on both sides\n", self.shared));
         }
@@ -566,6 +622,7 @@ fn samples(
         }
         let key = run.external_key.clone().unwrap_or_default();
         let path = paths.of_run(key.clone(), of.node)?;
+        let replayed = crate::path::replayed(plane, &run, &path)?;
         let mut steps = Vec::new();
         for hop in &path.hops {
             if let Some(edge) = plane.edge(*hop)?
@@ -588,6 +645,7 @@ fn samples(
             + int(&run, "cache_write_tokens");
         let sample = Sample {
             key,
+            replayed,
             task: of.node,
             path,
             checks,
