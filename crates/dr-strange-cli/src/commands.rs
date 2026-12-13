@@ -4929,10 +4929,6 @@ fn replay_judge_with(
 ) -> Result<()> {
     use dr_strange_replay::{fold, judge};
     let judges = judge::Judges::new(&config.judge, &config.check)?;
-    if judges.is_empty() {
-        out.write_all(b"no judges: add a [[replay.judge]] to drsg.toml\n")?;
-        return Ok(());
-    }
     let plane = fold::RunsPlane::named(plane);
     let mode = if apply {
         fold::Mode::Apply
@@ -5819,7 +5815,10 @@ mod tests {
         cap(|o| replay_import(&db, &import, "code", true, o));
 
         let none = cap(|o| replay_judge(&db, "code", &Config::default(), true, o));
-        assert!(none.starts_with("no judges"), "{none}");
+        assert!(
+            none.contains("no judges: no run is put to a model"),
+            "{none}"
+        );
         let preview = cap(|o| replay_judge(&db, "code", &config, false, o));
         assert!(preview.contains("3 model call(s) needed"), "{preview}");
 
@@ -5837,6 +5836,16 @@ mod tests {
         assert!(
             !cached.contains("needed"),
             "a preview reads the cache: {cached}"
+        );
+
+        let emptied = Config {
+            judge: vec![JudgeRule::default()],
+            ..config.clone()
+        };
+        let retired = cap(|o| replay_judge(&db, "code", &emptied, true, o));
+        assert!(
+            retired.contains("retired the verdicts of right"),
+            "{retired}"
         );
 
         let clash = Config {
