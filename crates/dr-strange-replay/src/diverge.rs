@@ -101,6 +101,61 @@ pub(crate) fn candidates(name: &str, asked: &str, nodes: &[NodeRecord], verb: &s
     out
 }
 
+/// Where a group of runs first differs.
+pub(crate) struct Fork {
+    /// The steps every run shares before it.
+    pub shared: usize,
+    /// The step they differ at, as a reader counts it.
+    pub at: String,
+    /// Each branch, most runs first: the runs that took it, as indices into
+    /// the paths given, and what it holds there.
+    pub branches: Vec<(Vec<usize>, String)>,
+}
+
+/// The first step where `paths` differ; none when every run is the same.
+pub(crate) fn first_fork(plane: &PlaneHandle<'_>, paths: &[&Path]) -> Result<Option<Fork>> {
+    let mut at = 0;
+    loop {
+        let branches = branches_at(paths, at);
+        match branches.as_slice() {
+            [(Some(_), _)] => at += 1,
+            [(None, _)] => return Ok(None),
+            _ => {
+                let mut walk = Walk {
+                    plane,
+                    out: String::new(),
+                    nodes: AHashMap::new(),
+                };
+                let said = walk.said(&branches, at)?;
+                let index = |p: &&Path| paths.iter().position(|q| std::ptr::eq(*q, *p));
+                return Ok(Some(Fork {
+                    shared: at,
+                    at: step_name(at + 1),
+                    branches: branches
+                        .iter()
+                        .zip(said)
+                        .map(|((_, runs), said)| (runs.iter().filter_map(index).collect(), said))
+                        .collect(),
+                }));
+            }
+        }
+    }
+}
+
+/// `group` split by the node each run reaches after position `at`, most runs first.
+fn branches_at<'a>(group: &[&'a Path], at: usize) -> Vec<(Option<NodeId>, Vec<&'a Path>)> {
+    let mut branches: Vec<(Option<NodeId>, Vec<&Path>)> = Vec::new();
+    for path in group {
+        let step = path.nodes.get(at + 1).copied();
+        match branches.iter_mut().find(|(n, _)| *n == step) {
+            Some((_, runs)) => runs.push(path),
+            None => branches.push((step, vec![path])),
+        }
+    }
+    branches.sort_by_key(|(_, runs)| std::cmp::Reverse(runs.len()));
+    branches
+}
+
 struct Walk<'p, 'db> {
     plane: &'p PlaneHandle<'db>,
     out: String,
@@ -113,15 +168,7 @@ impl Walk<'_, '_> {
         let pad = "  ".repeat(depth);
         let mut at = from;
         loop {
-            let mut branches: Vec<(Option<NodeId>, Vec<&Path>)> = Vec::new();
-            for path in group {
-                let step = path.nodes.get(at + 1).copied();
-                match branches.iter_mut().find(|(n, _)| *n == step) {
-                    Some((_, runs)) => runs.push(path),
-                    None => branches.push((step, vec![path])),
-                }
-            }
-            branches.sort_by_key(|(_, runs)| std::cmp::Reverse(runs.len()));
+            let branches = branches_at(group, at);
             if let [(Some(_), _)] = branches.as_slice() {
                 at += 1;
                 continue;
@@ -140,18 +187,8 @@ impl Walk<'_, '_> {
                 branches.len(),
                 step_name(at + 1)
             ));
-            let envs = at + 1 == 1;
-            let tools = if envs {
-                self.tool_sets(&branches)?
-            } else {
-                Vec::new()
-            };
-            for (i, (node, runs)) in branches.iter().enumerate() {
-                let said = match node {
-                    None => "ends here".to_string(),
-                    Some(id) if envs => self.env_excerpt(*id, &tools, i)?,
-                    Some(id) => self.msg_excerpt(*id)?,
-                };
+            let said = self.said(&branches, at)?;
+            for ((node, runs), said) in branches.iter().zip(said) {
                 self.out
                     .push_str(&format!("{pad}- {}: {said}\n", runs_named(runs)));
                 if node.is_some() && runs.len() > 1 {
@@ -160,6 +197,29 @@ impl Walk<'_, '_> {
             }
             return Ok(());
         }
+    }
+
+    /// What each branch holds at the step after `at`.
+    fn said(
+        &mut self,
+        branches: &[(Option<NodeId>, Vec<&Path>)],
+        at: usize,
+    ) -> Result<Vec<String>> {
+        let envs = at + 1 == 1;
+        let tools = if envs {
+            self.tool_sets(branches)?
+        } else {
+            Vec::new()
+        };
+        let mut out = Vec::new();
+        for (i, (node, _)) in branches.iter().enumerate() {
+            out.push(match node {
+                None => "ends here".to_string(),
+                Some(id) if envs => self.env_excerpt(*id, &tools, i)?,
+                Some(id) => self.msg_excerpt(*id)?,
+            });
+        }
+        Ok(out)
     }
 
     fn node(&mut self, id: NodeId) -> Result<&NodeRecord> {

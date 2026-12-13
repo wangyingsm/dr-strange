@@ -8,15 +8,15 @@
 use std::collections::BTreeMap;
 
 use ahash::AHashMap;
-use dr_strange_core::{Database, Dir, NodeRecord, PlaneHandle, PropValue};
+use dr_strange_core::{Database, Dir, NodeId, NodeRecord, PlaneHandle, PropValue};
 use serde::Serialize;
 
 use crate::checks::CHECKS;
-use crate::diverge::{Resolved, candidates, resolve};
+use crate::diverge::{Resolved, candidates, first_fork, resolve};
 use crate::error::{Error, Result};
 use crate::fold::{OF, RunsPlane};
 use crate::judge::{self, Calibration, JUDGED};
-use crate::path::Paths;
+use crate::path::{Path, Paths};
 use crate::runs::{headline, int, text};
 use crate::sig::ANSWER;
 use crate::stats::{self, ALPHA, MIN_BOOTSTRAP, Tally};
@@ -29,6 +29,8 @@ const TRAJECTORY_CHARS: usize = 100;
 const STEP_CHARS: usize = 80;
 /// The bootstrap seed, fixed so a report reads the same each time it is asked.
 const SEED: u64 = 0x5eed;
+/// Forks listed before the rest are only counted.
+const FORKS_SHOWN: usize = 5;
 /// Marks a judge's verdicts among a run's checks.
 const JUDGE_SUFFIX: &str = " (judge)";
 
@@ -119,6 +121,8 @@ impl Selector {
 /// What `compare` reads of one run.
 struct Sample {
     key: String,
+    task: NodeId,
+    path: Path,
     checks: BTreeMap<String, bool>,
     trajectory: String,
     calls: f64,
@@ -143,6 +147,10 @@ pub struct Comparison {
     pub checks: Vec<CheckRow>,
     /// Judges left out because they are not calibrated.
     pub unused_judges: Vec<UnusedJudge>,
+    /// Tasks with runs on both sides whose runs differ somewhere.
+    pub forked: usize,
+    /// Their first forks, those whose branches lead furthest apart first, at most five.
+    pub forks: Vec<ForkRow>,
     /// Distinct trajectories across both sides.
     pub distinct: usize,
     /// The trajectories that differ most, at most five.
@@ -233,6 +241,48 @@ pub struct CostRow {
     pub decided: bool,
 }
 
+/// Where the runs of one task first differ, and what each branch led to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ForkRow {
+    /// The task.
+    pub task: TaskShown,
+    /// The steps every run of it shares before the fork.
+    pub shared: usize,
+    /// The step the runs differ at.
+    pub at: String,
+    /// Each branch, most runs first.
+    pub branches: Vec<BranchRow>,
+    /// The widest gap between two branches' pass rates on one check; 0 when
+    /// every branch led to the same outcomes.
+    pub spread: f64,
+}
+
+/// One branch of a fork: what changed there, and the outcomes it led to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BranchRow {
+    /// What the branch holds at the fork.
+    pub said: String,
+    /// Runs of side A that took it.
+    pub a: u64,
+    /// Runs of side B that took it.
+    pub b: u64,
+    /// Each check's, and each calibrated judge's, tally over the branch's runs.
+    pub checks: Vec<BranchCheck>,
+}
+
+/// One check's tally over the runs of one branch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BranchCheck {
+    /// The check's or judge's name.
+    pub name: String,
+    /// Whether it is a judge.
+    pub judge: bool,
+    /// The branch's runs it judged, and how many passed.
+    pub tally: Tally,
+    /// Whether its pass rate differs between this fork's branches.
+    pub differs: bool,
+}
+
 /// What `compare` found: a comparison, or a note saying why there is none.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Compared {
@@ -309,6 +359,8 @@ pub fn comparison(
         shared,
         checks: Vec::new(),
         unused_judges: Vec::new(),
+        forked: 0,
+        forks: Vec::new(),
         distinct: 0,
         trajectories: Vec::new(),
         costs: Vec::new(),
@@ -323,6 +375,7 @@ pub fn comparison(
         .filter(|(_, c)| !c.calibrated)
         .map(|(name, calibration)| UnusedJudge { name, calibration })
         .collect();
+    (out.forked, out.forks) = fork_rows(plane, &left, &right)?;
     (out.distinct, out.trajectories) = trajectory_rows(&left, &right);
     out.costs = cost_rows(&left, &right);
     Ok(Compared::Report(Box::new(out)))
@@ -380,6 +433,7 @@ impl Comparison {
                 j.calibration.render()
             ));
         }
+        out.push_str(&self.render_forks());
         out.push_str(&format!(
             "\ntrajectories: {} distinct, by the tools each answer called (Fisher, Bonferroni over {})\n",
             self.distinct, self.distinct
@@ -428,6 +482,69 @@ impl Comparison {
     }
 }
 
+impl Comparison {
+    /// Each task's first fork: what changed there, and what each branch led to.
+    fn render_forks(&self) -> String {
+        let mut out = String::from(
+            "\nfirst forks: where each task's runs first differ, and what each branch led to (≠: differs between branches)\n",
+        );
+        if self.forks.is_empty() {
+            out.push_str("  none: no task's runs on both sides differ\n");
+            return out;
+        }
+        for fork in &self.forks {
+            out.push_str(&format!("  {} · {}\n", fork.task.key, fork.task.text));
+            out.push_str(&format!(
+                "    {} step(s) shared, then {} branches at {}{}:\n",
+                fork.shared,
+                fork.branches.len(),
+                fork.at,
+                if fork.spread > 0.0 {
+                    ", leading to different outcomes"
+                } else if fork.branches.iter().any(|b| !b.checks.is_empty()) {
+                    ", leading to the same outcomes"
+                } else {
+                    ""
+                }
+            ));
+            for branch in &fork.branches {
+                out.push_str(&format!(
+                    "    - A {:>3}  B {:>3}  {}\n",
+                    branch.a, branch.b, branch.said
+                ));
+                let led: Vec<String> = branch
+                    .checks
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{}{}{} {}",
+                            if c.differs { "≠ " } else { "" },
+                            c.name,
+                            if c.judge { JUDGE_SUFFIX } else { "" },
+                            rate(c.tally)
+                        )
+                    })
+                    .collect();
+                out.push_str(&format!(
+                    "        → {}\n",
+                    if led.is_empty() {
+                        "no run here has been checked".to_string()
+                    } else {
+                        led.join(" · ")
+                    }
+                ));
+            }
+        }
+        if self.forked > self.forks.len() {
+            out.push_str(&format!(
+                "  … {} more task(s) fork\n",
+                self.forked - self.forks.len()
+            ));
+        }
+        out
+    }
+}
+
 /// Every run, with what `compare` reads of it, narrowed to one task if given.
 fn samples(
     plane: &PlaneHandle<'_>,
@@ -471,6 +588,8 @@ fn samples(
             + int(&run, "cache_write_tokens");
         let sample = Sample {
             key,
+            task: of.node,
+            path,
             checks,
             trajectory: steps.join(" → "),
             calls: int(&run, "calls") as f64,
@@ -537,6 +656,133 @@ fn check_rows(left: &[&Sample], right: &[&Sample]) -> Vec<CheckRow> {
             }
         })
         .collect()
+}
+
+/// One run in a task's group: its sample, and whether side A and side B selected it.
+type Member<'s> = (&'s Sample, bool, bool);
+
+/// Each task with runs on both sides that differ: where they first fork, and
+/// what each branch led to, those leading furthest apart first. Also how many forked.
+fn fork_rows(
+    plane: &PlaneHandle<'_>,
+    left: &[&Sample],
+    right: &[&Sample],
+) -> Result<(usize, Vec<ForkRow>)> {
+    let mut by_task: BTreeMap<NodeId, Vec<Member<'_>>> = BTreeMap::new();
+    let sides = left
+        .iter()
+        .map(|s| (*s, true))
+        .chain(right.iter().map(|s| (*s, false)));
+    for (s, in_a) in sides {
+        let runs = by_task.entry(s.task).or_default();
+        match runs.iter_mut().find(|(r, _, _)| r.key == s.key) {
+            Some(member) if in_a => member.1 = true,
+            Some(member) => member.2 = true,
+            None => runs.push((s, in_a, !in_a)),
+        }
+    }
+    let mut rows = Vec::new();
+    for (task, runs) in by_task {
+        if !(runs.iter().any(|m| m.1) && runs.iter().any(|m| m.2)) {
+            continue;
+        }
+        let paths: Vec<&Path> = runs.iter().map(|(s, _, _)| &s.path).collect();
+        let Some(fork) = first_fork(plane, &paths)? else {
+            continue;
+        };
+        let node = plane.node(task)?;
+        let mut branches: Vec<BranchRow> = fork
+            .branches
+            .into_iter()
+            .map(|(taken, said)| {
+                let taken: Vec<&Member<'_>> = taken.iter().map(|&i| &runs[i]).collect();
+                BranchRow {
+                    said,
+                    a: taken.iter().filter(|m| m.1).count() as u64,
+                    b: taken.iter().filter(|m| m.2).count() as u64,
+                    checks: branch_checks(&taken),
+                }
+            })
+            .collect();
+        let spread = mark_differences(&mut branches);
+        rows.push(ForkRow {
+            task: TaskShown {
+                key: node
+                    .as_ref()
+                    .and_then(|n| n.external_key.clone())
+                    .unwrap_or_default(),
+                text: node
+                    .as_ref()
+                    .map(|n| headline(&text(n, "text")))
+                    .unwrap_or_default(),
+            },
+            shared: fork.shared,
+            at: fork.at,
+            spread,
+            branches,
+        });
+    }
+    let runs = |row: &ForkRow| row.branches.iter().map(|b| b.a + b.b).sum::<u64>();
+    rows.sort_by(|x, y| {
+        y.spread
+            .total_cmp(&x.spread)
+            .then_with(|| runs(y).cmp(&runs(x)))
+            .then_with(|| x.task.key.cmp(&y.task.key))
+    });
+    let forked = rows.len();
+    rows.truncate(FORKS_SHOWN);
+    Ok((forked, rows))
+}
+
+/// Each check's tally over the runs that took one branch, in name order.
+fn branch_checks(taken: &[&Member<'_>]) -> Vec<BranchCheck> {
+    let mut tallies: BTreeMap<&str, Tally> = BTreeMap::new();
+    for (sample, _, _) in taken {
+        for (name, pass) in &sample.checks {
+            let tally = tallies.entry(name).or_default();
+            tally.runs += 1;
+            tally.passed += u64::from(*pass);
+        }
+    }
+    tallies
+        .into_iter()
+        .map(|(name, tally)| {
+            let (name, judge) = match name.strip_suffix(JUDGE_SUFFIX) {
+                Some(bare) => (bare, true),
+                None => (name, false),
+            };
+            BranchCheck {
+                name: name.to_string(),
+                judge,
+                tally,
+                differs: false,
+            }
+        })
+        .collect()
+}
+
+/// Marks each check whose pass rate differs between `branches`, and returns
+/// the widest gap between two branches' pass rates on any one check.
+fn mark_differences(branches: &mut [BranchRow]) -> f64 {
+    let mut by_check: BTreeMap<(String, bool), (f64, f64)> = BTreeMap::new();
+    for check in branches.iter().flat_map(|b| &b.checks) {
+        if let Some(rate) = check.tally.rate() {
+            let (low, high) = by_check
+                .entry((check.name.clone(), check.judge))
+                .or_insert((rate, rate));
+            *low = low.min(rate);
+            *high = high.max(rate);
+        }
+    }
+    for check in branches.iter_mut().flat_map(|b| &mut b.checks) {
+        check.differs = by_check
+            .get(&(check.name.clone(), check.judge))
+            .is_some_and(|(low, high)| high > low);
+    }
+    by_check
+        .values()
+        .map(|(low, high)| high - low)
+        .fold(0.0, f64::max)
 }
 
 fn rate(t: Tally) -> String {
