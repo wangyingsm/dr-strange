@@ -2,7 +2,7 @@
 //! `NEXT` edges, since a shared node has one outgoing edge per run through it.
 
 use ahash::AHashMap;
-use dr_strange_core::{Dir, EdgeId, NodeId, PlaneHandle, PropValue};
+use dr_strange_core::{Dir, EdgeId, NodeId, NodeRecord, PlaneHandle, PropValue};
 
 use crate::error::Result;
 use crate::fold::{NEXT, OF};
@@ -15,6 +15,25 @@ pub(crate) struct Path {
     pub nodes: Vec<NodeId>,
     /// The run's edge into each node after the first, in order.
     pub hops: Vec<EdgeId>,
+}
+
+/// Whether `run`, whose path is `path`, was served any recorded answer: its
+/// own `served` mark, else, for a run recorded before runs were marked, any of
+/// its answers'.
+pub(crate) fn replayed(plane: &PlaneHandle<'_>, run: &NodeRecord, path: &Path) -> Result<bool> {
+    match crate::runs::text(run, "served").as_str() {
+        "replay" => return Ok(true),
+        "live" => return Ok(false),
+        _ => {}
+    }
+    for hop in &path.hops {
+        if let Some(edge) = plane.edge(*hop)?
+            && matches!(edge.properties.get("served").map(|p| &p.value), Some(PropValue::Str(s)) if s == "replay")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Rebuilds paths, reading each node's outgoing `NEXT` edges once.
@@ -96,6 +115,42 @@ mod tests {
 
     fn task(plane: &PlaneHandle<'_>) -> NodeId {
         plane.query().scan_label("Task").nodes().unwrap()[0].id
+    }
+
+    #[test]
+    fn a_run_is_replayed_by_its_own_mark_else_by_any_answer_served_from_the_recording() {
+        let db = db();
+        let plane = db.plane("fixture_runs").unwrap();
+        let path = Paths::new(&plane).of_task(task(&plane)).unwrap().remove(0);
+        let run = |plane: &PlaneHandle<'_>| plane.node_by_key(&path.run).unwrap().unwrap();
+        let set = |id, key: &str, value: &str| {
+            let mut txn = plane.write().unwrap();
+            let value = dr_strange_core::PropDesc::new(PropValue::Str(value.into()));
+            match id {
+                Some(edge) => txn.set_edge_prop(edge, key, value).unwrap(),
+                None => txn.set_prop(run(&plane).id, key, value).unwrap(),
+            }
+            txn.commit().unwrap();
+        };
+        assert!(
+            !replayed(&plane, &run(&plane), &path).unwrap(),
+            "imported, so live"
+        );
+        set(Some(path.hops[1]), "served", "replay");
+        let plane = db.plane("fixture_runs").unwrap();
+        assert!(
+            replayed(&plane, &run(&plane), &path).unwrap(),
+            "an unmarked run is read from its answers"
+        );
+        set(None, "served", "live");
+        let plane = db.plane("fixture_runs").unwrap();
+        assert!(
+            !replayed(&plane, &run(&plane), &path).unwrap(),
+            "its own mark wins"
+        );
+        set(None, "served", "replay");
+        let plane = db.plane("fixture_runs").unwrap();
+        assert!(replayed(&plane, &run(&plane), &path).unwrap());
     }
 
     #[test]

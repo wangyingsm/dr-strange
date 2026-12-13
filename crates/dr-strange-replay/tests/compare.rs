@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use dr_strange_core::Database;
+use dr_strange_core::{Database, PropDesc, PropValue};
 use dr_strange_replay::checks::{Checks, check};
 use dr_strange_replay::claude_code;
 use dr_strange_replay::compare::{Selector, compare};
@@ -295,4 +295,33 @@ fn a_rev_side_is_resolved_through_the_history_beside_the_runs() {
         side("rev=abcd9").is_ok(),
         "a sha the history lacks is matched as written"
     );
+}
+
+#[test]
+fn a_replayed_run_is_left_out_and_counted_until_a_side_selects_it() {
+    let db = imported(&[matches("south", "(?i)south")]);
+    let plane = db.plane("fixture_runs").unwrap();
+    let mut runs = plane.query().scan_label("Run").nodes().unwrap();
+    runs.sort_by_key(|r| r.external_key.clone());
+    let mut txn = plane.write().unwrap();
+    txn.set_prop(
+        runs[0].id,
+        "served",
+        PropDesc::new(PropValue::Str("replay".into())),
+    )
+    .unwrap();
+    txn.commit().unwrap();
+
+    let out = report(&db, "", "", None);
+    assert!(
+        out.contains("A: every run · 2 run(s), 1 replayed run(s) left out"),
+        "{out}"
+    );
+    assert!(out.contains("`served=replay` selects them"), "{out}");
+    let out = report(&db, "served=replay", "served=live", None);
+    assert!(out.contains("A: served=replay · 1 run(s)\n"), "{out}");
+    assert!(out.contains("B: served=live · 2 run(s)\n"), "{out}");
+    assert!(!out.contains("left out"), "{out}");
+    let err = Selector::parse("served=copy").unwrap_err().to_string();
+    assert!(err.contains("`served=live` or `served=replay`"), "{err}");
 }
