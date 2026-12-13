@@ -17,6 +17,9 @@ All notable changes to Dr Strange are documented here. The format is based on
   and `x-drsg-model`, the model its response reported (#153).
 - Each recorded answer keeps the model its request named, as `request_model`,
   beside the model its response reported (#153).
+- A run the relay replayed is marked `served: replay` on the run itself, once
+  any of its answers was served from the recording. `compare` selects such
+  runs with `served=replay` (#154).
 
 ### Changed
 
@@ -29,6 +32,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   state only other models answered is a miss: asked live by `replay`, refused
   by `strict`. A call naming no model, and an answer recorded before this
   release, match any model (#153).
+- A replayed answer is a copy: no policy or pin serves it or counts it at a
+  state, so replaying no longer strengthens the answer it served, and a state
+  only copies reached is a miss (#154).
+- `compare`, `check`, `judge` and the Runs view leave replayed runs out, and
+  say how many they left out; the Runs view shows them on request (#154).
 
 ## [3.0.1] - 2026-12-13
 

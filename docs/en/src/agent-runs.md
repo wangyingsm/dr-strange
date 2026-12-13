@@ -80,7 +80,9 @@ the task: writing a check of your own replaces it.
 `compare` sets two groups of runs against each other, each picked by filters
 over the runs' own properties: `model=…`, `session=…`, `source=…`, and
 `since=`/`until=` on the start time, joined by `,`, so a group never has to be
-labelled when it is imported. For each check it gives both pass rates and
+labelled when it is imported. A run the relay replayed is left out of both
+groups, and counted, unless a group selects it with `served=replay`
+([Recording through the relay](#recording-through-the-relay)). For each check it gives both pass rates and
 Fisher's exact test, and when the difference is undecided, about how many runs a
 side would decide it at that size. It lists the trajectories — each run's
 sequence of step signatures — with how often each side took each, tested one by
@@ -153,7 +155,20 @@ another. A pin serves its runs whatever model the call names, and refuses what
 it has no answer for, as `strict` does, so a pinned replay never asks the model
 or runs a tool. A replayed answer carries `x-drsg-replayed-from`, the run it
 was served from, and `x-drsg-model`, the model that answered as its response
-reported it; `x-drsg-run` names the run the call itself is recorded as. A state is exact: another system prompt or tool list is another input,
+reported it; `x-drsg-run` names the run the call itself is recorded as.
+
+A replayed call is recorded too, so that `diverge` shows where a replayed agent
+left the recording, but as a copy: its answer, and its run, are marked
+`served: replay`. A copy is never served and never counted at a state, under
+any policy or pin, so replaying a recording does not strengthen the answer it
+served, and a state that only copies reached is a miss. `compare`, `check` and
+`judge` leave replayed runs out, since what they were served was never in
+question, and say how many they left out; in `compare`, `served=replay`
+selects them, to set what a replay was served against the recording. A run is
+a replay once any of its answers was served from the recording. A run recorded
+before drsg 3.1 carries no mark of its own and is read from its answers'.
+
+A state is exact: another system prompt or tool list is another input,
 and is never served a recorded answer. Each answer keeps the system prompt and
 tools of its own call, so an agent that loads a tool mid-run, as Claude Code
 does through `ToolSearch`, is served from there on when it loads the same one.
