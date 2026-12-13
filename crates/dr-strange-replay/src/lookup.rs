@@ -81,6 +81,8 @@ pub struct Hit {
     pub runs: usize,
     /// How many of the runs served from answered at this state.
     pub of: usize,
+    /// The model its response reported, when it reported one.
+    pub model: Option<String>,
 }
 
 /// One continuation the plane holds where a call left it.
@@ -234,6 +236,7 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         run: run_name(&run_of(edge)),
         runs: answer.edges.len(),
         of,
+        model: Some(str_prop(edge, "model")).filter(|m| !m.is_empty()),
     }))
 }
 
@@ -821,6 +824,11 @@ mod tests {
         let q = read(&json!([user("q")]));
         let found = hit(lookup(&db, &asking(&p, "gpt-x"), &q).unwrap());
         assert_eq!(found.run, "dated");
+        assert_eq!(
+            found.model.as_deref(),
+            Some("gpt-x-2026-01-01"),
+            "as reported"
+        );
         let reported = miss(lookup(&db, &asking(&p, "gpt-x-2026-01-01"), &q).unwrap());
         assert!(
             reported.reason.contains("only `gpt-x`"),
@@ -836,6 +844,7 @@ mod tests {
         let q = read(&json!([user("q")]));
         let old = hit(lookup(&db, &asking(&p, "anything"), &q).unwrap());
         assert_eq!((answered(&old), old.of), ("yes", 3), "as before the filter");
+        assert_eq!(old.model, None, "its response reported none");
     }
 
     #[test]

@@ -517,6 +517,11 @@ async fn a_call_is_served_only_answers_recorded_for_the_model_it_names() {
     }
     let b = post(&client, &url("replay"), &asking("B")).await;
     assert_eq!(header(&b, "x-drsg-served").as_deref(), Some("replay"));
+    assert_eq!(
+        header(&b, "x-drsg-model").as_deref(),
+        Some("B-dated"),
+        "the model that answered, as its response reported it"
+    );
     assert_eq!(said(b).await, "B says", "not the answer most runs gave");
     let refused = post(&client, &url("strict"), &asking("C")).await;
     assert_eq!(refused.status(), 422);
@@ -529,6 +534,11 @@ async fn a_call_is_served_only_answers_recorded_for_the_model_it_names() {
     );
     let live = post(&client, &url("replay"), &asking("C")).await;
     assert_eq!(header(&live, "x-drsg-served").as_deref(), Some("live"));
+    assert_eq!(
+        header(&live, "x-drsg-model"),
+        None,
+        "a live answer is its own"
+    );
     assert_eq!(said(live).await, "C says");
 }
 

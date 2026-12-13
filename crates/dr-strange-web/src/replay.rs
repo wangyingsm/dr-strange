@@ -498,8 +498,8 @@ fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
         match replayed(&recorded, call) {
             Ok(Some(hit)) => {
                 recorded.served = Served::Replay;
-                recorded.source = Some(hit.run);
-                return Reply::Whole(served(state, &recorded, call, hit.raw, streamed));
+                recorded.source = Some(hit.run.clone());
+                return Reply::Whole(served(state, &recorded, call, hit, streamed));
             }
             Ok(None) => {}
             Err(refusal) => return Reply::Whole(refusal),
@@ -557,9 +557,10 @@ fn served(
     state: &Arc<AppState>,
     recorded: &Recorded,
     call: &Incoming,
-    raw: String,
+    hit: lookup::Hit,
     streamed: Option<bool>,
 ) -> Outgoing {
+    let raw = hit.raw;
     let relay = &state.relay;
     let run = record(state, recorded, raw.as_bytes());
     let mut headers = told(run.as_deref(), Served::Replay);
@@ -569,6 +570,9 @@ fn served(
         .and_then(|r| HeaderValue::from_str(r).ok())
     {
         headers.push((HeaderName::from_static("x-drsg-replayed-from"), from));
+    }
+    if let Some(model) = hit.model.and_then(|m| HeaderValue::from_str(&m).ok()) {
+        headers.push((HeaderName::from_static("x-drsg-model"), model));
     }
     let answer = serde_json::from_str::<Value>(&raw).map(|mut answer| {
         if recorded.whole.is_some() {
