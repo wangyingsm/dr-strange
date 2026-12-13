@@ -4903,7 +4903,7 @@ pub fn replay_judge(
 ) -> Result<()> {
     use dr_strange_replay::judge::Model;
     let mut models: ahash::AHashMap<String, Box<dyn Model>> = ahash::AHashMap::new();
-    for rule in &config.judge {
+    for rule in config.judge.iter().filter(|r| !r.is_empty()) {
         // Built even for a preview: the cache is keyed by the model's name, and building asks nothing.
         let provider = dr_strange_llm::build_provider(
             rule.provider.as_deref().unwrap_or("openai"),

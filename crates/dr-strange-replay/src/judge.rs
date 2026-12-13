@@ -54,11 +54,12 @@ pub trait Model {
 pub struct Judges(Vec<JudgeRule>);
 
 impl Judges {
-    /// Refuses a judge with no name or rubric, a name a check or judge already
-    /// uses, no samples, or an `against` that names no check.
+    /// Leaves out a judge left empty; refuses one with no name or rubric, a name
+    /// a check or judge already uses, no samples, or an `against` that names no check.
     pub fn new(rules: &[JudgeRule], checks: &[CheckRule]) -> Result<Self> {
+        let rules: Vec<JudgeRule> = rules.iter().filter(|r| !r.is_empty()).cloned().collect();
         let mut seen: AHashSet<&str> = checks.iter().map(|c| c.name.as_str()).collect();
-        for rule in rules {
+        for rule in &rules {
             let refuse = |what: &str| Error::Check {
                 name: rule.name.clone(),
                 what: what.to_string(),
@@ -81,7 +82,7 @@ impl Judges {
                 return Err(refuse(&format!("`against` names no check `{against}`")));
             }
         }
-        Ok(Self(rules.to_vec()))
+        Ok(Self(rules))
     }
 
     /// Whether no judge is configured.
@@ -640,6 +641,20 @@ mod tests {
             &checks,
         );
         assert_eq!(ok.unwrap().rules().len(), 1);
+    }
+
+    #[test]
+    fn a_judge_left_empty_is_no_judge_and_one_half_written_is_refused() {
+        let checks = [check_rule("said")];
+        let empty = Judges::new(&[JudgeRule::default()], &checks).unwrap();
+        assert!(empty.is_empty());
+        let both = Judges::new(&[JudgeRule::default(), rule("j")], &checks).unwrap();
+        assert_eq!(both.rules().len(), 1);
+        let half = JudgeRule {
+            samples: 3,
+            ..JudgeRule::default()
+        };
+        assert!(Judges::new(&[half], &checks).is_err());
     }
 
     #[test]
