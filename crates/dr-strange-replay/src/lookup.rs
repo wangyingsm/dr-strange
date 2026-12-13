@@ -7,8 +7,8 @@
 //! mid-way keeps its path under the environment it opened in, so the walk may
 //! begin at any environment the task was opened in; but a different system
 //! prompt is a different input, so an answer made under another never hits. At that
-//! state each run recorded one answer; the pinned run's is served when a run is
-//! pinned, else the answer most runs gave, its latest recording. Only an answer
+//! state each run recorded one answer. The answer most runs gave is served, its
+//! latest recording; under a pin only the pinned runs' answers count. Only an answer
 //! recorded in the call's own wire format can be served, since what is served
 //! is the body the client of that run received; one recorded from an agent's
 //! export without such a body is never served.
@@ -34,8 +34,35 @@ pub struct Ask<'a> {
     pub plane: &'a RunsPlane,
     /// The call's wire format.
     pub format: Format,
-    /// The run whose answers are served, by name or key; else the most frequent.
-    pub pin: Option<&'a str>,
+    /// The runs whose answers are served; else every run's.
+    pub pin: Option<Pin<'a>>,
+}
+
+/// The recorded runs a pinned replay serves from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pin<'a> {
+    /// One run, by name or key.
+    Run(&'a str),
+    /// Every run whose name starts with this.
+    Prefix(&'a str),
+}
+
+impl Pin<'_> {
+    /// Whether the run keyed `key` is one this pin names.
+    pub fn admits(&self, key: &str) -> bool {
+        match self {
+            Pin::Run(run) => key == *run || run_name(key) == *run,
+            Pin::Prefix(prefix) => run_name(key).starts_with(prefix),
+        }
+    }
+
+    /// Why a state no pinned run reached is a miss.
+    fn unreached(&self) -> String {
+        match self {
+            Pin::Run(run) => format!("run `{run}` did not reach this point"),
+            Pin::Prefix(prefix) => format!("no run named `{prefix}…` reached this point"),
+        }
+    }
 }
 
 /// A recorded answer to serve.
@@ -45,9 +72,9 @@ pub struct Hit {
     pub raw: String,
     /// The run it was recorded in.
     pub run: String,
-    /// How many runs gave this answer here.
+    /// How many of the runs served from gave this answer here.
     pub runs: usize,
-    /// How many runs reached this state at all.
+    /// How many of the runs served from answered at this state.
     pub of: usize,
 }
 
@@ -149,8 +176,7 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         );
     }
     let (answers, elsewhere) = made_here(&handle, &ends, &env)?;
-    let of: usize = answers.iter().map(|a| a.edges.len()).sum();
-    if of == 0 {
+    if answers.iter().all(|a| a.edges.is_empty()) {
         let reason = match elsewhere {
             0 => "no run was answered at this point",
             _ => "this task was recorded with another system prompt or tools",
@@ -158,46 +184,46 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         return miss(messages, reason, Vec::new());
     }
     let node = ends[0].node;
-    let pick = match ask.pin {
-        Some(pin) => answers.iter().find_map(|a| {
-            a.edges
-                .iter()
-                .find(|e| names(&run_of(e), pin))
-                .map(|e| (a, e))
-        }),
-        None => answers
-            .iter()
-            .filter_map(|a| a.latest_in(ask.format).map(|e| (a, e)))
-            .max_by(|(a, x), (b, y)| {
-                (a.edges.len(), str_prop(x, "at")).cmp(&(b.edges.len(), str_prop(y, "at")))
-            }),
-    };
     let unserved = |reason: &str| {
         let siblings = siblings(&handle, node)?;
         miss(messages, reason, siblings)
     };
+    let answers = match ask.pin {
+        Some(pin) => pinned(answers, pin),
+        None => answers,
+    };
+    let of: usize = answers.iter().map(|a| a.edges.len()).sum();
+    let pick = answers
+        .iter()
+        .filter_map(|a| a.latest_in(ask.format).map(|e| (a, e)))
+        .max_by(|(a, x), (b, y)| {
+            (a.edges.len(), str_prop(x, "at")).cmp(&(b.edges.len(), str_prop(y, "at")))
+        });
     let Some((answer, edge)) = pick else {
-        return match ask.pin {
-            Some(pin) => unserved(&format!("run `{pin}` did not reach this point")),
-            None => unserved(&format!(
+        let Some(pin) = ask.pin else {
+            return unserved(&format!(
                 "no answer here was recorded in the {} format with a body to serve",
                 ask.format.as_str()
-            )),
+            ));
         };
+        let Some(latest) = answers.iter().flat_map(|a| &a.edges).max_by_key(|e| {
+            (
+                str_prop(e, "format") == ask.format.as_str(),
+                str_prop(e, "at"),
+            )
+        }) else {
+            return unserved(&pin.unreached());
+        };
+        let run = run_name(&run_of(latest));
+        return unserved(&if str_prop(latest, "format") == ask.format.as_str() {
+            format!("run `{run}` answered here, but kept no body a client received to serve")
+        } else {
+            format!(
+                "run `{run}` answered here in another format than {}",
+                ask.format.as_str()
+            )
+        });
     };
-    if str_prop(edge, "format") != ask.format.as_str() {
-        return unserved(&format!(
-            "run `{}` answered here in another format than {}",
-            run_name(&run_of(edge)),
-            ask.format.as_str()
-        ));
-    }
-    if !servable(edge) {
-        return unserved(&format!(
-            "run `{}` answered here, but kept no body a client received to serve",
-            run_name(&run_of(edge))
-        ));
-    }
     Ok(Lookup::Hit(Hit {
         raw: str_prop(edge, "raw"),
         run: run_name(&run_of(edge)),
@@ -380,9 +406,19 @@ fn run_of(edge: &EdgeRecord) -> String {
     str_prop(edge, "run")
 }
 
-/// Whether the run keyed `key` is the one `pin` names.
-fn names(key: &str, pin: &str) -> bool {
-    key == pin || run_name(key) == pin
+/// `answers` with only the recordings of runs `pin` names, those left empty dropped.
+fn pinned(answers: Vec<Answer>, pin: Pin<'_>) -> Vec<Answer> {
+    answers
+        .into_iter()
+        .map(|a| Answer {
+            edges: a
+                .edges
+                .into_iter()
+                .filter(|e| pin.admits(&run_of(e)))
+                .collect(),
+        })
+        .filter(|a| !a.edges.is_empty())
+        .collect()
 }
 
 /// Whether an answer's hop holds a body a replay can serve.
@@ -461,7 +497,26 @@ mod tests {
     }
 
     fn ask<'a>(plane: &'a RunsPlane, format: Format, pin: Option<&'a str>) -> Ask<'a> {
-        Ask { plane, format, pin }
+        Ask {
+            plane,
+            format,
+            pin: pin.map(Pin::Run),
+        }
+    }
+
+    fn prefixed<'a>(plane: &'a RunsPlane, prefix: &'a str) -> Ask<'a> {
+        Ask {
+            plane,
+            format: Format::OpenAi,
+            pin: Some(Pin::Prefix(prefix)),
+        }
+    }
+
+    fn answered(found: &Hit) -> &str {
+        ["yes", "no", "first", "second", "third"]
+            .into_iter()
+            .find(|a| found.raw.contains(&format!("\"{a}\"")))
+            .unwrap_or_default()
     }
 
     fn user(text: &str) -> Value {
@@ -517,6 +572,125 @@ mod tests {
         let absent = miss(lookup(&db, &ask(&p, Format::OpenAi, Some("zz")), &q).unwrap());
         assert!(absent.reason.contains("`zz`"), "{}", absent.render());
         assert_eq!(absent.siblings.len(), 2);
+    }
+
+    #[test]
+    fn a_prefix_pin_serves_every_run_of_a_declared_name_and_no_other() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        for (task, answer, at) in [
+            ("t1", "first", "2026-12-10T10:00:00Z"),
+            ("t2", "second", "2026-12-10T10:00:01Z"),
+            ("t3", "third", "2026-12-10T10:00:02Z"),
+        ] {
+            record(&db, "base", json!([user(task)]), answer, at);
+            record(
+                &db,
+                "other",
+                json!([user(task)]),
+                "no",
+                "2026-12-10T11:00:00Z",
+            );
+        }
+        let mut runs = Vec::new();
+        for (task, answer) in [("t1", "first"), ("t2", "second"), ("t3", "third")] {
+            let found =
+                hit(lookup(&db, &prefixed(&p, "base"), &read(&json!([user(task)]))).unwrap());
+            assert_eq!(answered(&found), answer, "{task}");
+            assert_eq!((found.runs, found.of), (1, 1), "only the pinned runs count");
+            runs.push(found.run);
+        }
+        assert_eq!(runs, ["base", "base~2", "base~3"]);
+        let exact = ask(&p, Format::OpenAi, Some("base~2"));
+        assert_eq!(
+            answered(&hit(
+                lookup(&db, &exact, &read(&json!([user("t2")]))).unwrap()
+            )),
+            "second"
+        );
+        let other = miss(lookup(&db, &exact, &read(&json!([user("t1")]))).unwrap());
+        assert!(
+            other.reason.contains("`base~2` did not reach"),
+            "{}",
+            other.reason
+        );
+        let none = miss(lookup(&db, &prefixed(&p, "zz"), &read(&json!([user("t1")]))).unwrap());
+        assert!(
+            none.reason.contains("no run named `zz…`"),
+            "{}",
+            none.reason
+        );
+        assert_eq!(
+            none.siblings.len(),
+            2,
+            "what was recorded there is still named"
+        );
+    }
+
+    #[test]
+    fn a_prefix_needs_no_numbered_suffix_and_matches_as_plain_text() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        record(
+            &db,
+            "base/a",
+            json!([user("t1")]),
+            "first",
+            "2026-12-10T10:00:00Z",
+        );
+        record(
+            &db,
+            "base/b",
+            json!([user("t2")]),
+            "second",
+            "2026-12-10T10:00:01Z",
+        );
+        record(
+            &db,
+            "baseline",
+            json!([user("t1")]),
+            "no",
+            "2026-12-10T10:00:02Z",
+        );
+        let t1 = read(&json!([user("t1")]));
+        let t2 = read(&json!([user("t2")]));
+        assert_eq!(
+            answered(&hit(lookup(&db, &prefixed(&p, "base/"), &t1).unwrap())),
+            "first"
+        );
+        assert_eq!(
+            answered(&hit(lookup(&db, &prefixed(&p, "base/"), &t2).unwrap())),
+            "second"
+        );
+        let wide = hit(lookup(&db, &prefixed(&p, "base"), &t1).unwrap());
+        assert_eq!(
+            (answered(&wide), wide.of),
+            ("no", 2),
+            "`base` also covers `baseline`"
+        );
+    }
+
+    #[test]
+    fn runs_under_a_prefix_answering_one_state_serve_the_majority_then_the_latest() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        let q = json!([user("q")]);
+        record(&db, "b", q.clone(), "yes", "2026-12-10T10:00:00Z");
+        record(&db, "b", q.clone(), "no", "2026-12-10T10:00:01Z");
+        record(&db, "b", q.clone(), "yes", "2026-12-10T10:00:02Z");
+        record(&db, "a", q.clone(), "no", "2026-12-10T10:00:03Z");
+        record(&db, "a", q.clone(), "no", "2026-12-10T10:00:04Z");
+        let q = read(&q);
+        let majority = hit(lookup(&db, &prefixed(&p, "b"), &q).unwrap());
+        assert_eq!((answered(&majority), majority.run.as_str()), ("yes", "b~3"));
+        assert_eq!((majority.runs, majority.of), (2, 3));
+        record(&db, "b", json!([user("q")]), "no", "2026-12-10T10:00:05Z");
+        let tie = hit(lookup(&db, &prefixed(&p, "b"), &q).unwrap());
+        assert_eq!(
+            (answered(&tie), tie.run.as_str()),
+            ("no", "b~4"),
+            "a tie goes to the latest"
+        );
     }
 
     #[test]

@@ -38,7 +38,7 @@ use dr_strange_replay::canon::CallIds;
 use dr_strange_replay::config::Config;
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
-use dr_strange_replay::lookup::{self, Ask, Lookup, Miss};
+use dr_strange_replay::lookup::{self, Ask, Lookup, Miss, Pin};
 use dr_strange_replay::mirror::{Dialect, Mirror};
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::rev::Stamper;
@@ -599,7 +599,7 @@ fn keep(relay: &Relay, r: &Recorded, id: &str, answer: &Value, issued: bool) {
 /// The recorded answer to serve, `None` to ask the model, or a strict refusal.
 fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<lookup::Hit>, Outgoing> {
     let pin = match &call.policy {
-        Policy::Pin(run) => Some(run.as_str()),
+        Policy::Pin(run) => Some(Pin::Run(run)),
         _ => None,
     };
     let ask = Ask {
