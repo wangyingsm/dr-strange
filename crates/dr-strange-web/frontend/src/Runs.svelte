@@ -2,7 +2,7 @@
   import { rpc } from './rpc.js'
   import { unwrap } from './wires.js'
   import { buildTree, runName, runsPlaneOf, stampOf } from './runtree.js'
-  import { compareRuns, intervalText, rateText, sideLabel, signed } from './compare.js'
+  import { checkText, compareRuns, forkOutcome, intervalText, rateText, sideLabel, signed } from './compare.js'
 
   // `plane` is the app-wide current plane; its runs sit beside it in `<plane>_runs`.
   let { plane } = $props()
@@ -264,6 +264,32 @@
         </p>
       {/each}
 
+      <h3>First forks <span class="muted">where each task's runs first differ, and what each branch led to</span></h3>
+      {#if r.forks.length}
+        {#each r.forks as f (f.task.key)}
+          <p class="fork-head">
+            <code>{f.task.key}</code> {f.task.text}<br />
+            <span class="muted">{f.shared} step{f.shared === 1 ? '' : 's'} shared, then {f.branches.length} branches at {f.at}</span>{#if forkOutcome(f)}<span class:muted={f.spread === 0} class:differs={f.spread > 0}>, {forkOutcome(f)}</span>{/if}
+          </p>
+          <table>
+            <thead><tr><th>A</th><th>B</th><th>What changed</th><th>Led to</th></tr></thead>
+            <tbody>
+              {#each f.branches as b, i (i)}
+                <tr>
+                  <td>{b.a}</td><td>{b.b}</td><td><code>{b.said}</code></td>
+                  <td>
+                    {#each b.checks as c, k (k)}{#if k}&nbsp;·&nbsp;{/if}<span class:differs={c.differs}>{checkText(c)}</span>{:else}<span class="muted">no run here has been checked</span>{/each}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/each}
+        {#if r.forked > r.forks.length}<p class="muted">… {r.forked - r.forks.length} more task(s) fork</p>{/if}
+      {:else}
+        <p class="muted">None: no task's runs on both sides differ.</p>
+      {/if}
+
       <h3>Trajectories <span class="muted">{r.distinct} distinct · Fisher, Bonferroni over {r.distinct}</span></h3>
       <table>
         <thead><tr><th>A</th><th>B</th><th>p</th><th>Tools called, step by step</th></tr></thead>
@@ -410,6 +436,13 @@
   .step {
     margin-top: 2px;
     font-size: 0.85em;
+  }
+  .fork-head {
+    margin: 10px 0 2px;
+  }
+  .differs {
+    color: var(--accent, #7c3aed);
+    font-weight: 600;
   }
   pre.note {
     white-space: pre-wrap;

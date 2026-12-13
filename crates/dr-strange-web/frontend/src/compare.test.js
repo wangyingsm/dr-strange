@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { compareRuns, intervalText, rateText, sideLabel, signed } from './compare.js'
+import { checkText, compareRuns, forkOutcome, intervalText, rateText, sideLabel, signed } from './compare.js'
 
 describe('compare formatting', () => {
   test('an empty selector is every run', () => {
@@ -21,6 +21,16 @@ describe('compare formatting', () => {
   test('a cost without an interval says what it needs', () => {
     expect(intervalText({ interval: null })).toBe('needs 5 runs a side')
     expect(intervalText({ interval: [-1, 2.5] })).toBe('[−1.0, +2.5]')
+  })
+
+  test('a fork says whether its branches led apart, and each branch what it led to', () => {
+    const checked = { checks: [{ name: 'south', judge: false, tally: { passed: 1, runs: 2 } }, { name: 'right', judge: true, tally: { passed: 2, runs: 2 } }] }
+    const unchecked = { checks: [] }
+    expect(forkOutcome({ spread: 0.5, branches: [checked] })).toBe('leading to different outcomes')
+    expect(forkOutcome({ spread: 0, branches: [checked] })).toBe('leading to the same outcomes')
+    expect(forkOutcome({ spread: 0, branches: [unchecked] })).toBe('')
+    expect(checkText(checked.checks[0])).toBe('south 1/2 50%')
+    expect(checkText(checked.checks[1])).toBe('right (judge) 2/2 100%')
   })
 })
 

@@ -13,6 +13,17 @@ export function rateText(t) {
   return `${t.passed}/${t.runs} ${Math.round((t.passed / t.runs) * 100)}%`
 }
 
+/** What a fork's branches led to, in words; empty when no run of it was checked. */
+export function forkOutcome(fork) {
+  if (fork.spread > 0) return 'leading to different outcomes'
+  return fork.branches.some((b) => b.checks.length) ? 'leading to the same outcomes' : ''
+}
+
+/** One check's tally over a branch, as `name passed/runs pct%`. */
+export function checkText(check) {
+  return `${check.name}${check.judge ? ' (judge)' : ''} ${rateText(check.tally)}`
+}
+
 /** A number with an explicit sign and one decimal. */
 export function signed(n) {
   const r = Math.round(n * 10) / 10
