@@ -216,6 +216,15 @@ fn the_hop_into_an_answer_carries_the_call_and_the_run_its_totals() {
         prop(&hop.properties, "source"),
         &PropValue::Str("claude-code".into())
     );
+    let asked = last
+        .request
+        .model
+        .clone()
+        .expect("the fixture names a model");
+    assert_eq!(
+        prop(&hop.properties, "request_model"),
+        &PropValue::Str(asked)
+    );
 }
 
 /// The fixture read with one rule of the user's: every digit becomes `#`.

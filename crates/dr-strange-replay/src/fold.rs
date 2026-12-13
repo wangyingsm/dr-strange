@@ -366,6 +366,7 @@ impl Batch {
             let mut call = hop(&ex.response.rules);
             call.extend(answer(
                 import.signatures,
+                &ex.request,
                 &ex.response,
                 &ex.request_id,
                 &ex.at,
@@ -447,9 +448,11 @@ pub(crate) fn env_key(task: &NodeKey, request: &Request) -> NodeKey {
     NodeKey::of("env", &[task.as_str(), &system, &tools])
 }
 
-/// An answer hop's own properties: its signature, ids, time, model and cost.
+/// An answer hop's own properties: its signature, ids, time, the model its
+/// request named and the one its response reported, and cost.
 pub(crate) fn answer(
     signatures: &Signatures,
+    request: &Request,
     response: &Response,
     request_id: &str,
     at: &str,
@@ -463,6 +466,7 @@ pub(crate) fn answer(
         ("at", s(at)),
         ("stop_reason", opt(response.stop_reason.as_deref())),
         ("model", opt(response.model.as_deref())),
+        ("request_model", opt(request.model.as_deref())),
     ]));
     call.extend(usage(response.usage));
     call
