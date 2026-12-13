@@ -543,6 +543,57 @@ async fn a_call_is_served_only_answers_recorded_for_the_model_it_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_answer_is_recorded_as_a_copy_and_never_served_or_counted() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let (upstream, seen) = stub_by(move |_| {
+        let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let word = if n == 2 { "no" } else { "yes" };
+        let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": word}}]});
+        ("application/json", answer.to_string())
+    });
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+
+    let mut live = Vec::new();
+    for _ in 0..3 {
+        let r = post(&client, &url("record"), &chat("q")).await;
+        live.push(header(&r, "x-drsg-run").unwrap());
+    }
+    let mut copy = String::new();
+    for _ in 0..3 {
+        let r = post(&client, &url("replay"), &chat("q")).await;
+        assert_eq!(header(&r, "x-drsg-served").as_deref(), Some("replay"));
+        let from = header(&r, "x-drsg-replayed-from").unwrap();
+        assert!(
+            live[..2].contains(&from),
+            "served from a live run, not a copy: {from}"
+        );
+        copy = header(&r, "x-drsg-run").unwrap();
+        assert!(
+            !live.contains(&copy),
+            "a replay is recorded as a run of its own"
+        );
+        assert_eq!(
+            said(r).await,
+            "yes",
+            "copies of `yes` do not outvote anything"
+        );
+    }
+    let pinned = post(&client, &url(&format!("pin:{copy}")), &chat("q")).await;
+    assert_eq!(pinned.status(), 422);
+    let why = pinned.text().await.unwrap();
+    assert!(why.contains("only as a replayed copy"), "{why}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        3,
+        "only the recordings reached the provider"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_browser_page_a_foreign_host_and_an_unknown_policy_are_refused() {
     let (upstream, seen) = stub(json!({}));
     let (base, _db) = serve(&upstream);

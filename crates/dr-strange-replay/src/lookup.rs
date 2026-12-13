@@ -8,7 +8,9 @@
 //! begin at any environment the task was opened in; but a different system
 //! prompt is a different input, so an answer made under another never hits. At that
 //! state each run recorded one answer. The answer most runs gave is served, its
-//! latest recording; under a pin only the pinned runs' answers count, and
+//! latest recording, counting only answers given live: a replayed answer is
+//! recorded too, as a copy, and is neither served nor counted. Under a pin only
+//! the pinned runs' answers count, and
 //! otherwise only those recorded for the model the call names (an answer
 //! recorded before requests' models were kept counts for any). Only an answer
 //! recorded in the call's own wire format can be served, since what is served
@@ -61,11 +63,20 @@ impl Pin<'_> {
         }
     }
 
-    /// Why a state no pinned run reached is a miss.
-    fn unreached(&self) -> String {
-        match self {
-            Pin::Run(run) => format!("run `{run}` did not reach this point"),
-            Pin::Prefix(prefix) => format!("no run named `{prefix}…` reached this point"),
+    /// Why a state no pinned run answered live is a miss, `copied` when one
+    /// reached it only as a replayed copy.
+    fn unreached(&self, copied: bool) -> String {
+        match (self, copied) {
+            (Pin::Run(run), false) => format!("run `{run}` did not reach this point"),
+            (Pin::Prefix(prefix), false) => {
+                format!("no run named `{prefix}…` reached this point")
+            }
+            (Pin::Run(run), true) => {
+                format!("run `{run}` reached this point only as a replayed copy")
+            }
+            (Pin::Prefix(prefix), true) => {
+                format!("runs named `{prefix}…` reached this point only as replayed copies")
+            }
         }
     }
 }
@@ -219,7 +230,7 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
                 str_prop(e, "at"),
             )
         }) else {
-            return unserved(&pin.unreached());
+            return unserved(&pin.unreached(false));
         };
         let run = run_name(&run_of(latest));
         return unserved(&if str_prop(latest, "format") == ask.format.as_str() {
@@ -414,11 +425,30 @@ fn run_of(edge: &EdgeRecord) -> String {
     str_prop(edge, "run")
 }
 
-/// The recordings `ask` may be served from: a pin's runs, else those made for
-/// the model the call names; why none are, when none are.
+/// The recordings `ask` may be served from: answers given live, a pin's runs'
+/// or else those made for the model the call names; why none are, when none are.
 fn served_from(answers: Vec<Answer>, ask: &Ask<'_>) -> std::result::Result<Vec<Answer>, String> {
+    let copies: Vec<String> = answers
+        .iter()
+        .flat_map(|a| &a.edges)
+        .filter(|e| copied(e))
+        .map(run_of)
+        .collect();
+    let answers = kept(answers, |e| !copied(e));
+    if answers.is_empty() {
+        return Err(format!(
+            "only replayed copies were recorded here ({}), no answer given live",
+            copies.len()
+        ));
+    }
     match (ask.pin, ask.model) {
-        (Some(pin), _) => Ok(kept(answers, |e| pin.admits(&run_of(e)))),
+        (Some(pin), _) => {
+            let answers = kept(answers, |e| pin.admits(&run_of(e)));
+            if answers.is_empty() {
+                return Err(pin.unreached(copies.iter().any(|run| pin.admits(run))));
+            }
+            Ok(answers)
+        }
         (None, Some(model)) => {
             let others = other_models(&answers, model);
             let answers = kept(answers, |e| asked_for(e, model));
@@ -443,6 +473,11 @@ fn kept(answers: Vec<Answer>, keep: impl Fn(&EdgeRecord) -> bool) -> Vec<Answer>
         })
         .filter(|a| !a.edges.is_empty())
         .collect()
+}
+
+/// Whether an answer hop is a replayed copy rather than an answer given live.
+fn copied(edge: &EdgeRecord) -> bool {
+    str_prop(edge, "served") == "replay"
 }
 
 /// Whether an answer was recorded for a call naming `model`; one recorded
@@ -516,6 +551,18 @@ mod tests {
     /// Records `call` answered `answer` at `at`, the response's other fields
     /// taken from `reply`.
     fn record_reply(db: &Database, run: &str, call: Value, reply: Value, said: (&str, &str, bool)) {
+        record_served(db, run, call, reply, said, Served::Live);
+    }
+
+    /// [`record_reply`], recorded as served `served`.
+    fn record_served(
+        db: &Database,
+        run: &str,
+        call: Value,
+        reply: Value,
+        said: (&str, &str, bool),
+        served: Served,
+    ) {
         let (answer, at, body) = said;
         let mut ids = CallIds::default();
         let noise = Noise::none();
@@ -544,7 +591,7 @@ mod tests {
                 raw: body.then_some(raw.as_str()),
                 request_id: "r",
                 at,
-                served: Served::Live,
+                served,
             },
         )
         .unwrap();
@@ -845,6 +892,60 @@ mod tests {
         let old = hit(lookup(&db, &asking(&p, "anything"), &q).unwrap());
         assert_eq!((answered(&old), old.of), ("yes", 3), "as before the filter");
         assert_eq!(old.model, None, "its response reported none");
+    }
+
+    #[test]
+    fn replayed_copies_are_neither_served_nor_counted() {
+        let db = recorded();
+        let p = plane();
+        let q = json!([user("q")]);
+        for (n, at) in [
+            "2026-12-10T11:00:00Z",
+            "2026-12-10T11:00:01Z",
+            "2026-12-10T11:00:02Z",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let call = json!({"messages": q});
+            record_served(
+                &db,
+                &format!("copy{n}"),
+                call,
+                json!({}),
+                ("no", at, true),
+                Served::Replay,
+            );
+        }
+        let read = read(&q);
+        let served = hit(lookup(&db, &ask(&p, Format::OpenAi, None), &read).unwrap());
+        assert_eq!((answered(&served), served.runs, served.of), ("yes", 2, 3));
+        let pinned = miss(lookup(&db, &ask(&p, Format::OpenAi, Some("copy0")), &read).unwrap());
+        assert!(
+            pinned
+                .reason
+                .contains("`copy0` reached this point only as a replayed copy"),
+            "{}",
+            pinned.reason
+        );
+
+        let only = Database::in_memory().unwrap();
+        let call = json!({"messages": q});
+        record_served(
+            &only,
+            "copy",
+            call,
+            json!({}),
+            ("no", "2026-12-10T11:00:00Z", true),
+            Served::Replay,
+        );
+        let m = miss(lookup(&only, &ask(&p, Format::OpenAi, None), &read).unwrap());
+        assert!(
+            m.reason
+                .contains("only replayed copies were recorded here (1)"),
+            "{}",
+            m.reason
+        );
     }
 
     #[test]
