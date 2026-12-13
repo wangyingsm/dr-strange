@@ -104,6 +104,20 @@ impl Default for JudgeRule {
     }
 }
 
+impl CheckRule {
+    /// Whether nothing is written in it: a `[[replay.check]]` left empty is no check.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl JudgeRule {
+    /// Whether nothing is written in it: a `[[replay.judge]]` left empty is no judge.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A fractional threshold in a config, compared by value.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(transparent)]
@@ -250,6 +264,13 @@ mod tests {
         assert_eq!(cfg.check[0].final_matches.as_deref(), Some("(?i)south"));
         assert!(cfg.check[1].grounded_numbers);
         assert!(toml::from_str::<Config>("[[check]]\nname = \"x\"\ncommand = \"a.sh\"").is_err());
+    }
+
+    #[test]
+    fn a_judge_left_empty_is_empty_and_one_with_any_field_is_not() {
+        let cfg = parse("[[judge]]\n[[judge]]\nsamples = 3\n");
+        assert!(cfg.judge[0].is_empty());
+        assert!(!cfg.judge[1].is_empty());
     }
 
     #[test]

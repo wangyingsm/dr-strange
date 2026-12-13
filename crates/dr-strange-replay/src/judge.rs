@@ -20,6 +20,7 @@ use crate::checks::{CHECKS, Transcript};
 use crate::config::{CheckRule, JudgeRule};
 use crate::error::{Error, Result};
 use crate::fold::{Mode, RunsPlane};
+use crate::outcome::OUTCOME;
 use crate::path::Paths;
 use crate::runs::text;
 
@@ -54,11 +55,21 @@ pub trait Model {
 pub struct Judges(Vec<JudgeRule>);
 
 impl Judges {
-    /// Refuses a judge with no name or rubric, a name a check or judge already
-    /// uses, no samples, or an `against` that names no check.
+    /// Leaves out a judge left empty; refuses one with no name or rubric, a name
+    /// a check or judge already uses, no samples, or an `against` that names no
+    /// check, where with none configured the check is `outcome`.
     pub fn new(rules: &[JudgeRule], checks: &[CheckRule]) -> Result<Self> {
-        let mut seen: AHashSet<&str> = checks.iter().map(|c| c.name.as_str()).collect();
-        for rule in rules {
+        let rules: Vec<JudgeRule> = rules.iter().filter(|r| !r.is_empty()).cloned().collect();
+        let mut names: Vec<&str> = checks
+            .iter()
+            .filter(|c| !c.is_empty())
+            .map(|c| c.name.as_str())
+            .collect();
+        if names.is_empty() {
+            names.push(OUTCOME);
+        }
+        let mut seen: AHashSet<&str> = names.iter().copied().collect();
+        for rule in &rules {
             let refuse = |what: &str| Error::Check {
                 name: rule.name.clone(),
                 what: what.to_string(),
@@ -76,12 +87,12 @@ impl Judges {
                 return Err(refuse("`samples` must be at least 1"));
             }
             if let Some(against) = &rule.against
-                && !checks.iter().any(|c| &c.name == against)
+                && !names.contains(&against.as_str())
             {
                 return Err(refuse(&format!("`against` names no check `{against}`")));
             }
         }
-        Ok(Self(rules.to_vec()))
+        Ok(Self(rules))
     }
 
     /// Whether no judge is configured.
@@ -170,12 +181,29 @@ pub struct Judged {
     pub unread: Vec<String>,
     /// One report per judge.
     pub reports: Vec<Report>,
+    /// Judges whose verdicts the plane holds and the config no longer names;
+    /// apply removes their verdicts, so `compare` stops testing them.
+    pub retired: Vec<String>,
 }
 
 impl Judged {
     /// A report for a person.
     pub fn render(&self, plane: &RunsPlane) -> String {
         let mut out = format!("{} run(s) in `{}`\n", self.runs, plane.as_str());
+        if self.reports.is_empty() {
+            out.push_str(
+                "no judges: no run is put to a model, and its outcome is left to people\n",
+            );
+        }
+        if !self.retired.is_empty() {
+            let names = self.retired.join(", ");
+            out.push_str(&match self.mode {
+                Mode::Preview => format!(
+                    "dry run: the verdicts of {names}, no longer configured, would be retired; pass --apply to retire them\n"
+                ),
+                Mode::Apply => format!("retired the verdicts of {names}, no longer configured\n"),
+            });
+        }
         for r in &self.reports {
             out.push_str(&format!(
                 "  {}: {}/{} passed{}\n    {}\n",
@@ -195,7 +223,7 @@ impl Judged {
                 "dry run: {} model call(s) needed; pass --apply to make them\n",
                 self.wanted
             )),
-            Mode::Apply => {
+            Mode::Apply if !self.reports.is_empty() => {
                 out.push_str(&format!(
                     "{} model call(s) made, {} not cached\n",
                     self.asked,
@@ -223,7 +251,7 @@ impl Judged {
                     ));
                 }
             }
-            Mode::Preview => {}
+            Mode::Preview | Mode::Apply => {}
         }
         out
     }
@@ -240,7 +268,8 @@ struct Run {
 
 /// Puts every run in `plane` to every judge. In preview nothing is asked and
 /// the cached samples are tallied; on apply each judge's `model` is asked for
-/// the samples still missing, and verdicts and calibration are written.
+/// the samples still missing, and verdicts and calibration are written, which
+/// retires the verdicts of a judge the config no longer names.
 pub fn judge(
     db: &Database,
     plane: &RunsPlane,
@@ -253,6 +282,10 @@ pub fn judge(
     let mut judged = Judged {
         mode,
         runs: runs.len(),
+        retired: calibrations(&handle)?
+            .into_keys()
+            .filter(|name| !judges.rules().iter().any(|r| &r.name == name))
+            .collect(),
         ..Judged::default()
     };
     let mut run_verdicts: AHashMap<NodeId, BTreeMap<String, bool>> = AHashMap::new();
@@ -319,7 +352,7 @@ pub fn judge(
         );
         judged.reports.push(report);
     }
-    if mode == Mode::Apply {
+    if mode == Mode::Apply && !(judges.is_empty() && judged.retired.is_empty()) {
         write(&handle, &runs, &run_verdicts, &node_samples, calibrations)?;
     }
     Ok(judged)
@@ -643,6 +676,20 @@ mod tests {
     }
 
     #[test]
+    fn a_judge_left_empty_is_no_judge_and_one_half_written_is_refused() {
+        let checks = [check_rule("said")];
+        let empty = Judges::new(&[JudgeRule::default()], &checks).unwrap();
+        assert!(empty.is_empty());
+        let both = Judges::new(&[JudgeRule::default(), rule("j")], &checks).unwrap();
+        assert_eq!(both.rules().len(), 1);
+        let half = JudgeRule {
+            samples: 3,
+            ..JudgeRule::default()
+        };
+        assert!(Judges::new(&[half], &checks).is_err());
+    }
+
+    #[test]
     fn a_reply_is_read_from_its_first_line() {
         assert_eq!(read("PASS\nbecause"), Some(true));
         assert_eq!(read("\n  **fail** — wrong total"), Some(false));
@@ -710,6 +757,46 @@ mod tests {
         let after = judge(&db, &plane, &judges, &passes(), Mode::Preview).unwrap();
         assert_eq!((after.wanted, after.asked), (0, 0), "the cache is read");
         assert_eq!(after.reports[0].judged, 3);
+    }
+
+    #[test]
+    fn with_no_judge_nothing_is_asked_and_apply_retires_the_stored_verdicts() {
+        let (db, plane) = db();
+        let checks = [check_rule("said")];
+        let judges = Judges::new(&[rule("right")], &checks).unwrap();
+        let passes = models("right", scripted(&["PASS"]));
+        judge(&db, &plane, &judges, &passes, Mode::Apply).unwrap();
+        let none = Judges::new(&[JudgeRule::default()], &checks).unwrap();
+
+        let preview = judge(&db, &plane, &none, &passes, Mode::Preview).unwrap();
+        assert_eq!(
+            (preview.asked, preview.retired.as_slice()),
+            (0, ["right".to_string()].as_slice())
+        );
+        let said = preview.render(&plane);
+        assert!(said.contains("left to people"), "{said}");
+        assert!(said.contains("would be retired"), "{said}");
+        let handle = plane.open(&db).unwrap();
+        assert!(
+            calibrations(&handle).unwrap().contains_key("right"),
+            "a preview writes nothing"
+        );
+
+        let applied = judge(&db, &plane, &none, &passes, Mode::Apply).unwrap();
+        assert_eq!(applied.asked, 0);
+        assert!(
+            applied
+                .render(&plane)
+                .contains("retired the verdicts of right")
+        );
+        assert!(calibrations(&handle).unwrap().is_empty());
+        for run in read_runs(&handle).unwrap() {
+            let node = handle.node(run.id).unwrap().unwrap();
+            assert_eq!(text(&node, JUDGED), "{}");
+        }
+        let again = judge(&db, &plane, &none, &passes, Mode::Apply).unwrap();
+        assert!(again.retired.is_empty(), "nothing is left to retire");
+        assert!(!again.render(&plane).contains("model call"));
     }
 
     #[test]

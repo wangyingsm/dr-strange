@@ -90,6 +90,43 @@ fn two_sides_split_by_time_are_compared_check_by_check_and_step_by_step() {
 }
 
 #[test]
+fn the_first_fork_shows_what_changed_and_what_each_branch_led_to() {
+    let db = imported(&[matches("south", "(?i)south"), matches("dollar", r"\$")]);
+    let out = report(
+        &db,
+        &format!("until={SPLIT}"),
+        &format!("since={SPLIT}"),
+        None,
+    );
+    assert!(
+        out.contains("then 2 branches at the environment, leading to different outcomes:"),
+        "{out}"
+    );
+    assert!(out.contains("its own definition of Artifact ("), "{out}");
+    assert!(out.contains("→ ≠ dollar 1/2 50% · south 2/2 100%"), "{out}");
+    assert!(
+        out.contains("→ ≠ dollar 1/1 100% · south 1/1 100%"),
+        "{out}"
+    );
+    let forks = out.find("first forks").unwrap();
+    assert!(
+        forks < out.find("trajectories:").unwrap(),
+        "the forks come before the trajectories: {out}"
+    );
+
+    let alone = report(
+        &db,
+        &format!("until={SPLIT}"),
+        &format!("until={SPLIT}"),
+        None,
+    );
+    assert!(
+        alone.contains("none: no task's runs on both sides differ"),
+        "{alone}"
+    );
+}
+
+#[test]
 fn unchecked_runs_say_how_to_check_them_and_an_empty_side_compares_nothing() {
     let db = imported(&[]);
     let out = report(&db, "", "", None);

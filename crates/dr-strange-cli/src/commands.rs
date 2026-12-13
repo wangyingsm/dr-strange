@@ -4816,7 +4816,7 @@ pub fn replay_import(
     };
     let folded = fold::fold(db, &plane, &import, mode)?;
     out.write_all(folded.render(&plane, &export.skipped).as_bytes())?;
-    if mode == fold::Mode::Apply && !judges.is_empty() {
+    if mode == fold::Mode::Apply {
         let checked = checks::check(db, &plane, &judges, mode)?;
         out.write_all(checked.render(&plane).as_bytes())?;
     }
@@ -4903,7 +4903,7 @@ pub fn replay_judge(
 ) -> Result<()> {
     use dr_strange_replay::judge::Model;
     let mut models: ahash::AHashMap<String, Box<dyn Model>> = ahash::AHashMap::new();
-    for rule in &config.judge {
+    for rule in config.judge.iter().filter(|r| !r.is_empty()) {
         // Built even for a preview: the cache is keyed by the model's name, and building asks nothing.
         let provider = dr_strange_llm::build_provider(
             rule.provider.as_deref().unwrap_or("openai"),
@@ -4929,10 +4929,6 @@ fn replay_judge_with(
 ) -> Result<()> {
     use dr_strange_replay::{fold, judge};
     let judges = judge::Judges::new(&config.judge, &config.check)?;
-    if judges.is_empty() {
-        out.write_all(b"no judges: add a [[replay.judge]] to drsg.toml\n")?;
-        return Ok(());
-    }
     let plane = fold::RunsPlane::named(plane);
     let mode = if apply {
         fold::Mode::Apply
@@ -4944,7 +4940,8 @@ fn replay_judge_with(
     Ok(())
 }
 
-/// Judges every run in a runs plane with `[[replay.check]]`, storing the verdicts on apply.
+/// Judges every run in a runs plane with `[[replay.check]]`, or the `outcome`
+/// check when there is none, storing the verdicts on apply.
 #[cfg(feature = "replay")]
 pub fn replay_check(
     db: &Database,
@@ -4955,10 +4952,6 @@ pub fn replay_check(
 ) -> Result<()> {
     use dr_strange_replay::{checks, fold};
     let judges = checks::Checks::new(&config.check)?;
-    if judges.is_empty() {
-        out.write_all(b"no checks: add a [[replay.check]] to drsg.toml\n")?;
-        return Ok(());
-    }
     let plane = fold::RunsPlane::named(plane);
     let mode = if apply {
         fold::Mode::Apply
@@ -5819,7 +5812,10 @@ mod tests {
         cap(|o| replay_import(&db, &import, "code", true, o));
 
         let none = cap(|o| replay_judge(&db, "code", &Config::default(), true, o));
-        assert!(none.starts_with("no judges"), "{none}");
+        assert!(
+            none.contains("no judges: no run is put to a model"),
+            "{none}"
+        );
         let preview = cap(|o| replay_judge(&db, "code", &config, false, o));
         assert!(preview.contains("3 model call(s) needed"), "{preview}");
 
@@ -5837,6 +5833,16 @@ mod tests {
         assert!(
             !cached.contains("needed"),
             "a preview reads the cache: {cached}"
+        );
+
+        let emptied = Config {
+            judge: vec![JudgeRule::default()],
+            ..config.clone()
+        };
+        let retired = cap(|o| replay_judge(&db, "code", &emptied, true, o));
+        assert!(
+            retired.contains("retired the verdicts of right"),
+            "{retired}"
         );
 
         let clash = Config {
@@ -5876,8 +5882,9 @@ mod tests {
         let imported = cap(|o| replay_import(&db, &import, "code", true, o));
         assert!(imported.contains("south: 3/3 passed"), "{imported}");
 
-        let none = cap(|o| replay_check(&db, "code", &Config::default(), true, o));
-        assert!(none.starts_with("no checks"), "{none}");
+        let none = cap(|o| replay_check(&db, "code", &Config::default(), false, o));
+        assert!(none.contains("no checks: `outcome` reads"), "{none}");
+        assert!(none.contains("outcome: "), "{none}");
         let preview = cap(|o| replay_check(&db, "code_runs", &south("West"), false, o));
         assert!(preview.contains("3 with changed verdicts"), "{preview}");
         assert!(preview.contains("pass --apply"), "{preview}");

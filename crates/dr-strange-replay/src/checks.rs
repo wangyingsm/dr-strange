@@ -1,4 +1,5 @@
-//! Checks: the user's assertions over a finished run (`[[replay.check]]`).
+//! Checks: the user's assertions over a finished run (`[[replay.check]]`), or,
+//! when there are none, the built-in [`outcome`](crate::outcome) check.
 //!
 //! A run is judged from the plane, along its own path, so changing a check and
 //! running it again reaches every run already imported. Each run's verdicts
@@ -15,6 +16,7 @@ use serde_json::Value;
 use crate::config::CheckRule;
 use crate::error::{Error, Result};
 use crate::fold::{Mode, RunsPlane};
+use crate::outcome::{self, OUTCOME};
 use crate::path::{Path, Paths};
 use crate::runs::text;
 
@@ -39,18 +41,20 @@ struct Check {
 enum Test {
     FinalMatches(Regex),
     GroundedNumbers,
+    Outcome,
 }
 
 /// A run's verdicts: check name to whether it passed.
 pub type Verdicts = BTreeMap<String, bool>;
 
 impl Checks {
-    /// Compiles `[[replay.check]]`; refuses a check with no name, a name used
-    /// twice, or other than exactly one assertion.
+    /// Compiles `[[replay.check]]`, leaving out a check left empty, and falls back
+    /// to the `outcome` check when none is left; refuses a check with no name, a
+    /// name used twice, or other than exactly one assertion.
     pub fn new(rules: &[CheckRule]) -> Result<Self> {
         let mut seen = AHashSet::new();
         let mut checks = Vec::new();
-        for rule in rules {
+        for rule in rules.iter().filter(|r| !r.is_empty()) {
             let refuse = |what: &str| Error::Check {
                 name: rule.name.clone(),
                 what: what.to_string(),
@@ -77,12 +81,24 @@ impl Checks {
                 test,
             });
         }
+        if checks.is_empty() {
+            checks.push(Check {
+                name: OUTCOME.to_string(),
+                test: Test::Outcome,
+            });
+        }
         Ok(Self(checks))
     }
 
-    /// Whether no check is configured.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    /// Whether no check is configured, so runs get the `outcome` check alone.
+    pub fn is_default(&self) -> bool {
+        matches!(
+            self.0.as_slice(),
+            [Check {
+                test: Test::Outcome,
+                ..
+            }]
+        )
     }
 
     /// Every check's verdict on one run.
@@ -93,6 +109,7 @@ impl Checks {
                 let pass = match &c.test {
                     Test::FinalMatches(re) => re.is_match(&run.answer),
                     Test::GroundedNumbers => run.grounded(),
+                    Test::Outcome => outcome::passed(&run.answer),
                 };
                 (c.name.clone(), pass)
             })
@@ -171,6 +188,8 @@ pub struct Checked {
     pub changed: usize,
     /// Per check, in name order: runs that passed it.
     pub passed: Vec<(String, usize)>,
+    /// Whether no check is configured, so the `outcome` check was used.
+    pub default: bool,
 }
 
 impl Checked {
@@ -182,6 +201,11 @@ impl Checked {
             plane.as_str(),
             self.changed
         );
+        if self.default {
+            out.push_str(&format!(
+                "no checks: `{OUTCOME}` reads each final answer for signs of failure or success, and passes one that shows neither\n"
+            ));
+        }
         for (name, passed) in &self.passed {
             out.push_str(&format!("  {name}: {passed}/{} passed\n", self.runs));
         }
@@ -220,6 +244,7 @@ pub fn check(db: &Database, plane: &RunsPlane, checks: &Checks, mode: Mode) -> R
         runs,
         changed: writes.len(),
         passed: tally.into_iter().collect(),
+        default: checks.is_default(),
     };
     if mode == Mode::Apply && !writes.is_empty() {
         let mut txn = handle.write()?;
@@ -292,9 +317,16 @@ mod tests {
     }
 
     #[test]
-    fn no_checks_judge_nothing() {
-        let checks = Checks::new(&[]).unwrap();
-        assert!(checks.is_empty());
-        assert!(checks.judge(&Transcript::default()).is_empty());
+    fn with_no_check_or_only_an_empty_one_the_outcome_check_is_used() {
+        for rules in [vec![], vec![CheckRule::default()]] {
+            let checks = Checks::new(&rules).unwrap();
+            assert!(checks.is_default());
+            let verdict = |answer| checks.judge(&transcript(answer, &[]));
+            assert!(!verdict("The build failed.")[OUTCOME]);
+            assert!(verdict("South leads.")[OUTCOME]);
+        }
+        let mine = Checks::new(&[CheckRule::default(), rule("south", Some("s"), false)]).unwrap();
+        assert!(!mine.is_default());
+        assert!(!mine.judge(&Transcript::default()).contains_key(OUTCOME));
     }
 }
