@@ -18,7 +18,7 @@
 
 import { DEFAULT_BASE_URL, type FetchLike } from "./client";
 
-/** A strict replay had no recorded result for a tool call. */
+/** A strict or pinned replay had no recorded result for a tool call. */
 export class ToolRefused extends Error {
   constructor(message: string) {
     super(message);

@@ -40,7 +40,7 @@ DEFAULT_BASE_URL = "http://127.0.0.1:7700"
 
 
 class ToolRefused(Exception):
-    """A strict replay had no recorded result for a tool call."""
+    """A strict or pinned replay had no recorded result for a tool call."""
 
 
 class Replay:

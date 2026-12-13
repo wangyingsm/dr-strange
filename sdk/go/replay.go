@@ -29,8 +29,8 @@ import (
 	"time"
 )
 
-// ToolRefused is a strict replay's answer to a tool call it has no recorded
-// result for.
+// ToolRefused is a strict or pinned replay's answer to a tool call it has no
+// recorded result for.
 type ToolRefused struct {
 	// Why is the server's reason.
 	Why string

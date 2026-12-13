@@ -936,7 +936,7 @@ fn read_whole(
         })
 }
 
-/// A strict replay's refusal, naming what was recorded where the call left it.
+/// A strict or pinned replay's refusal, naming what was recorded where the call left it.
 fn refused(format: Format, miss: &Miss) -> Outgoing {
     error(format, StatusCode::UNPROCESSABLE_ENTITY, &miss.render())
 }
