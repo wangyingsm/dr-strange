@@ -61,7 +61,7 @@ public final class Replay {
 
     /**
      * The URL to give a provider client: {@code policy} is {@code record},
-     * {@code replay}, {@code strict} or {@code pin:<run>}; {@code api} is
+     * {@code replay}, {@code strict}, {@code pin:<run>} or {@code pin-prefix:<name>}; {@code api} is
      * {@code openai}, {@code responses}, {@code anthropic} or {@code gemini}.
      * Append the provider's own path prefix ({@code /v1}) where its client
      * expects one in the base URL.

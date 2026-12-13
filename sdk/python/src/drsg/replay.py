@@ -53,8 +53,8 @@ class Replay:
 
     def base_url(self, policy: str, api: str) -> str:
         """The URL to give a provider client: `policy` is `record`, `replay`,
-        `strict` or `pin:<run>`; `api` is `openai`, `responses`,
-        `anthropic` or `gemini`. Append the provider's own path prefix (`/v1`)
+        `strict`, `pin:<run>` or `pin-prefix:<name>`; `api` is `openai`,
+        `responses`, `anthropic` or `gemini`. Append the provider's own path prefix (`/v1`)
         where its client expects one in the base URL."""
         return f"{self._root()}/{quote(policy, safe=':')}/{quote(api)}"
 

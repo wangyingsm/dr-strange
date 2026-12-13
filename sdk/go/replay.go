@@ -54,7 +54,7 @@ func NewReplay(plane string) *Replay {
 }
 
 // ProviderURL is the URL to give a provider client: policy is `record`,
-// `replay`, `strict` or `pin:<run>`; api is `openai`, `responses`,
+// `replay`, `strict`, `pin:<run>` or `pin-prefix:<name>`; api is `openai`, `responses`,
 // `anthropic` or `gemini`. Append the provider's own path prefix (`/v1`) where
 // its client expects one in the base URL.
 func (r *Replay) ProviderURL(policy, api string) string {

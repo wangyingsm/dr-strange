@@ -134,7 +134,7 @@ void drsg_replay_free(drsg_replay *r);
 
 /*
  * The URL to give a provider client, malloc'd (free it): policy is record,
- * replay, strict or pin:<run>; api is openai, responses, anthropic or gemini.
+ * replay, strict, pin:<run> or pin-prefix:<name>; api is openai, responses, anthropic or gemini.
  */
 char *drsg_replay_base_url(const drsg_replay *r, const char *policy, const char *api);
 

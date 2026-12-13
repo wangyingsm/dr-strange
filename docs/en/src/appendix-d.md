@@ -145,14 +145,15 @@ A model API relayed and recorded ([Chapter 11](./agent-runs.md)). The rest of
 the path is the provider's own: an agent's base URL ends at `{format}`, which is
 `anthropic`, `openai` (Chat Completions), `responses` (OpenAI Responses) or
 `gemini`, and `{policy}` is `record`, `replay`,
-`strict` or `pin:<run>`. The query string and a fixed set of headers — the
+`strict`, `pin:<run>` or `pin-prefix:<name>`. The query string and a fixed set of headers — the
 provider's key and version headers, `content-type`, `accept`, `user-agent` —
 go to the provider named in `[replay.upstream]`; `content-type`,
 `request-id`, `x-request-id` and `retry-after` come back, with
-`x-drsg-served` (`live` or `replay`) and, where it is known, `x-drsg-run`.
+`x-drsg-served` (`live` or `replay`), where it is known `x-drsg-run`, and on
+a replayed answer `x-drsg-replayed-from`, the run it was served from.
 A call no format reads, such as `count_tokens`, is relayed and not recorded.
-The provider's own status is relayed as it is; **422** is a `strict` call with
-no recorded answer, in the format's own error shape (not 409, which every
+The provider's own status is relayed as it is; **422** is a `strict` or pinned call
+with no recorded answer, in the format's own error shape (not 409, which every
 official SDK retries); **502** a provider that did not answer.
 
 `POST /replay/{plane}/run/{name}` names the runs that follow on that plane;
