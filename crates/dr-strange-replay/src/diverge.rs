@@ -209,17 +209,21 @@ impl Walk<'_, '_> {
     ) -> Result<String> {
         let system = text(self.node(id)?, "system");
         let mine = &tools[i];
-        let mut differ: Vec<&str> = mine
+        let mut differ: Vec<(&str, &Value)> = mine
             .iter()
             .filter(|(_, def)| !tools.iter().all(|set| set.iter().any(|(_, d)| d == def)))
-            .map(|(name, _)| name.as_str())
+            .map(|(name, def)| (name.as_str(), def))
             .collect();
-        differ.sort_unstable();
-        differ.dedup();
+        differ.sort_unstable_by_key(|(name, _)| *name);
+        differ.dedup_by_key(|(name, _)| *name);
         let differ = if differ.is_empty() {
             "the same tools".to_string()
         } else {
-            format!("its own definition of {}", differ.join(", "))
+            let each: Vec<String> = differ
+                .iter()
+                .map(|(name, def)| tool_change(name, def, tools, i))
+                .collect();
+            format!("its own definition of {}", each.join("; "))
         };
         Ok(format!(
             "environment with {} tool(s), {differ}; system prompt of {} char(s)",
@@ -238,6 +242,65 @@ impl Walk<'_, '_> {
         };
         let parts: Vec<String> = blocks.iter().map(block_excerpt).collect();
         Ok(format!("{role}: {}", parts.join(" · ")))
+    }
+}
+
+/// How branch `i`'s definition of tool `name` differs from another branch's:
+/// where they first part, and its own text there; just the name when no other
+/// branch defines the tool.
+fn tool_change(name: &str, def: &Value, tools: &[Vec<(String, Value)>], i: usize) -> String {
+    let other = tools
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| *j != i)
+        .find_map(|(_, set)| set.iter().find(|(n, d)| n == name && d != def));
+    match other.and_then(|(_, d)| first_difference(def, d, String::new())) {
+        Some((at, mine)) if at.is_empty() => format!("{name} ({mine})"),
+        Some((at, mine)) => format!("{name} ({at}: {mine})"),
+        None => name.to_string(),
+    }
+}
+
+/// The first place, as a dotted path, where `a` differs from `b`, and `a`'s
+/// value there; a string is shown from shortly before the first character that differs.
+fn first_difference(a: &Value, b: &Value, at: String) -> Option<(String, String)> {
+    let join = |key: &str| {
+        if at.is_empty() {
+            key.to_string()
+        } else {
+            format!("{at}.{key}")
+        }
+    };
+    match (a, b) {
+        _ if a == b => None,
+        (Value::Object(x), Value::Object(y)) => {
+            let mut keys: Vec<&String> = x.keys().chain(y.keys()).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            keys.into_iter().find_map(|k| match (x.get(k), y.get(k)) {
+                (Some(va), Some(vb)) => first_difference(va, vb, join(k)),
+                (Some(va), None) => Some((join(k), format!("added {}", cut(&va.to_string())))),
+                (None, _) => Some((join(k), "removed".to_string())),
+            })
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            (0..x.len().max(y.len())).find_map(|n| match (x.get(n), y.get(n)) {
+                (Some(va), Some(vb)) => first_difference(va, vb, join(&n.to_string())),
+                (Some(va), None) => Some((
+                    join(&n.to_string()),
+                    format!("added {}", cut(&va.to_string())),
+                )),
+                (None, _) => Some((join(&n.to_string()), "removed".to_string())),
+            })
+        }
+        (Value::String(x), Value::String(y)) => {
+            let same = x.chars().zip(y.chars()).take_while(|(p, q)| p == q).count();
+            let from = same.saturating_sub(BLOCK_CHARS / 4);
+            let tail: String = x.chars().skip(from).collect();
+            let lead = if from > 0 { "…" } else { "" };
+            Some((at, format!("\"{lead}{}\"", cut(&tail))))
+        }
+        _ => Some((at, cut(&a.to_string()))),
     }
 }
 
@@ -291,5 +354,62 @@ fn step_name(at: usize) -> String {
         0 => "the task".to_string(),
         1 => "the environment".to_string(),
         n => format!("message {}", n - 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_difference_is_named_by_its_path_and_shown_from_where_it_starts() {
+        let first = |a: Value, b: Value| first_difference(&a, &b, String::new());
+        let base =
+            json!({"name": "calc", "input_schema": {"properties": {"x": {"type": "number"}}}});
+        let typed =
+            json!({"name": "calc", "input_schema": {"properties": {"x": {"type": "string"}}}});
+        assert_eq!(
+            first(typed, base.clone()),
+            Some(("input_schema.properties.x.type".into(), "\"string\"".into()))
+        );
+        let long = "a".repeat(100);
+        let (at, shown) = first(
+            json!({"d": format!("{long}X")}),
+            json!({"d": format!("{long}Y")}),
+        )
+        .unwrap();
+        assert_eq!(at, "d");
+        assert!(
+            shown.starts_with("\"…") && shown.ends_with("aX\""),
+            "{shown}"
+        );
+        assert_eq!(
+            first(json!({"a": 1, "b": 2}), json!({"a": 1})),
+            Some(("b".into(), "added 2".into()))
+        );
+        assert_eq!(
+            first(json!([1]), json!([1, 2])),
+            Some(("1".into(), "removed".into()))
+        );
+        assert_eq!(first(base.clone(), base), None);
+    }
+
+    #[test]
+    fn a_changed_tool_says_where_its_definition_parts_and_a_new_one_is_named() {
+        let tool = |d: &str| {
+            (
+                String::from("calc"),
+                json!({"name": "calc", "description": d}),
+            )
+        };
+        let sets = vec![vec![tool("adds")], vec![tool("sums")]];
+        assert_eq!(
+            tool_change("calc", &sets[0][0].1, &sets, 0),
+            "calc (description: \"adds\")"
+        );
+        let only = vec![vec![tool("adds")], vec![]];
+        assert_eq!(tool_change("calc", &only[0][0].1, &only, 0), "calc");
     }
 }
