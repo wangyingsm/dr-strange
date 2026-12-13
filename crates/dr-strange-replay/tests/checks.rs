@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use dr_strange_core::{Database, PropValue};
+use dr_strange_core::{Database, PropDesc, PropValue};
 use dr_strange_replay::checks::{CHECKS, Checks, check};
 use dr_strange_replay::claude_code;
 use dr_strange_replay::config::CheckRule;
@@ -41,6 +41,34 @@ fn stored(db: &Database, plane: &RunsPlane) -> Vec<Option<String>> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn a_replayed_run_is_left_unchecked_and_counted() {
+    let (db, plane) = imported();
+    let handle = db.plane(plane.as_str()).unwrap();
+    let mut runs = handle.query().scan_label("Run").nodes().unwrap();
+    runs.sort_by(|a, b| a.external_key.cmp(&b.external_key));
+    let mut txn = handle.write().unwrap();
+    let replay = PropDesc::new(PropValue::Str("replay".into()));
+    txn.set_prop(runs[0].id, "served", replay).unwrap();
+    txn.commit().unwrap();
+
+    let checks = checks(&[("answers-south", Some("(?i)south"), false)]);
+    let applied = check(&db, &plane, &checks, Mode::Apply).unwrap();
+    assert_eq!((applied.runs, applied.replays, applied.changed), (2, 1, 2));
+    assert!(
+        applied
+            .render(&plane)
+            .contains("1 replayed run(s) left out"),
+        "{}",
+        applied.render(&plane)
+    );
+    assert_eq!(
+        stored(&db, &plane)[0],
+        None,
+        "the replayed run carries no verdict"
+    );
 }
 
 #[test]
