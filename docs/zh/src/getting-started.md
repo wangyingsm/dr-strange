@@ -76,7 +76,7 @@ $ export PATH="$HOME/.local/bin:$PATH"
 
 ```console
 $ drsg update
-drsg 3.0.1 is the latest release — nothing to do
+drsg 3.1.0 is the latest release — nothing to do
 ```
 
 确有新版本时，它会先打印即将执行的命令，然后**变成**它：进程被首次安装所用的同一
@@ -85,10 +85,10 @@ drsg 3.0.1 is the latest release — nothing to do
 
 ```console
 $ drsg update
-drsg 3.0.0 -> 3.0.1
-$ curl -fsSL https://raw.githubusercontent.com/wangyingsm/dr-strange/v3.0.1/scripts/install.sh | sh -s -- --bin 'drsg' --version 'v3.0.1' --dir '/home/me/.local/bin'
-Dr Strange v3.0.1 (x86_64-unknown-linux-gnu)
-  downloading dr-strange-v3.0.1-x86_64-unknown-linux-gnu.tar.gz
+drsg 3.0.1 -> 3.1.0
+$ curl -fsSL https://raw.githubusercontent.com/wangyingsm/dr-strange/v3.1.0/scripts/install.sh | sh -s -- --bin 'drsg' --version 'v3.1.0' --dir '/home/me/.local/bin'
+Dr Strange v3.1.0 (x86_64-unknown-linux-gnu)
+  downloading dr-strange-v3.1.0-x86_64-unknown-linux-gnu.tar.gz
   checksum verified
   installed /home/me/.local/bin/drsg
 ```

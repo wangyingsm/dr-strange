@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-core"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "ahash",
  "criterion",
@@ -1264,11 +1264,11 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-image"
-version = "3.0.1"
+version = "3.1.0"
 
 [[package]]
 name = "dr-strange-llm"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "ahash",
  "anydoc",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-log"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "tracing",
  "tracing-appender",
@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-mcp"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-net"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "ureq",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-parser"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "ahash",
  "dr-strange-core",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-py"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "dr-strange-core",
  "pyo3",
@@ -1357,7 +1357,7 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-replay"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "ahash",
  "dr-strange-core",
@@ -1374,7 +1374,7 @@ dependencies = [
 
 [[package]]
 name = "dr-strange-web"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "drsg"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "drsg-bench"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "ahash",
  "anyhow",

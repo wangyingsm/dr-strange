@@ -6,6 +6,8 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-13
+
 ### Added
 
 - `pin-prefix:<name>` replays every run whose name starts with `<name>`: all the
@@ -3862,7 +3864,8 @@ dashboard, and a WebSocket change feed.
   <https://wangyingsm.github.io/dr-strange/>.
 - Dual-licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.1.0
 [3.0.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.0.1
 [3.0.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.0.0
 [2.35.2]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.2
