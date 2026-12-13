@@ -154,6 +154,9 @@ pub struct ServeOptions {
     /// rather than fighting it for the file lock. The server neither waits
     /// on it nor restarts it.
     pub on_start: Option<Box<dyn FnOnce(std::sync::Arc<Database>) + Send>>,
+    /// Run once with the address the server bound, before it accepts a
+    /// connection: how a caller that asked for port 0 learns its port.
+    pub on_bound: Option<Box<dyn FnOnce(std::net::SocketAddr) + Send>>,
     /// When set, this server is a read-only replica of another `drsg serve`
     /// (`serve --follow`, arch/01 §9): every write RPC is refused regardless
     /// of token, and a background task bootstraps from the master's
@@ -267,6 +270,7 @@ impl Default for ServeOptions {
             on_mount: None,
             recall_parsers: None,
             on_start: None,
+            on_bound: None,
             follow: None,
             #[cfg(feature = "replay")]
             replay: replay::ReplayOptions::default(),
