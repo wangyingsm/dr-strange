@@ -87,13 +87,6 @@ fn stub_by(
     (format!("http://{addr}"), seen)
 }
 
-fn free_addr() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-}
-
 /// A server whose OpenAI and Anthropic upstreams are `upstream`; its database
 /// is handed back once it starts.
 fn serve(upstream: &str) -> (String, Arc<Database>) {
@@ -111,14 +104,17 @@ fn serve_config(
     root: Option<std::path::PathBuf>,
     mut config: Config,
 ) -> (String, Arc<Database>) {
-    let addr = free_addr();
     config.upstream.openai = upstream.to_string();
     config.upstream.anthropic = upstream.to_string();
     config.upstream.gemini = upstream.to_string();
     let (tx, rx) = mpsc::channel();
+    let (bound_tx, bound_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let opts = dr_strange_web::ServeOptions {
-            addr,
+            addr: "127.0.0.1:0".parse().unwrap(),
+            on_bound: Some(Box::new(move |addr| {
+                bound_tx.send(addr).unwrap();
+            })),
             source_root: root,
             replay: ReplayOptions {
                 config,
@@ -132,6 +128,7 @@ fn serve_config(
         dr_strange_web::serve(Database::in_memory().unwrap(), None, opts).unwrap();
     });
     let db = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let addr: SocketAddr = bound_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     (format!("http://{addr}"), db)
 }
 
@@ -204,6 +201,7 @@ async fn a_call_is_recorded_then_replayed_without_reaching_the_provider() {
     assert_eq!(first.status(), 200);
     assert_eq!(header(&first, "x-drsg-served").as_deref(), Some("live"));
     assert_eq!(header(&first, "x-request-id").as_deref(), Some("up-1"));
+    assert_eq!(header(&first, "x-drsg-replayed-from"), None);
     assert_eq!(
         header(&first, "set-cookie"),
         None,
@@ -229,6 +227,7 @@ async fn a_call_is_recorded_then_replayed_without_reaching_the_provider() {
     assert_eq!(header(&again, "x-drsg-served").as_deref(), Some("replay"));
     let replayed = header(&again, "x-drsg-run").unwrap();
     assert_ne!(replayed, run, "the same question again is a run of its own");
+    assert_eq!(header(&again, "x-drsg-replayed-from"), Some(run.clone()));
     assert_eq!(again.json::<Value>().await.unwrap(), answer);
     assert_eq!(
         seen.lock().unwrap().len(),
@@ -414,6 +413,87 @@ async fn a_declared_name_labels_the_runs_that_follow_until_it_is_cleared() {
             .unwrap()
             .starts_with("auto-")
     );
+}
+
+/// A provider that answers each chat question with `<question>!`.
+fn echo() -> (String, Arc<Mutex<Vec<Seen>>>) {
+    stub_by(|body| {
+        let asked = body["messages"][0]["content"].as_str().unwrap_or_default();
+        let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": format!("{asked}!")}}]});
+        ("application/json", answer.to_string())
+    })
+}
+
+async fn said(r: reqwest::Response) -> String {
+    let body = r.json::<Value>().await.unwrap();
+    body["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prefix_pin_serves_every_run_one_declared_name_recorded_and_refuses_the_rest() {
+    let (upstream, seen) = echo();
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    let declare = |name: &str| client.post(format!("{base}/replay/demo/run/{name}")).send();
+
+    declare("base").await.unwrap();
+    for part in ["p1", "p2", "p3"] {
+        post(&client, &url("record"), &chat(part)).await;
+    }
+    declare("other").await.unwrap();
+    post(&client, &url("record"), &chat("p1")).await;
+    client
+        .post(format!("{base}/replay/demo/run"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 4);
+
+    for (part, run) in [("p1", "base"), ("p2", "base~2"), ("p3", "base~3")] {
+        let served = post(&client, &url("pin-prefix:base"), &chat(part)).await;
+        assert_eq!(header(&served, "x-drsg-served").as_deref(), Some("replay"));
+        assert_eq!(
+            header(&served, "x-drsg-replayed-from").as_deref(),
+            Some(run)
+        );
+        assert_eq!(said(served).await, format!("{part}!"));
+    }
+    let own = post(&client, &url("pin:base~2"), &chat("p2")).await;
+    assert_eq!(
+        header(&own, "x-drsg-replayed-from").as_deref(),
+        Some("base~2")
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        4,
+        "no pinned call reached the provider"
+    );
+
+    for (policy, part) in [
+        ("pin-prefix:base", "p4"),
+        ("pin:base~2", "p1"),
+        ("pin-prefix:zz", "p1"),
+    ] {
+        let refused = post(&client, &url(policy), &chat(part)).await;
+        assert_eq!(refused.status(), 422, "{policy} {part}");
+        let why = refused.text().await.unwrap();
+        assert!(why.contains("no recorded answer"), "{policy}: {why}");
+    }
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        4,
+        "a pinned miss is not asked live"
+    );
+
+    let empty = post(&client, &url("pin-prefix:"), &chat("p1")).await;
+    assert_eq!(empty.status(), 404);
+    assert!(empty.text().await.unwrap().contains("pin-prefix:<name>"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1176,7 +1256,8 @@ async fn a_tool_result_is_recorded_under_the_answer_then_served_by_a_replay() {
     assert!(early.get("ticket").is_none(), "nothing to record under yet");
 
     let route = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
-    post(&client, &route("record"), &chat("read a")).await;
+    let recorded = post(&client, &route("record"), &chat("read a")).await;
+    let run = header(&recorded, "x-drsg-run").unwrap();
     let call = json!({"op": "call", "tool": "read", "arguments": {"path": "a"}});
     let decided = tool_op(&client, &base, call.clone()).await;
     assert_eq!(decided["action"], "forward", "{decided}");
@@ -1217,6 +1298,17 @@ async fn a_tool_result_is_recorded_under_the_answer_then_served_by_a_replay() {
     let other = json!({"op": "call", "tool": "read", "arguments": {"path": "b"}});
     let refused = tool_op(&client, &base, other.clone()).await;
     assert_eq!(refused["action"], "refuse", "{refused}");
+    post(&client, &route(&format!("pin:{run}")), &chat("read a")).await;
+    assert_eq!(
+        tool_op(&client, &base, call.clone()).await["action"],
+        "serve",
+        "the pinned run's own result"
+    );
+    let pinned = tool_op(&client, &base, other.clone()).await;
+    assert_eq!(
+        pinned["action"], "refuse",
+        "a pinned replay runs no tool: {pinned}"
+    );
     post(&client, &route("replay"), &chat("read a")).await;
     assert_eq!(
         tool_op(&client, &base, other).await["action"],

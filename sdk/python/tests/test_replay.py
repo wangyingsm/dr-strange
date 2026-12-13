@@ -120,7 +120,7 @@ def test_a_tool_is_recorded_then_replayed_without_running(server):
     assert ran == ["a"], "a replay did not run the tool"
 
     _ask(replay.base_url("strict", "openai"))
-    with pytest.raises(ToolRefused, match="strict replay"):
+    with pytest.raises(ToolRefused, match="does not run tools"):
         read(path="b")
     assert ran == ["a"]
 

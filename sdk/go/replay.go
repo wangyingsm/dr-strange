@@ -29,8 +29,8 @@ import (
 	"time"
 )
 
-// ToolRefused is a strict replay's answer to a tool call it has no recorded
-// result for.
+// ToolRefused is a strict or pinned replay's answer to a tool call it has no
+// recorded result for.
 type ToolRefused struct {
 	// Why is the server's reason.
 	Why string
@@ -54,7 +54,7 @@ func NewReplay(plane string) *Replay {
 }
 
 // ProviderURL is the URL to give a provider client: policy is `record`,
-// `replay`, `strict` or `pin:<run>`; api is `openai`, `responses`,
+// `replay`, `strict`, `pin:<run>` or `pin-prefix:<name>`; api is `openai`, `responses`,
 // `anthropic` or `gemini`. Append the provider's own path prefix (`/v1`) where
 // its client expects one in the base URL.
 func (r *Replay) ProviderURL(policy, api string) string {

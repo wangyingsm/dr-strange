@@ -129,10 +129,21 @@ $ GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/record/gemini pytho
 The base URL carries the policy. `record` asks the model every time. `replay`
 serves the answer most recorded runs gave at that exact state, and asks the
 model where the conversation leaves the recorded tree, recording the new
-branch; `pin:<run>` serves one run's answers instead. `strict` refuses a call it
-has no answer for, naming what was recorded where the conversation left the
-tree, which is how a test shows that a change to an agent did not take a new
-path. A state is exact: another system prompt or tool list is another input,
+branch. `strict` refuses a call it has no answer for, naming what was
+recorded where the conversation left the tree, which is how a test shows that a
+change to an agent did not take a new path. `pin:<run>` serves only the
+answers of one run, named or keyed as `runs` lists it, and `pin-prefix:<name>`
+those of every run whose name starts with `<name>`: an agent that holds many
+conversations at once, a pipeline working on the parts of a document say, is
+recorded under one declared name as `<name>`, `<name>~2`, … in whatever order
+they started, and `pin-prefix:<name>` replays all of them. Where several of
+those runs answered the same state, it serves as `replay` does, the answer most
+gave and its latest recording. A prefix is plain text, so `opus` also covers
+`opus-b`: name the runs of different recordings so that no name starts with
+another. A pin refuses what it has no answer for, as `strict` does, so a pinned
+replay never asks the model or runs a tool. A replayed answer carries
+`x-drsg-replayed-from`, the run it was served from; `x-drsg-run` names the run
+the call itself is recorded as. A state is exact: another system prompt or tool list is another input,
 and is never served a recorded answer. Each answer keeps the system prompt and
 tools of its own call, so an agent that loads a tool mid-run, as Claude Code
 does through `ToolSearch`, is served from there on when it loads the same one.
@@ -158,7 +169,8 @@ replayed answer is given an id the relay issues, because no provider ever saw
 it; a continue of that id resolves here, and if it misses and goes to the
 model it is sent as the whole conversation, without the id. A continue of an
 answer this server never saw — one from before a restart, say — is refused by
-`strict` and `pin:`, and relayed unrecorded by `record` and `replay`.
+`strict`, `pin:` and `pin-prefix:`, and relayed unrecorded by `record` and
+`replay`.
 
 ## Agents that report their own calls
 

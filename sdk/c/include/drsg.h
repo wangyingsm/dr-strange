@@ -123,7 +123,7 @@ int drsg_watch_cancellable(drsg_client *client, const char *plane, const char *l
  * went through. The routes answer this machine only and carry no token.
  */
 
-/* Error code drsg_replay_tool fails with when a strict replay refuses a call. */
+/* Error code drsg_replay_tool fails with when a strict or pinned replay refuses a call. */
 #define DRSG_TOOL_REFUSED_CODE (-32010)
 
 typedef struct drsg_replay drsg_replay;
@@ -134,7 +134,7 @@ void drsg_replay_free(drsg_replay *r);
 
 /*
  * The URL to give a provider client, malloc'd (free it): policy is record,
- * replay, strict or pin:<run>; api is openai, responses, anthropic or gemini.
+ * replay, strict, pin:<run> or pin-prefix:<name>; api is openai, responses, anthropic or gemini.
  */
 char *drsg_replay_base_url(const drsg_replay *r, const char *policy, const char *api);
 

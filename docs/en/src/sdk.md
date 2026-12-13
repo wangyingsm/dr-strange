@@ -159,7 +159,7 @@ An agent's own tests can run it against recorded model answers and tool
 results, through `drsg serve`'s `/replay/` routes ([Chapter
 11](./agent-runs.md)). Each SDK has a `Replay` helper with three parts: the
 base URL to give the agent's provider client, which carries the plane, the
-policy (`record`, `replay`, `strict` or `pin:<run>`) and the API format; a scope
+policy (`record`, `replay`, `strict`, `pin:<run>` or `pin-prefix:<name>`) and the API format; a scope
 that names the runs the calls inside it make; and a wrapper for each tool
 function, which records its result under the model answer that asked for it,
 or serves the recorded one without running it.

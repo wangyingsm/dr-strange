@@ -137,7 +137,7 @@ drsg_watch(client, "social", NULL, on_change, NULL, &err);
 智能体自己的测试可以经由 `drsg serve` 的 `/replay/` 路由（[第 11 章](./agent-runs.md)），
 让它针对已录制的模型回答与工具结果运行。每个 SDK 都提供一个 `Replay` 辅助对象，分为
 三部分：交给智能体提供方客户端的 base URL，其中写明平面、策略（`record`、`replay`、
-`strict` 或 `pin:<run>`）与 API 格式；一个作用域，为其中发出的调用所属的运行命名；以及
+`strict`、`pin:<run>` 或 `pin-prefix:<name>`）与 API 格式；一个作用域，为其中发出的调用所属的运行命名；以及
 每个工具函数的包装，它把函数结果录制在请求该调用的模型回答之下，或不运行函数而直接返回
 录制的结果。
 

@@ -6,6 +6,22 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `pin-prefix:<name>` replays every run whose name starts with `<name>`: all the
+  conversations an agent holds at once, recorded under one declared name as
+  `<name>`, `<name>~2`, …, or any naming of its own. Where several of those
+  runs answered one state, the answer most gave is served, its latest
+  recording. Tool results under a pin come only from the pinned runs (#152).
+- A replayed answer carries `x-drsg-replayed-from`, the run it was served from.
+
+### Changed
+
+- `pin:<run>` refuses a model call or tool call it has no recording for, as
+  `strict` does, rather than asking the model or running the tool and
+  recording a new run; `pin-prefix:` does the same. A pinned replay never goes
+  live (#152).
+
 ## [3.0.1] - 2026-12-13
 
 ### Added

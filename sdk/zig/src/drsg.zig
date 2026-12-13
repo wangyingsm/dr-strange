@@ -54,7 +54,7 @@ pub const Client = struct {
 };
 
 pub const ReplayError = error{
-    /// A strict replay had no recorded result for the call.
+    /// A strict or pinned replay had no recorded result for the call.
     Refused,
     /// The tool failed, or the replay route could not be reached (see `lastError`).
     RpcFailed,

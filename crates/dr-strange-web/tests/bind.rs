@@ -5,7 +5,7 @@
 //! test binary because `DRSG_TOKEN` is process-wide (see `mcp.rs` for why it
 //! is set once) and `http.rs` needs it unset.
 
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use dr_strange_core::{Database, Properties};
@@ -25,26 +25,25 @@ fn set_token_once() {
 /// *bind* is not — exactly the case the injection rule must refuse.
 fn spawn_lan_server() -> SocketAddr {
     set_token_once();
-    let port = TcpListener::bind("0.0.0.0:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let bind: SocketAddr = format!("0.0.0.0:{port}").parse().unwrap();
     let db = Database::in_memory().unwrap();
     let plane = db.plane("startup").unwrap();
     let mut txn = plane.write().unwrap();
     txn.create_node_with_key("alice", &["Person"], Properties::new())
         .unwrap();
     txn.commit().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let opts = dr_strange_web::ServeOptions {
-            addr: bind,
+            addr: "0.0.0.0:0".parse().unwrap(),
+            on_bound: Some(Box::new(move |addr| {
+                let _ = tx.send(addr);
+            })),
             ..Default::default()
         };
         dr_strange_web::serve(db, None, opts).unwrap();
     });
-    format!("127.0.0.1:{port}").parse().unwrap()
+    let bound: SocketAddr = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    format!("127.0.0.1:{}", bound.port()).parse().unwrap()
 }
 
 async fn wait_ready(client: &reqwest::Client, base: &str) {

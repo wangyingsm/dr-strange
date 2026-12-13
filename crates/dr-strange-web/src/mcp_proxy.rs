@@ -158,6 +158,7 @@ fn answer(state: &Arc<AppState>, msg: &Message) -> Response {
                         let at = At {
                             answer,
                             run: Some(run),
+                            pin: None,
                         };
                         let when = dr_strange_core::time::epoch_ms_to_rfc3339(now_ms());
                         let kept = tools::record(

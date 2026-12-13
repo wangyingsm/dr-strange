@@ -1942,6 +1942,9 @@ async fn run_app(
     let std_listener = std::net::TcpListener::bind(opts.addr)?;
     std_listener.set_nonblocking(true)?;
     let bound = std_listener.local_addr()?;
+    if let Some(tell) = opts.on_bound.take() {
+        tell(bound);
+    }
     let scheme = if opts.tls.is_some() { "https" } else { "http" };
     tracing::info!(
         %bound,

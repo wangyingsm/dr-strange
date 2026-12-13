@@ -18,7 +18,7 @@
 
 import { DEFAULT_BASE_URL, type FetchLike } from "./client";
 
-/** A strict replay had no recorded result for a tool call. */
+/** A strict or pinned replay had no recorded result for a tool call. */
 export class ToolRefused extends Error {
   constructor(message: string) {
     super(message);
@@ -57,7 +57,7 @@ export class Replay {
 
   /**
    * The URL to give a provider client: `policy` is `record`, `replay`,
-   * `strict` or `pin:<run>`; `api` is `openai`, `responses`, `anthropic` or
+   * `strict`, `pin:<run>` or `pin-prefix:<name>`; `api` is `openai`, `responses`, `anthropic` or
    * `gemini`. Append the provider's own path prefix (`/v1`) where its client
    * expects one in the base URL.
    */

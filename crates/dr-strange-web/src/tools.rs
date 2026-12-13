@@ -91,6 +91,7 @@ fn answer(state: &AppState, plane: &str, server: &str, body: &Value) -> Result<V
             let at = At {
                 answer,
                 run: Some(run),
+                pin: None,
             };
             let when = dr_strange_core::time::epoch_ms_to_rfc3339(crate::replay::now_ms());
             let result = field("result");
@@ -142,6 +143,7 @@ pub(crate) fn decide(
     let at = At {
         answer: &last.answer,
         run: last.source.as_deref(),
+        pin: last.policy.pin(),
     };
     match find(at)? {
         Some(hit) => {
@@ -158,9 +160,9 @@ pub(crate) fn decide(
                 "run": hit.run, "derived": hit.derived}),
             )
         }
-        None if last.policy == Policy::Strict => Ok(json!({
+        None if last.policy.refuses_misses() => Ok(json!({
             "action": "refuse",
-            "why": format!("no recorded result for `{}` on `{}` at this answer; a strict replay does not run tools", call.tool, call.server),
+            "why": format!("no recorded result for `{}` on `{}` at this answer; a strict or pinned replay does not run tools", call.tool, call.server),
         })),
         None => Ok(forward("no recorded result at this answer")),
     }
