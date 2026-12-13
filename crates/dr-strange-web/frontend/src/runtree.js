@@ -51,6 +51,22 @@ export function runName(run) {
 }
 
 /**
+ * The keys of the runs served any recorded answer: those marked `served:
+ * replay`, and, for a run recorded before runs were marked, those with a hop
+ * so marked among `edges`. Such a run is a copy, not a sample of the model.
+ */
+export function replayedRuns(runs, edges) {
+  const out = new Set()
+  for (const r of runs ?? []) {
+    if (unwrap(r.properties?.served) === 'replay') out.add(r.external_key)
+  }
+  for (const e of edges ?? []) {
+    if (unwrap(e.properties?.served) === 'replay') out.add(unwrap(e.properties?.run))
+  }
+  return out
+}
+
+/**
  * The tree rooted at `taskId`, from the task's nodes and the `NEXT` edges of
  * its runs. Every node says which runs passed through it and, per run, the
  * properties of the hop that reached it. Returns `{ root, forks, missing }`:
