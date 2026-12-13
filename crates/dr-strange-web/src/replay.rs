@@ -629,6 +629,7 @@ fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<lookup::Hit>, Outgoi
         plane: &r.plane,
         format: call.format,
         pin: call.policy.pin(),
+        model: r.request.model.as_deref(),
     };
     match lookup::lookup(&r.db, &ask, &r.request) {
         Ok(Lookup::Hit(hit)) => Ok(Some(hit)),

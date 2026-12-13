@@ -497,6 +497,42 @@ async fn a_prefix_pin_serves_every_run_one_declared_name_recorded_and_refuses_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_call_is_served_only_answers_recorded_for_the_model_it_names() {
+    let (upstream, seen) = stub_by(|body| {
+        let model = body["model"].as_str().unwrap_or_default();
+        let answer = json!({"id": "chatcmpl-1", "model": format!("{model}-dated"),
+            "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": format!("{model} says")}}]});
+        ("application/json", answer.to_string())
+    });
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    let asking =
+        |model: &str| json!({"model": model, "messages": [{"role": "user", "content": "q"}]});
+
+    for model in ["A", "A", "B"] {
+        post(&client, &url("record"), &asking(model)).await;
+    }
+    let b = post(&client, &url("replay"), &asking("B")).await;
+    assert_eq!(header(&b, "x-drsg-served").as_deref(), Some("replay"));
+    assert_eq!(said(b).await, "B says", "not the answer most runs gave");
+    let refused = post(&client, &url("strict"), &asking("C")).await;
+    assert_eq!(refused.status(), 422);
+    let why = refused.text().await.unwrap();
+    assert!(why.contains("no run asking for `C`"), "{why}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        3,
+        "neither reached the provider"
+    );
+    let live = post(&client, &url("replay"), &asking("C")).await;
+    assert_eq!(header(&live, "x-drsg-served").as_deref(), Some("live"));
+    assert_eq!(said(live).await, "C says");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_browser_page_a_foreign_host_and_an_unknown_policy_are_refused() {
     let (upstream, seen) = stub(json!({}));
     let (base, _db) = serve(&upstream);

@@ -8,7 +8,9 @@
 //! begin at any environment the task was opened in; but a different system
 //! prompt is a different input, so an answer made under another never hits. At that
 //! state each run recorded one answer. The answer most runs gave is served, its
-//! latest recording; under a pin only the pinned runs' answers count. Only an answer
+//! latest recording; under a pin only the pinned runs' answers count, and
+//! otherwise only those recorded for the model the call names (an answer
+//! recorded before requests' models were kept counts for any). Only an answer
 //! recorded in the call's own wire format can be served, since what is served
 //! is the body the client of that run received; one recorded from an agent's
 //! export without such a body is never served.
@@ -36,6 +38,9 @@ pub struct Ask<'a> {
     pub format: Format,
     /// The runs whose answers are served; else every run's.
     pub pin: Option<Pin<'a>>,
+    /// The model the call names: without a pin, only answers recorded for it
+    /// are served.
+    pub model: Option<&'a str>,
 }
 
 /// The recorded runs a pinned replay serves from.
@@ -188,9 +193,9 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         let siblings = siblings(&handle, node)?;
         miss(messages, reason, siblings)
     };
-    let answers = match ask.pin {
-        Some(pin) => pinned(answers, pin),
-        None => answers,
+    let answers = match served_from(answers, ask) {
+        Ok(answers) => answers,
+        Err(reason) => return unserved(&reason),
     };
     let of: usize = answers.iter().map(|a| a.edges.len()).sum();
     let pick = answers
@@ -406,19 +411,55 @@ fn run_of(edge: &EdgeRecord) -> String {
     str_prop(edge, "run")
 }
 
-/// `answers` with only the recordings of runs `pin` names, those left empty dropped.
-fn pinned(answers: Vec<Answer>, pin: Pin<'_>) -> Vec<Answer> {
+/// The recordings `ask` may be served from: a pin's runs, else those made for
+/// the model the call names; why none are, when none are.
+fn served_from(answers: Vec<Answer>, ask: &Ask<'_>) -> std::result::Result<Vec<Answer>, String> {
+    match (ask.pin, ask.model) {
+        (Some(pin), _) => Ok(kept(answers, |e| pin.admits(&run_of(e)))),
+        (None, Some(model)) => {
+            let others = other_models(&answers, model);
+            let answers = kept(answers, |e| asked_for(e, model));
+            if answers.is_empty() {
+                return Err(format!(
+                    "no run asking for `{model}` answered here, only {}",
+                    others.join(", ")
+                ));
+            }
+            Ok(answers)
+        }
+        (None, None) => Ok(answers),
+    }
+}
+
+/// `answers` with only the recordings `keep` admits, those left empty dropped.
+fn kept(answers: Vec<Answer>, keep: impl Fn(&EdgeRecord) -> bool) -> Vec<Answer> {
     answers
         .into_iter()
         .map(|a| Answer {
-            edges: a
-                .edges
-                .into_iter()
-                .filter(|e| pin.admits(&run_of(e)))
-                .collect(),
+            edges: a.edges.into_iter().filter(|e| keep(e)).collect(),
         })
         .filter(|a| !a.edges.is_empty())
         .collect()
+}
+
+/// Whether an answer was recorded for a call naming `model`; one recorded
+/// before requests' models were kept is, for any.
+fn asked_for(edge: &EdgeRecord, model: &str) -> bool {
+    let asked = str_prop(edge, "request_model");
+    asked.is_empty() || asked == model
+}
+
+/// The models other than `model` that the answers were recorded for, each once, sorted.
+fn other_models(answers: &[Answer], model: &str) -> Vec<String> {
+    let mut out: Vec<String> = answers
+        .iter()
+        .flat_map(|a| &a.edges)
+        .map(|e| format!("`{}`", str_prop(e, "request_model")))
+        .filter(|m| m != &format!("`{model}`"))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Whether an answer's hop holds a body a replay can serve.
@@ -466,10 +507,20 @@ mod tests {
     }
 
     fn record_call(db: &Database, run: &str, call: Value, answer: &str, at: &str, body: bool) {
+        record_reply(db, run, call, json!({}), (answer, at, body));
+    }
+
+    /// Records `call` answered `answer` at `at`, the response's other fields
+    /// taken from `reply`.
+    fn record_reply(db: &Database, run: &str, call: Value, reply: Value, said: (&str, &str, bool)) {
+        let (answer, at, body) = said;
         let mut ids = CallIds::default();
         let noise = Noise::none();
         let request = openai::request(&call, &mut ids, &noise).unwrap();
-        let raw = json!({"choices": [{"message": {"role": "assistant", "content": answer}}]});
+        let mut raw = json!({"choices": [{"message": {"role": "assistant", "content": answer}}]});
+        if let (Some(raw), Some(reply)) = (raw.as_object_mut(), reply.as_object()) {
+            raw.extend(reply.clone());
+        }
         let response = openai::response(&raw, &mut ids, &noise).unwrap();
         let plane = plane();
         let raw = raw.to_string();
@@ -501,6 +552,7 @@ mod tests {
             plane,
             format,
             pin: pin.map(Pin::Run),
+            model: None,
         }
     }
 
@@ -509,6 +561,7 @@ mod tests {
             plane,
             format: Format::OpenAi,
             pin: Some(Pin::Prefix(prefix)),
+            model: None,
         }
     }
 
@@ -691,6 +744,98 @@ mod tests {
             ("no", "b~4"),
             "a tie goes to the latest"
         );
+    }
+
+    /// Records `run` asking `model` the question `q` and the response,
+    /// reporting `reported`, answering `answer`.
+    fn record_as(db: &Database, run: &str, model: &str, reported: &str, answer: &str, at: &str) {
+        record_reply(
+            db,
+            run,
+            json!({"model": model, "messages": [user("q")]}),
+            json!({"model": reported}),
+            (answer, at, true),
+        );
+    }
+
+    fn asking<'a>(plane: &'a RunsPlane, model: &'a str) -> Ask<'a> {
+        Ask {
+            plane,
+            format: Format::OpenAi,
+            pin: None,
+            model: Some(model),
+        }
+    }
+
+    #[test]
+    fn a_call_is_served_only_the_answers_recorded_for_the_model_it_names() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        record_as(&db, "a1", "A", "A", "yes", "2026-12-10T10:00:00Z");
+        record_as(&db, "a2", "A", "A", "yes", "2026-12-10T10:00:01Z");
+        record_as(&db, "b1", "B", "B", "no", "2026-12-10T10:00:02Z");
+        let q = read(&json!([user("q")]));
+        let b = hit(lookup(&db, &asking(&p, "B"), &q).unwrap());
+        assert_eq!((answered(&b), b.run.as_str()), ("no", "b1"));
+        assert_eq!((b.runs, b.of), (1, 1), "A's runs are not counted");
+        let a = hit(lookup(&db, &asking(&p, "A"), &q).unwrap());
+        assert_eq!((answered(&a), a.runs, a.of), ("yes", 2, 2));
+        let c = miss(lookup(&db, &asking(&p, "C"), &q).unwrap());
+        assert!(
+            c.reason
+                .contains("no run asking for `C` answered here, only `A`, `B`"),
+            "{}",
+            c.reason
+        );
+        assert_eq!(
+            c.siblings.len(),
+            2,
+            "what was recorded there is still named"
+        );
+        let any = hit(lookup(&db, &ask(&p, Format::OpenAi, None), &q).unwrap());
+        assert_eq!(
+            (answered(&any), any.of),
+            ("yes", 3),
+            "a call naming none, as before"
+        );
+        let pinned = Ask {
+            pin: Some(Pin::Run("b1")),
+            ..asking(&p, "A")
+        };
+        let crossed = hit(lookup(&db, &pinned, &q).unwrap());
+        assert_eq!(answered(&crossed), "no", "a pin crosses models by name");
+    }
+
+    #[test]
+    fn an_answer_is_found_by_the_model_its_request_named_not_the_one_reported() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        record_as(
+            &db,
+            "dated",
+            "gpt-x",
+            "gpt-x-2026-01-01",
+            "yes",
+            "2026-12-10T10:00:00Z",
+        );
+        let q = read(&json!([user("q")]));
+        let found = hit(lookup(&db, &asking(&p, "gpt-x"), &q).unwrap());
+        assert_eq!(found.run, "dated");
+        let reported = miss(lookup(&db, &asking(&p, "gpt-x-2026-01-01"), &q).unwrap());
+        assert!(
+            reported.reason.contains("only `gpt-x`"),
+            "{}",
+            reported.reason
+        );
+    }
+
+    #[test]
+    fn an_answer_recorded_without_its_requests_model_is_served_to_any() {
+        let db = recorded();
+        let p = plane();
+        let q = read(&json!([user("q")]));
+        let old = hit(lookup(&db, &asking(&p, "anything"), &q).unwrap());
+        assert_eq!((answered(&old), old.of), ("yes", 3), "as before the filter");
     }
 
     #[test]
