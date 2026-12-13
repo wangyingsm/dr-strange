@@ -131,7 +131,16 @@ serves the answer most recorded runs gave at that exact state, and asks the
 model where the conversation leaves the recorded tree, recording the new
 branch. `strict` refuses a call it has no answer for, naming what was
 recorded where the conversation left the tree, which is how a test shows that a
-change to an agent did not take a new path. `pin:<run>` serves only the
+change to an agent did not take a new path. Both keep to the model the call
+names: each answer records the model its request named, so a call naming
+model B is served only answers recorded for calls that named B, the most
+frequent of those, and a state only other models answered is a miss there,
+asked live by `replay` and refused by `strict`. A plane can therefore hold a
+baseline from one model and runs of another on the same prompts without either
+being served the other's answers. A call that names no model is served from
+every recording, and so is an answer recorded before drsg 3.1, which kept only
+the model the response reported: a plane recorded earlier still mixes models
+until it is recorded again. `pin:<run>` serves only the
 answers of one run, named or keyed as `runs` lists it, and `pin-prefix:<name>`
 those of every run whose name starts with `<name>`: an agent that holds many
 conversations at once, a pipeline working on the parts of a document say, is
@@ -140,10 +149,11 @@ they started, and `pin-prefix:<name>` replays all of them. Where several of
 those runs answered the same state, it serves as `replay` does, the answer most
 gave and its latest recording. A prefix is plain text, so `opus` also covers
 `opus-b`: name the runs of different recordings so that no name starts with
-another. A pin refuses what it has no answer for, as `strict` does, so a pinned
-replay never asks the model or runs a tool. A replayed answer carries
-`x-drsg-replayed-from`, the run it was served from; `x-drsg-run` names the run
-the call itself is recorded as. A state is exact: another system prompt or tool list is another input,
+another. A pin serves its runs whatever model the call names, and refuses what
+it has no answer for, as `strict` does, so a pinned replay never asks the model
+or runs a tool. A replayed answer carries `x-drsg-replayed-from`, the run it
+was served from, and `x-drsg-model`, the model that answered as its response
+reported it; `x-drsg-run` names the run the call itself is recorded as. A state is exact: another system prompt or tool list is another input,
 and is never served a recorded answer. Each answer keeps the system prompt and
 tools of its own call, so an agent that loads a tool mid-run, as Claude Code
 does through `ToolSearch`, is served from there on when it loads the same one.
