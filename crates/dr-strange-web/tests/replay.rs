@@ -87,13 +87,6 @@ fn stub_by(
     (format!("http://{addr}"), seen)
 }
 
-fn free_addr() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-}
-
 /// A server whose OpenAI and Anthropic upstreams are `upstream`; its database
 /// is handed back once it starts.
 fn serve(upstream: &str) -> (String, Arc<Database>) {
@@ -111,14 +104,17 @@ fn serve_config(
     root: Option<std::path::PathBuf>,
     mut config: Config,
 ) -> (String, Arc<Database>) {
-    let addr = free_addr();
     config.upstream.openai = upstream.to_string();
     config.upstream.anthropic = upstream.to_string();
     config.upstream.gemini = upstream.to_string();
     let (tx, rx) = mpsc::channel();
+    let (bound_tx, bound_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let opts = dr_strange_web::ServeOptions {
-            addr,
+            addr: "127.0.0.1:0".parse().unwrap(),
+            on_bound: Some(Box::new(move |addr| {
+                bound_tx.send(addr).unwrap();
+            })),
             source_root: root,
             replay: ReplayOptions {
                 config,
@@ -132,6 +128,7 @@ fn serve_config(
         dr_strange_web::serve(Database::in_memory().unwrap(), None, opts).unwrap();
     });
     let db = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let addr: SocketAddr = bound_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     (format!("http://{addr}"), db)
 }
 

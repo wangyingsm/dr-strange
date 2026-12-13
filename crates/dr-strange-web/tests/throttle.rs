@@ -5,7 +5,7 @@
 //! `http.rs` needs it unset — and because the lockout is per peer, and every
 //! test in one binary is the same peer.
 
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use dr_strange_core::Database;
@@ -22,19 +22,29 @@ fn set_token_once() {
 
 fn spawn_server() -> SocketAddr {
     set_token_once();
-    let addr = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let db = Database::in_memory().unwrap();
-    std::thread::spawn(move || {
-        let opts = dr_strange_web::ServeOptions {
-            addr,
+    serve_on_any_port(
+        db,
+        dr_strange_web::ServeOptions {
             ..Default::default()
-        };
+        },
+    )
+}
+
+/// Serves `db` with `opts` on a thread, on a port the OS picks, and returns
+/// the address it bound: a port picked first and bound later can be taken by
+/// another test's server in between.
+fn serve_on_any_port(db: Database, mut opts: dr_strange_web::ServeOptions) -> SocketAddr {
+    let (tx, rx) = std::sync::mpsc::channel();
+    opts.addr = "127.0.0.1:0".parse().unwrap();
+    opts.on_bound = Some(Box::new(move |addr| {
+        let _ = tx.send(addr);
+    }));
+    std::thread::spawn(move || {
         dr_strange_web::serve(db, None, opts).unwrap();
     });
-    addr
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the server never bound")
 }
 
 async fn wait_ready(client: &reqwest::Client, base: &str) {

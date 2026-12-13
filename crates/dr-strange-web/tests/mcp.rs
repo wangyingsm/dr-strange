@@ -21,11 +21,20 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const TOKEN: &str = "test-mcp-token";
 
-fn free_addr() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+/// Serves `db` with `opts` on a thread, on a port the OS picks, and returns
+/// the address it bound: a port picked first and bound later can be taken by
+/// another test's server in between.
+fn serve_on_any_port(db: Database, mut opts: dr_strange_web::ServeOptions) -> SocketAddr {
+    let (tx, rx) = std::sync::mpsc::channel();
+    opts.addr = "127.0.0.1:0".parse().unwrap();
+    opts.on_bound = Some(Box::new(move |addr| {
+        let _ = tx.send(addr);
+    }));
+    std::thread::spawn(move || {
+        dr_strange_web::serve(db, None, opts).unwrap();
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the server never bound")
 }
 
 /// Sets `DRSG_TOKEN` exactly once, before this binary starts any thread that
@@ -59,7 +68,6 @@ fn set_token_once() {
 /// posture" fork: with no token, `/mcp` refuses even reads, same as `/rpc`).
 fn spawn_server() -> SocketAddr {
     set_token_once();
-    let addr = free_addr();
     let db = Database::in_memory().unwrap();
     let plane = db.plane("startup").unwrap();
     let mut txn = plane.write().unwrap();
@@ -67,14 +75,12 @@ fn spawn_server() -> SocketAddr {
         .unwrap();
     txn.commit().unwrap();
 
-    std::thread::spawn(move || {
-        let opts = dr_strange_web::ServeOptions {
-            addr,
+    serve_on_any_port(
+        db,
+        dr_strange_web::ServeOptions {
             ..Default::default()
-        };
-        dr_strange_web::serve(db, None, opts).unwrap();
-    });
-    addr
+        },
+    )
 }
 
 /// Poll until the server accepts connections.
@@ -353,7 +359,6 @@ struct States {
 /// environment, so the asking server presents the token it already holds.
 fn spawn_stating(plane: &'static str, states: &'static [States]) -> SocketAddr {
     set_token_once();
-    let addr = free_addr();
     let db = Database::in_memory().unwrap();
     let handle = db.create_plane(plane, Properties::new()).unwrap();
     let mut txn = handle.write().unwrap();
@@ -378,14 +383,12 @@ fn spawn_stating(plane: &'static str, states: &'static [States]) -> SocketAddr {
     }
     txn.commit().unwrap();
 
-    std::thread::spawn(move || {
-        let opts = dr_strange_web::ServeOptions {
-            addr,
+    serve_on_any_port(
+        db,
+        dr_strange_web::ServeOptions {
             ..Default::default()
-        };
-        dr_strange_web::serve(db, None, opts).unwrap();
-    });
-    addr
+        },
+    )
 }
 
 /// Two drsg instances, one attached to the other — the case issue #42 opens
@@ -525,7 +528,6 @@ struct Repo {
 fn spawn_repo(repo: &'static Repo) -> SocketAddr {
     use dr_strange_core::{PropDesc, PropValue};
     set_token_once();
-    let addr = free_addr();
     let db = Database::in_memory().unwrap();
     let handle = db.create_plane(repo.plane, Properties::new()).unwrap();
     let mut txn = handle.write().unwrap();
@@ -560,14 +562,12 @@ fn spawn_repo(repo: &'static Repo) -> SocketAddr {
     }
     txn.commit().unwrap();
 
-    std::thread::spawn(move || {
-        let opts = dr_strange_web::ServeOptions {
-            addr,
+    serve_on_any_port(
+        db,
+        dr_strange_web::ServeOptions {
             ..Default::default()
-        };
-        dr_strange_web::serve(db, None, opts).unwrap();
-    });
-    addr
+        },
+    )
 }
 
 static LIBRARY: Repo = Repo {
@@ -717,16 +717,14 @@ async fn one_server_answers_tools_across_mounted_databases() {
     let tmp = tempfile::tempdir().unwrap();
     let orders = repo_store(tmp.path(), "svc-orders");
     let billing = repo_store(tmp.path(), "svc-billing");
-    let addr = free_addr();
     let granted = tmp.path().to_path_buf();
-    std::thread::spawn(move || {
-        let opts = dr_strange_web::ServeOptions {
-            addr,
+    let addr = serve_on_any_port(
+        Database::in_memory().unwrap(),
+        dr_strange_web::ServeOptions {
             mount_root: Some(granted),
             ..Default::default()
-        };
-        dr_strange_web::serve(Database::in_memory().unwrap(), None, opts).unwrap();
-    });
+        },
+    );
     wait_ready(addr).await;
     let client = connect(addr, TOKEN).await.unwrap();
 
@@ -935,16 +933,14 @@ async fn mcp_endpoint_refuses_a_non_loopback_host() {
 #[tokio::test]
 async fn mcp_endpoint_answers_at_an_allowed_host_under_a_token() {
     set_token_once();
-    let addr = free_addr();
     let db = Database::in_memory().unwrap();
-    std::thread::spawn(move || {
-        let opts = dr_strange_web::ServeOptions {
-            addr,
+    let addr = serve_on_any_port(
+        db,
+        dr_strange_web::ServeOptions {
             allowed_hosts: vec!["lan.example.com".into()],
             ..Default::default()
-        };
-        dr_strange_web::serve(db, None, opts).unwrap();
-    });
+        },
+    );
     wait_ready(addr).await;
 
     let post = |host: &'static str| {
