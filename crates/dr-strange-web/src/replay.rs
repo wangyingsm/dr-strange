@@ -543,6 +543,13 @@ fn served(
     let relay = &state.relay;
     let run = record(state, recorded, raw.as_bytes());
     let mut headers = told(run.as_deref(), Served::Replay);
+    if let Some(from) = recorded
+        .source
+        .as_deref()
+        .and_then(|r| HeaderValue::from_str(r).ok())
+    {
+        headers.push((HeaderName::from_static("x-drsg-replayed-from"), from));
+    }
     let answer = serde_json::from_str::<Value>(&raw).map(|mut answer| {
         if recorded.whole.is_some() {
             let id = relay.threads().issue(call.format);

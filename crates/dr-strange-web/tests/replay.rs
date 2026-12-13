@@ -204,6 +204,7 @@ async fn a_call_is_recorded_then_replayed_without_reaching_the_provider() {
     assert_eq!(first.status(), 200);
     assert_eq!(header(&first, "x-drsg-served").as_deref(), Some("live"));
     assert_eq!(header(&first, "x-request-id").as_deref(), Some("up-1"));
+    assert_eq!(header(&first, "x-drsg-replayed-from"), None);
     assert_eq!(
         header(&first, "set-cookie"),
         None,
@@ -229,6 +230,7 @@ async fn a_call_is_recorded_then_replayed_without_reaching_the_provider() {
     assert_eq!(header(&again, "x-drsg-served").as_deref(), Some("replay"));
     let replayed = header(&again, "x-drsg-run").unwrap();
     assert_ne!(replayed, run, "the same question again is a run of its own");
+    assert_eq!(header(&again, "x-drsg-replayed-from"), Some(run.clone()));
     assert_eq!(again.json::<Value>().await.unwrap(), answer);
     assert_eq!(
         seen.lock().unwrap().len(),
