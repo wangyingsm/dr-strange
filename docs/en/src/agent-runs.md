@@ -91,6 +91,17 @@ when each side has at least five runs. These are the numbers that separate a
 change from jitter: in the runs this plane was designed on, seven of ten
 against two of five looked like a regression and was not (p = 0.33).
 
+Between the checks and the trajectories, `compare` lists the *first forks*: for
+each task with runs on both sides, the step where those runs first differ, what
+changed there — an excerpt of the message, or, at the environment, the tools
+defined differently, the JSON path where the two definitions first part and the
+text there — and, for each branch, its runs on side A and side B and the pass
+rate of every check over the runs that took it. A check whose rate differs
+between the branches is marked `≠`, and forks whose branches lead to different
+outcomes come first, at most five. This is the section that answers what changed
+and what it led to; it describes the recorded runs and is not a test, since a
+branch is often too few runs to decide anything.
+
 ## Forgetting runs
 
 `replay forget <run>…` removes runs, named as `runs` lists them or by key: each

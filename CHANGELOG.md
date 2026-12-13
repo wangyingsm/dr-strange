@@ -6,6 +6,15 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `compare` shows each task's first fork: where the runs on both sides first
+  differ, what changed there, and the pass rate of every check over each
+  branch's runs, with the checks whose rates differ between branches marked and
+  the forks that lead to different outcomes first. The Runs view's Compare
+  panel shows the same. At the environment, `diverge` and `compare` now name the
+  JSON path where two tool definitions first part, and the text there.
+
 ### Changed
 
 - With no `[[replay.check]]`, or only ones left empty, runs get the built-in

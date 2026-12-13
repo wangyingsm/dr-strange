@@ -259,9 +259,11 @@ whole.
 does: each side is written as `key=value` filters joined by `,` (`model=…`,
 `since=…`, `rev=…`, `dirty=true`), an empty side is every run, and the picked
 task narrows both. It shows each check's and each calibrated judge's pass rates
-with Fisher's exact test, the judges left out and why, the trajectories each
-side took, and calls and tokens with a bootstrap interval of the difference; a
-decided row is highlighted. The page asks `POST /runs/compare`
+with Fisher's exact test, the judges left out and why, each task's first fork —
+what changed there, and what each branch led to, with the checks whose rates
+differ between branches highlighted — the trajectories each side took, and
+calls and tokens with a bootstrap interval of the difference; a decided row is
+highlighted. The page asks `POST /runs/compare`
 ([Appendix D](./appendix-d.md)).
 
 ## AIgest
