@@ -104,6 +104,13 @@ impl Default for JudgeRule {
     }
 }
 
+impl CheckRule {
+    /// Whether nothing is written in it: a `[[replay.check]]` left empty is no check.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl JudgeRule {
     /// Whether nothing is written in it: a `[[replay.judge]]` left empty is no judge.
     pub fn is_empty(&self) -> bool {

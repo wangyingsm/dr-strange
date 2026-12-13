@@ -20,6 +20,7 @@ use crate::checks::{CHECKS, Transcript};
 use crate::config::{CheckRule, JudgeRule};
 use crate::error::{Error, Result};
 use crate::fold::{Mode, RunsPlane};
+use crate::outcome::OUTCOME;
 use crate::path::Paths;
 use crate::runs::text;
 
@@ -55,10 +56,19 @@ pub struct Judges(Vec<JudgeRule>);
 
 impl Judges {
     /// Leaves out a judge left empty; refuses one with no name or rubric, a name
-    /// a check or judge already uses, no samples, or an `against` that names no check.
+    /// a check or judge already uses, no samples, or an `against` that names no
+    /// check, where with none configured the check is `outcome`.
     pub fn new(rules: &[JudgeRule], checks: &[CheckRule]) -> Result<Self> {
         let rules: Vec<JudgeRule> = rules.iter().filter(|r| !r.is_empty()).cloned().collect();
-        let mut seen: AHashSet<&str> = checks.iter().map(|c| c.name.as_str()).collect();
+        let mut names: Vec<&str> = checks
+            .iter()
+            .filter(|c| !c.is_empty())
+            .map(|c| c.name.as_str())
+            .collect();
+        if names.is_empty() {
+            names.push(OUTCOME);
+        }
+        let mut seen: AHashSet<&str> = names.iter().copied().collect();
         for rule in &rules {
             let refuse = |what: &str| Error::Check {
                 name: rule.name.clone(),
@@ -77,7 +87,7 @@ impl Judges {
                 return Err(refuse("`samples` must be at least 1"));
             }
             if let Some(against) = &rule.against
-                && !checks.iter().any(|c| &c.name == against)
+                && !names.contains(&against.as_str())
             {
                 return Err(refuse(&format!("`against` names no check `{against}`")));
             }
