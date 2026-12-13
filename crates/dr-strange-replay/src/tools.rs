@@ -22,6 +22,7 @@ use crate::canon::{NodeKey, sorted_json};
 use crate::error::Result;
 use crate::fold::{NEXT, RunsPlane, open_or_create, props, s};
 use crate::live::run_name;
+use crate::lookup::Pin;
 
 /// The edge from an answer to a tool result it called for.
 pub const CALLED: &str = "CALLED";
@@ -46,6 +47,8 @@ pub struct At<'a> {
     pub answer: &'a str,
     /// The run: the one recording, or the one a replay prefers.
     pub run: Option<&'a str>,
+    /// The runs a pinned replay serves from; no other run's result is served.
+    pub pin: Option<Pin<'a>>,
 }
 
 /// A result found for a call.
@@ -116,7 +119,8 @@ pub fn record(
 
 /// The result to serve for `call` under the answer `at` names: one recorded
 /// there, `at.run`'s first and otherwise the latest; else one derived from the
-/// conversation; `None` when neither holds it.
+/// conversation; `None` when neither holds it. Under a pin, only the pinned
+/// runs' results count.
 pub fn lookup(
     db: &Database,
     plane: &RunsPlane,
@@ -150,6 +154,7 @@ fn recorded(
         if text(&node.properties, "server") == call.server
             && text(&node.properties, "tool") == call.tool
             && text(&node.properties, "args") == args
+            && admitted(at, &edge)
         {
             found.push((edge, node));
         }
@@ -198,7 +203,9 @@ fn derived(
     }
     let mut next: Vec<(EdgeRecord, NodeRecord)> = Vec::new();
     for n in handle.neighbors(answer.id, Dir::Out, Some(NEXT))? {
-        if let (Some(edge), Some(node)) = (handle.edge(n.edge)?, handle.node(n.node)?) {
+        if let (Some(edge), Some(node)) = (handle.edge(n.edge)?, handle.node(n.node)?)
+            && admitted(at, &edge)
+        {
             next.push((edge, node));
         }
     }
@@ -297,7 +304,13 @@ fn text(props: &dr_strange_core::Properties, key: &str) -> String {
 
 /// Whether the run keyed `key` is the one `run` names, by key or name.
 fn names(key: &str, run: &str) -> bool {
-    key == run || run_name(key) == run
+    Pin::Run(run).admits(key)
+}
+
+/// Whether a recording on `edge` may be served under `at`'s pin.
+fn admitted(at: At<'_>, edge: &EdgeRecord) -> bool {
+    at.pin
+        .is_none_or(|pin| pin.admits(&text(&edge.properties, "run")))
 }
 
 fn open<'a>(db: &'a Database, plane: &RunsPlane) -> Result<Option<PlaneHandle<'a>>> {
@@ -389,7 +402,8 @@ mod tests {
                 &plane,
                 At {
                     answer: "msg:x",
-                    run: None
+                    run: None,
+                    pin: None,
                 },
                 read(&args)
             )
@@ -400,6 +414,7 @@ mod tests {
         let at = At {
             answer: &answer,
             run: None,
+            pin: None,
         };
         let hit = lookup(&db, &plane, at, read(&args)).unwrap().unwrap();
         assert!(hit.derived);
@@ -436,6 +451,7 @@ mod tests {
             let at = At {
                 answer: &answer,
                 run: Some(run),
+                pin: None,
             };
             record(
                 &db,
@@ -458,6 +474,7 @@ mod tests {
                 At {
                     answer: &answer,
                     run,
+                    pin: None,
                 },
                 read(&args),
             )
@@ -476,6 +493,7 @@ mod tests {
         let missing = At {
             answer: "msg:none",
             run: None,
+            pin: None,
         };
         let result = json!({});
         assert!(
@@ -491,6 +509,50 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn under_a_pin_only_the_pinned_runs_results_are_served_recorded_or_derived() {
+        let db = Database::in_memory().unwrap();
+        let plane = RunsPlane::of("agent");
+        let args = json!({"path": "a"});
+        let answer = run_told(&db, "base", "A!");
+        run_told(&db, "other", "A, elsewhere");
+        let result = json!({"content": [{"type": "text", "text": "kept"}]});
+        record(
+            &db,
+            &plane,
+            At {
+                answer: &answer,
+                run: Some("run:proxy:other"),
+                pin: None,
+            },
+            read(&args),
+            ToolAnswer {
+                result: &result,
+                when: "2026-12-12T01:00:00Z",
+            },
+        )
+        .unwrap();
+        let get = |pin| {
+            lookup(
+                &db,
+                &plane,
+                At {
+                    answer: &answer,
+                    run: None,
+                    pin,
+                },
+                read(&args),
+            )
+            .unwrap()
+        };
+        let unpinned = get(None).unwrap();
+        assert_eq!((unpinned.run.as_str(), unpinned.derived), ("other", false));
+        let pinned = get(Some(Pin::Prefix("bas"))).unwrap();
+        assert_eq!((pinned.run.as_str(), pinned.derived), ("base", true));
+        assert_eq!(pinned.result["content"][0]["text"], "A!");
+        assert_eq!(get(Some(Pin::Run("absent"))), None, "no other run's result");
     }
 
     #[test]
