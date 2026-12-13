@@ -5,8 +5,8 @@
 //! relay needs is in the path: `/replay/{plane}/{policy}/{format}/…`, the rest
 //! being the provider's own path. The policy is `record` (always ask the
 //! model), `replay` (serve a recorded answer, else ask and record), `strict`
-//! (serve one, else refuse), `pin:{run}` (serve that run's answers, else ask
-//! and record) or `pin-prefix:{name}` (the same for every run whose name starts
+//! (serve one, else refuse), `pin:{run}` (serve that run's answers, else
+//! refuse) or `pin-prefix:{name}` (the same for every run whose name starts
 //! with `name`). `POST /replay/{plane}/run/{name}` names the runs that follow;
 //! `POST /replay/{plane}/run` goes back to telling them apart by conversation.
 //!
@@ -251,6 +251,11 @@ impl Policy {
                 .map(Policy::Pin)
                 .or_else(|| named("pin-prefix:").map(Policy::PinPrefix)),
         }
+    }
+
+    /// Whether a call with nothing recorded is refused rather than asked live.
+    pub(crate) fn refuses_misses(&self) -> bool {
+        *self == Policy::Strict || self.pin().is_some()
     }
 
     /// The recorded runs this policy serves from, when it pins any.
@@ -598,7 +603,7 @@ fn served(
 /// replay refuses it; otherwise it is sent on as it came and not recorded,
 /// since the conversation it belongs to is not known.
 fn unheld(relay: &Relay, call: &Incoming, id: &str) -> Outgoing {
-    if call.policy == Policy::Strict || call.policy.pin().is_some() {
+    if call.policy.refuses_misses() {
         let why = format!(
             "this call continues `{id}`, an answer this server does not hold; \
              start the conversation through this route to replay it"
@@ -618,7 +623,7 @@ fn keep(relay: &Relay, r: &Recorded, id: &str, answer: &Value, issued: bool) {
     }
 }
 
-/// The recorded answer to serve, `None` to ask the model, or a strict refusal.
+/// The recorded answer to serve, `None` to ask the model, or a refusal.
 fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<lookup::Hit>, Outgoing> {
     let ask = Ask {
         plane: &r.plane,
@@ -627,7 +632,7 @@ fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<lookup::Hit>, Outgoi
     };
     match lookup::lookup(&r.db, &ask, &r.request) {
         Ok(Lookup::Hit(hit)) => Ok(Some(hit)),
-        Ok(Lookup::Miss(miss)) if call.policy == Policy::Strict => Err(refused(call.format, &miss)),
+        Ok(Lookup::Miss(miss)) if call.policy.refuses_misses() => Err(refused(call.format, &miss)),
         Ok(Lookup::Miss(_)) => Ok(None),
         Err(e) => Err(error(
             call.format,

@@ -437,7 +437,7 @@ async fn said(r: reqwest::Response) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_prefix_pin_serves_every_run_one_declared_name_recorded() {
+async fn a_prefix_pin_serves_every_run_one_declared_name_recorded_and_refuses_the_rest() {
     let (upstream, seen) = echo();
     let (base, _db) = serve(&upstream);
     let client = reqwest::Client::new();
@@ -476,6 +476,22 @@ async fn a_prefix_pin_serves_every_run_one_declared_name_recorded() {
         seen.lock().unwrap().len(),
         4,
         "no pinned call reached the provider"
+    );
+
+    for (policy, part) in [
+        ("pin-prefix:base", "p4"),
+        ("pin:base~2", "p1"),
+        ("pin-prefix:zz", "p1"),
+    ] {
+        let refused = post(&client, &url(policy), &chat(part)).await;
+        assert_eq!(refused.status(), 422, "{policy} {part}");
+        let why = refused.text().await.unwrap();
+        assert!(why.contains("no recorded answer"), "{policy}: {why}");
+    }
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        4,
+        "a pinned miss is not asked live"
     );
 
     let empty = post(&client, &url("pin-prefix:"), &chat("p1")).await;
@@ -1243,7 +1259,8 @@ async fn a_tool_result_is_recorded_under_the_answer_then_served_by_a_replay() {
     assert!(early.get("ticket").is_none(), "nothing to record under yet");
 
     let route = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
-    post(&client, &route("record"), &chat("read a")).await;
+    let recorded = post(&client, &route("record"), &chat("read a")).await;
+    let run = header(&recorded, "x-drsg-run").unwrap();
     let call = json!({"op": "call", "tool": "read", "arguments": {"path": "a"}});
     let decided = tool_op(&client, &base, call.clone()).await;
     assert_eq!(decided["action"], "forward", "{decided}");
@@ -1284,6 +1301,17 @@ async fn a_tool_result_is_recorded_under_the_answer_then_served_by_a_replay() {
     let other = json!({"op": "call", "tool": "read", "arguments": {"path": "b"}});
     let refused = tool_op(&client, &base, other.clone()).await;
     assert_eq!(refused["action"], "refuse", "{refused}");
+    post(&client, &route(&format!("pin:{run}")), &chat("read a")).await;
+    assert_eq!(
+        tool_op(&client, &base, call.clone()).await["action"],
+        "serve",
+        "the pinned run's own result"
+    );
+    let pinned = tool_op(&client, &base, other.clone()).await;
+    assert_eq!(
+        pinned["action"], "refuse",
+        "a pinned replay runs no tool: {pinned}"
+    );
     post(&client, &route("replay"), &chat("read a")).await;
     assert_eq!(
         tool_op(&client, &base, other).await["action"],

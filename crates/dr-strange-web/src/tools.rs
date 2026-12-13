@@ -158,9 +158,9 @@ pub(crate) fn decide(
                 "run": hit.run, "derived": hit.derived}),
             )
         }
-        None if last.policy == Policy::Strict => Ok(json!({
+        None if last.policy.refuses_misses() => Ok(json!({
             "action": "refuse",
-            "why": format!("no recorded result for `{}` on `{}` at this answer; a strict replay does not run tools", call.tool, call.server),
+            "why": format!("no recorded result for `{}` on `{}` at this answer; a strict or pinned replay does not run tools", call.tool, call.server),
         })),
         None => Ok(forward("no recorded result at this answer")),
     }
