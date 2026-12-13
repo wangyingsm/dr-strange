@@ -365,6 +365,17 @@ struct Summary<'a> {
 }
 
 impl Summary<'_> {
+    /// `replay` once any of the run's answers was served from the recording,
+    /// else `live`.
+    fn served(&self, before: Option<&NodeRecord>) -> &'static str {
+        let was = before.is_some_and(|r| runs::text(r, "served") == "replay");
+        if was || self.call.served == Served::Replay {
+            "replay"
+        } else {
+            "live"
+        }
+    }
+
     fn props(&self) -> Properties {
         let before = self.joint.run;
         let was = |key: &str| before.map_or(0, |r| u64::try_from(runs::int(r, key)).unwrap_or(0));
@@ -387,6 +398,7 @@ impl Summary<'_> {
                 int(was("env_changes") + u64::from(self.joint.env_changed)),
             ),
             ("model", opt(self.call.response.model.as_deref())),
+            ("served", s(self.served(before))),
             ("env", s(&self.joint.env)),
             ("tail", s(self.tail.as_str())),
         ]);
@@ -522,6 +534,17 @@ mod tests {
         answer: &str,
         at: &str,
     ) -> Appended {
+        call_as(db, (source, declared), convo, (answer, at, Served::Live))
+    }
+
+    /// One call of `declared`'s run from `source`, answered `answer` at `at`
+    /// and served as `served`.
+    fn call_as(
+        db: &Database,
+        (source, declared): (Source, Option<&str>),
+        convo: Value,
+        (answer, at, served): (&str, &str, Served),
+    ) -> Appended {
         let mut ids = CallIds::default();
         let noise = Noise::none();
         let request =
@@ -547,7 +570,7 @@ mod tests {
             raw: Some(&raw),
             request_id: &format!("id-{at}"),
             at,
-            served: Served::Live,
+            served,
         };
         append(db, &rec, &call).unwrap()
     }
@@ -671,6 +694,43 @@ mod tests {
         assert_eq!(second.run, first.run);
         let handle = db.plane("agent_runs").unwrap();
         assert_eq!(num(&run(&handle, &first.run).properties, "env_changes"), 1);
+    }
+
+    #[test]
+    fn a_run_is_a_replay_once_any_answer_was_served_from_the_recording() {
+        let db = Database::in_memory().unwrap();
+        let first = json!([user("hi")]);
+        let second = json!([user("hi"), assistant("a1"), user("more")]);
+        let third = json!([
+            user("hi"),
+            assistant("a1"),
+            user("more"),
+            assistant("a2"),
+            user("end")
+        ]);
+        let live = |convo: Value, answer, at| {
+            call_as(
+                &db,
+                (Source::PROXY, Some("x")),
+                convo,
+                (answer, at, Served::Live),
+            )
+        };
+        let done = live(first, "a1", "2026-12-10T10:00:00Z");
+        let handle = db.plane("agent_runs").unwrap();
+        let served = |handle: &PlaneHandle<'_>| runs::text(&run(handle, &done.run), "served");
+        assert_eq!(served(&handle), "live");
+        call_as(
+            &db,
+            (Source::PROXY, Some("x")),
+            second,
+            ("a2", "2026-12-10T10:00:01Z", Served::Replay),
+        );
+        let handle = db.plane("agent_runs").unwrap();
+        assert_eq!(served(&handle), "replay");
+        live(third, "a3", "2026-12-10T10:00:02Z");
+        let handle = db.plane("agent_runs").unwrap();
+        assert_eq!(served(&handle), "replay", "it stays a replay");
     }
 
     #[test]
