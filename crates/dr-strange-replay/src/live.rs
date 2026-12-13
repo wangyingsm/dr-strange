@@ -223,6 +223,7 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     let mut answer_hop = hop(&call.response.rules);
     answer_hop.extend(answer(
         rec.signatures,
+        call.request,
         call.response,
         call.request_id,
         call.at,
@@ -689,6 +690,7 @@ mod tests {
         assert_eq!(text("served"), "live");
         assert_eq!(text("request_id"), "id-2026-12-10T10:00:00Z");
         assert!(text("raw").contains("\"a1\""));
+        assert_eq!(text("request_model"), "m", "the model the request named");
     }
 
     #[test]

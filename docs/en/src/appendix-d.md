@@ -150,7 +150,8 @@ provider's key and version headers, `content-type`, `accept`, `user-agent` —
 go to the provider named in `[replay.upstream]`; `content-type`,
 `request-id`, `x-request-id` and `retry-after` come back, with
 `x-drsg-served` (`live` or `replay`), where it is known `x-drsg-run`, and on
-a replayed answer `x-drsg-replayed-from`, the run it was served from.
+a replayed answer `x-drsg-replayed-from`, the run it was served from, and
+`x-drsg-model`, the model its response reported.
 A call no format reads, such as `count_tokens`, is relayed and not recorded.
 The provider's own status is relayed as it is; **422** is a `strict` or pinned call
 with no recorded answer, in the format's own error shape (not 409, which every
