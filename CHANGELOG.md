@@ -6,6 +6,8 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-13
+
 ### Added
 
 - `compare` shows each task's first fork: where the runs on both sides first
@@ -27,6 +29,14 @@ All notable changes to Dr Strange are documented here. The format is based on
 - `replay judge --apply` retires the stored verdicts of every judge
   `drsg.toml` no longer names, so `compare` stops testing them; without
   `--apply` it lists which it would retire.
+
+### Dependencies
+
+- Rust: `rustls` 0.23.48, which deprecates its `ring` provider; `drsg serve`
+  keeps `ring` for TLS rather than moving to `aws-lc-rs`, which needs cmake and
+  a C toolchain on every release target. Also `ureq` 3.6.0, `rmcp` 3.13.0,
+  `redb` 5.0.1, `serde` 1.0.230, `rand` 0.10.5, `flate2` 1.1.11, `fs4` 1.1.1
+  and `ahash` 0.8.16.
 
 ## [3.0.0] - 2026-12-13
 
@@ -3820,7 +3830,8 @@ dashboard, and a WebSocket change feed.
   <https://wangyingsm.github.io/dr-strange/>.
 - Dual-licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.0.1
 [3.0.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.0.0
 [2.35.2]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.2
 [2.35.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v2.35.1
