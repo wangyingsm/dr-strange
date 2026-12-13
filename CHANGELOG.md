@@ -6,6 +6,19 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- With no `[[replay.check]]`, or only ones left empty, runs get the built-in
+  `outcome` check: the final answer fails only when it shows a sign of failure
+  and none of success, in English or Chinese, ignoring negated signs; an answer
+  that shows neither passes. `replay import --apply` and `replay check` now
+  always store a verdict.
+- Judges are optional: a `[[replay.judge]]` left empty is no judge, and with
+  none `replay judge` puts no run to a model and leaves the outcome to people.
+- `replay judge --apply` retires the stored verdicts of every judge
+  `drsg.toml` no longer names, so `compare` stops testing them; without
+  `--apply` it lists which it would retire.
+
 ## [3.0.0] - 2026-12-13
 
 A change to an agent built on a model API — one that codes, automates a

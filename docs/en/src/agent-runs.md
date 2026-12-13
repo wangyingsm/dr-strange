@@ -66,6 +66,15 @@ plane, along each run's own path, and each run's verdicts are stored on its
 `Run` node as `checks`; `replay import --apply` judges the runs it imports, and
 `replay check --apply` judges every run again after a check changes.
 
+With no `[[replay.check]]`, or only ones left empty, each run gets the built-in
+`outcome` check instead. It reads the final answer for signs of failure (error,
+failed, could not, 失败, 无法, …) and of success (done, fixed, passed, 完成,
+通过, ✅, …), and does not count a sign that a negation precedes in the same
+clause, so "no errors" is not a failure and "could not finish" is not a success.
+An answer fails only when it shows a failure and no success; one that shows
+neither, and a run with no answer, passes. It is a fallback, not a judgement of
+the task: writing a check of your own replaces it.
+
 ## Comparing runs
 
 `compare` sets two groups of runs against each other, each picked by filters
@@ -273,6 +282,14 @@ whether an answer stated a dollar amount said no to one that opened with
 the same model, asked whether the first sentence contained a `$`, agreed on
 every run (κ 1.00). Run `replay check --apply` before judging, since
 calibration reads the checks' stored verdicts.
+
+Judges are optional. Some outcomes are too involved for a rubric a model can
+apply reliably, and those are better left to the people who read the runs. With
+no `[[replay.judge]]`, or only one left empty, no run is put to a model:
+`replay judge` says so, and `compare` tests the checks alone. A judge's verdicts
+stay on the plane after it leaves `drsg.toml`; `replay judge --apply` retires
+the verdicts of every judge the config no longer names, so `compare` stops
+testing them, and without `--apply` it lists which it would retire.
 
 ## In the web UI
 
