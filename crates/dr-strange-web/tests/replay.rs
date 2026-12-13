@@ -418,6 +418,71 @@ async fn a_declared_name_labels_the_runs_that_follow_until_it_is_cleared() {
     );
 }
 
+/// A provider that answers each chat question with `<question>!`.
+fn echo() -> (String, Arc<Mutex<Vec<Seen>>>) {
+    stub_by(|body| {
+        let asked = body["messages"][0]["content"].as_str().unwrap_or_default();
+        let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": format!("{asked}!")}}]});
+        ("application/json", answer.to_string())
+    })
+}
+
+async fn said(r: reqwest::Response) -> String {
+    let body = r.json::<Value>().await.unwrap();
+    body["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prefix_pin_serves_every_run_one_declared_name_recorded() {
+    let (upstream, seen) = echo();
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    let declare = |name: &str| client.post(format!("{base}/replay/demo/run/{name}")).send();
+
+    declare("base").await.unwrap();
+    for part in ["p1", "p2", "p3"] {
+        post(&client, &url("record"), &chat(part)).await;
+    }
+    declare("other").await.unwrap();
+    post(&client, &url("record"), &chat("p1")).await;
+    client
+        .post(format!("{base}/replay/demo/run"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 4);
+
+    for (part, run) in [("p1", "base"), ("p2", "base~2"), ("p3", "base~3")] {
+        let served = post(&client, &url("pin-prefix:base"), &chat(part)).await;
+        assert_eq!(header(&served, "x-drsg-served").as_deref(), Some("replay"));
+        assert_eq!(
+            header(&served, "x-drsg-replayed-from").as_deref(),
+            Some(run)
+        );
+        assert_eq!(said(served).await, format!("{part}!"));
+    }
+    let own = post(&client, &url("pin:base~2"), &chat("p2")).await;
+    assert_eq!(
+        header(&own, "x-drsg-replayed-from").as_deref(),
+        Some("base~2")
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        4,
+        "no pinned call reached the provider"
+    );
+
+    let empty = post(&client, &url("pin-prefix:"), &chat("p1")).await;
+    assert_eq!(empty.status(), 404);
+    assert!(empty.text().await.unwrap().contains("pin-prefix:<name>"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_page_a_foreign_host_and_an_unknown_policy_are_refused() {
     let (upstream, seen) = stub(json!({}));

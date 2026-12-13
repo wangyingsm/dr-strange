@@ -5,8 +5,9 @@
 //! relay needs is in the path: `/replay/{plane}/{policy}/{format}/…`, the rest
 //! being the provider's own path. The policy is `record` (always ask the
 //! model), `replay` (serve a recorded answer, else ask and record), `strict`
-//! (serve one, else refuse) or `pin:{run}` (serve that run's answers, else ask
-//! and record). `POST /replay/{plane}/run/{name}` names the runs that follow;
+//! (serve one, else refuse), `pin:{run}` (serve that run's answers, else ask
+//! and record) or `pin-prefix:{name}` (the same for every run whose name starts
+//! with `name`). `POST /replay/{plane}/run/{name}` names the runs that follow;
 //! `POST /replay/{plane}/run` goes back to telling them apart by conversation.
 //!
 //! The routes forward the caller's own API key, so they answer loopback peers
@@ -232,18 +233,32 @@ pub(crate) enum Policy {
     Replay,
     Strict,
     Pin(String),
+    PinPrefix(String),
 }
 
 impl Policy {
     fn parse(text: &str) -> Option<Self> {
+        let named = |prefix: &str| {
+            text.strip_prefix(prefix)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+        };
         match text {
             "record" => Some(Policy::Record),
             "replay" => Some(Policy::Replay),
             "strict" => Some(Policy::Strict),
-            _ => text
-                .strip_prefix("pin:")
-                .filter(|run| !run.is_empty())
-                .map(|run| Policy::Pin(run.to_string())),
+            _ => named("pin:")
+                .map(Policy::Pin)
+                .or_else(|| named("pin-prefix:").map(Policy::PinPrefix)),
+        }
+    }
+
+    /// The recorded runs this policy serves from, when it pins any.
+    pub(crate) fn pin(&self) -> Option<Pin<'_>> {
+        match self {
+            Policy::Pin(run) => Some(Pin::Run(run)),
+            Policy::PinPrefix(prefix) => Some(Pin::Prefix(prefix)),
+            _ => None,
         }
     }
 }
@@ -361,7 +376,7 @@ async fn relay(
     let Some(policy) = Policy::parse(&policy) else {
         return (
             StatusCode::NOT_FOUND,
-            format!("`{policy}` is not a replay policy: record, replay, strict or pin:<run>"),
+            format!("`{policy}` is not a replay policy: record, replay, strict, pin:<run> or pin-prefix:<name>"),
         )
             .into_response();
     };
@@ -583,7 +598,7 @@ fn served(
 /// replay refuses it; otherwise it is sent on as it came and not recorded,
 /// since the conversation it belongs to is not known.
 fn unheld(relay: &Relay, call: &Incoming, id: &str) -> Outgoing {
-    if matches!(call.policy, Policy::Strict | Policy::Pin(_)) {
+    if call.policy == Policy::Strict || call.policy.pin().is_some() {
         let why = format!(
             "this call continues `{id}`, an answer this server does not hold; \
              start the conversation through this route to replay it"
@@ -605,14 +620,10 @@ fn keep(relay: &Relay, r: &Recorded, id: &str, answer: &Value, issued: bool) {
 
 /// The recorded answer to serve, `None` to ask the model, or a strict refusal.
 fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<lookup::Hit>, Outgoing> {
-    let pin = match &call.policy {
-        Policy::Pin(run) => Some(Pin::Run(run)),
-        _ => None,
-    };
     let ask = Ask {
         plane: &r.plane,
         format: call.format,
-        pin,
+        pin: call.policy.pin(),
     };
     match lookup::lookup(&r.db, &ask, &r.request) {
         Ok(Lookup::Hit(hit)) => Ok(Some(hit)),
