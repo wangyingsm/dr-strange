@@ -2019,6 +2019,8 @@ async fn serve_tls(
 
     // Install a process-default rustls crypto provider (ring). Idempotent — the
     // error just means one is already installed, which is fine.
+    // ring is kept over aws-lc-rs, which needs cmake and a C toolchain on every release target.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = RustlsConfig::from_pem_file(&tls.cert, &tls.key)
         .await
