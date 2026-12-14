@@ -81,6 +81,17 @@ impl Format {
         body.get(field).and_then(Value::as_str).map(str::to_string)
     }
 
+    /// Sets every count in a response body's token usage to zero.
+    pub fn zero_usage(self, body: &mut Value) {
+        let field = match self {
+            Format::Anthropic | Format::OpenAi | Format::Responses => "usage",
+            Format::Gemini => "usageMetadata",
+        };
+        if let Some(usage) = body.get_mut(field) {
+            zeroed(usage);
+        }
+    }
+
     /// The format as stored on an answer's hop.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -89,6 +100,16 @@ impl Format {
             Format::Responses => "responses",
             Format::Gemini => "gemini",
         }
+    }
+}
+
+/// `value` with every number in it, however deep, zero.
+fn zeroed(value: &mut Value) {
+    match value {
+        Value::Number(n) => *n = 0.into(),
+        Value::Array(items) => items.iter_mut().for_each(zeroed),
+        Value::Object(fields) => fields.values_mut().for_each(zeroed),
+        _ => {}
     }
 }
 
@@ -814,6 +835,29 @@ mod tests {
             ),
             "{listed}"
         );
+    }
+
+    #[test]
+    fn zeroing_usage_clears_every_count_in_each_format_and_nothing_else() {
+        let mut openai = json!({"id": "x", "usage": {"prompt_tokens": 5, "completion_tokens": 3,
+            "completion_tokens_details": {"reasoning_tokens": 2}}});
+        Format::OpenAi.zero_usage(&mut openai);
+        assert_eq!(
+            openai,
+            json!({"id": "x", "usage": {"prompt_tokens": 0, "completion_tokens": 0,
+                "completion_tokens_details": {"reasoning_tokens": 0}}})
+        );
+        let mut gemini = json!({"usageMetadata": {"promptTokenCount": 4, "thoughtsTokenCount": 9},
+            "modelVersion": "g"});
+        Format::Gemini.zero_usage(&mut gemini);
+        assert_eq!(
+            gemini,
+            json!({"usageMetadata": {"promptTokenCount": 0, "thoughtsTokenCount": 0},
+                "modelVersion": "g"})
+        );
+        let mut none = json!({"content": []});
+        Format::Anthropic.zero_usage(&mut none);
+        assert_eq!(none, json!({"content": []}), "no usage is left as it is");
     }
 
     #[test]

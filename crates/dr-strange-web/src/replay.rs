@@ -36,7 +36,7 @@ use axum::routing::{any, post};
 use dr_strange_core::Database;
 use dr_strange_net::{Destination, Network, NetworkConfig};
 use dr_strange_replay::canon::CallIds;
-use dr_strange_replay::config::{Config, UpstreamTimeout};
+use dr_strange_replay::config::{Config, ReplayedUsage, UpstreamTimeout};
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
 use dr_strange_replay::lookup::{self, Ask, Lookup, Miss, Pin};
@@ -550,7 +550,8 @@ fn made_whole(
 }
 
 /// A recorded answer served: recorded as a run of its own, under an id of
-/// the relay's own when its format is threaded, whole or as a stream.
+/// the relay's own when its format is threaded, whole or as a stream, its
+/// usage zeroed when `[replay] replayed_usage` says so.
 fn served(
     state: &Arc<AppState>,
     recorded: &Recorded,
@@ -575,7 +576,11 @@ fn served(
     if let Some(params) = hit.params.and_then(|p| HeaderValue::from_str(&p).ok()) {
         headers.push((HeaderName::from_static("x-drsg-params"), params));
     }
+    let zero = relay.options.config.replayed_usage == ReplayedUsage::Zero;
     let answer = serde_json::from_str::<Value>(&raw).map(|mut answer| {
+        if zero {
+            call.format.zero_usage(&mut answer);
+        }
         if recorded.whole.is_some() {
             let id = relay.threads().issue(call.format);
             answer["id"] = Value::String(id.clone());
@@ -588,7 +593,7 @@ fn served(
             headers.push(content_type(call.format, Some(sse)));
             sse::playback(call.format, &answer, sse).into_bytes()
         }
-        (None, Ok(answer)) if recorded.whole.is_some() => {
+        (None, Ok(answer)) if recorded.whole.is_some() || zero => {
             headers.push(content_type(call.format, None));
             answer.to_string().into_bytes()
         }
