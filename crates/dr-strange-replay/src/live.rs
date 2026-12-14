@@ -234,7 +234,10 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
         ("env", s(joint.call_env.as_str())),
     ]));
     if let Some(raw) = call.raw {
-        answer_hop.extend(props([("raw", s(raw))]));
+        answer_hop.extend(props([
+            ("raw", s(raw)),
+            ("params", s(&call.request.params.to_json())),
+        ]));
     }
     at = batch.msg(&at, &call.response.message, answer_hop);
     batch.edge(&run_key, &at, ENDS, Properties::new());
@@ -547,8 +550,12 @@ mod tests {
     ) -> Appended {
         let mut ids = CallIds::default();
         let noise = Noise::none();
-        let request =
-            openai::request(&json!({"model": "m", "messages": convo}), &mut ids, &noise).unwrap();
+        let request = openai::request(
+            &json!({"model": "m", "messages": convo, "temperature": 0}),
+            &mut ids,
+            &noise,
+        )
+        .unwrap();
         let raw = json!({"model": "m", "choices": [{"finish_reason": "stop",
             "message": {"role": "assistant", "content": answer}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 2}});
@@ -751,6 +758,11 @@ mod tests {
         assert_eq!(text("request_id"), "id-2026-12-10T10:00:00Z");
         assert!(text("raw").contains("\"a1\""));
         assert_eq!(text("request_model"), "m", "the model the request named");
+        assert_eq!(
+            text("params"),
+            r#"{"temperature":0}"#,
+            "what else it asked with"
+        );
     }
 
     #[test]
