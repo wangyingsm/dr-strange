@@ -513,8 +513,8 @@ pub(crate) fn run_name(key: &str) -> String {
     }
 }
 
-/// A name without its `~n` suffix.
-fn base(name: &str) -> &str {
+/// A name without its `~n` suffix: the name a harness declared.
+pub(crate) fn base(name: &str) -> &str {
     name.rsplit_once('~')
         .filter(|(_, n)| n.parse::<u32>().is_ok())
         .map_or(name, |(b, _)| b)

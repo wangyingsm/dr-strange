@@ -1,0 +1,111 @@
+//! Declared runs read as units by `compare`'s `session=`.
+
+use dr_strange_core::Database;
+use dr_strange_replay::canon::CallIds;
+use dr_strange_replay::fold::{RunsPlane, Source};
+use dr_strange_replay::live::{Call, Format, Recorder, Served, append};
+use dr_strange_replay::noise::Noise;
+use dr_strange_replay::openai;
+use dr_strange_replay::rev::Stamper;
+use dr_strange_replay::sig::Signatures;
+use serde_json::json;
+
+const PLANE: &str = "pipe";
+/// An answer longer than an excerpt shows.
+const LONG: &str = "The third table holds the quarterly totals for every region, each row a region and each column one quarter of the year.";
+/// Another, sharing its first eighty characters.
+const LONGER: &str = "The third table holds the quarterly totals for every region, each row a region and each column one month of the year.";
+
+/// One conversation of `session`: `question` answered `answer`, served as `served`.
+fn ask(
+    db: &Database,
+    session: &str,
+    question: &str,
+    answer: &str,
+    served: (Served, Option<&str>),
+) -> String {
+    let mut ids = CallIds::default();
+    let noise = Noise::none();
+    let request = openai::request(
+        &json!({"model": "m", "messages": [{"role": "user", "content": question}], "temperature": 0}),
+        &mut ids,
+        &noise,
+    )
+    .unwrap();
+    let raw = json!({"model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": answer}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 2}});
+    let response = openai::response(&raw, &mut ids, &noise).unwrap();
+    let plane = RunsPlane::of(PLANE);
+    let rec = Recorder {
+        plane: &plane,
+        source: Source::PROXY,
+        declared: Some(session),
+        signatures: Signatures::none_ref(),
+        rules: None,
+        stamp: &Stamper::NONE,
+    };
+    let raw = raw.to_string();
+    let at = format!("2026-12-14T00:00:{:02}Z", ids_at(db));
+    let call = Call {
+        format: Format::OpenAi,
+        request: &request,
+        response: &response,
+        raw: Some(&raw),
+        request_id: &format!("id-{session}-{question}"),
+        at: &at,
+        served: served.0,
+        replayed_from: served.1,
+    };
+    append(db, &rec, &call).unwrap().key
+}
+
+/// A start time later than every run's so far.
+fn ids_at(db: &Database) -> usize {
+    db.plane("pipe_runs")
+        .map(|p| p.query().scan_label("Run").nodes().unwrap().len())
+        .unwrap_or(0)
+}
+
+/// `exec-a` and `exec-b` asked three questions each, the third answered
+/// differently; `exec-a` asked a fourth alone, and `exec-b`'s first answer
+/// was served from `exec-a`'s. `other` asked one of its own.
+fn executions() -> (Database, Vec<String>) {
+    let db = Database::in_memory().unwrap();
+    let live = (Served::Live, None);
+    let a1 = ask(&db, "exec-a", "first table?", "alpha", live);
+    let a2 = ask(&db, "exec-a", "second table?", "beta", live);
+    let a3 = ask(&db, "exec-a", "third table?", LONG, live);
+    let a4 = ask(&db, "exec-a", "fourth table?", "delta", live);
+    let b1 = ask(
+        &db,
+        "exec-b",
+        "first table?",
+        "alpha",
+        (Served::Replay, Some(&a1)),
+    );
+    let b2 = ask(&db, "exec-b", "second table?", "beta", live);
+    let b3 = ask(&db, "exec-b", "third table?", LONGER, live);
+    ask(
+        &db,
+        "other",
+        "a question of its own?",
+        "its own answer",
+        live,
+    );
+    (db, vec![a1, a2, a3, a4, b1, b2, b3])
+}
+
+#[test]
+fn a_compare_side_by_session_takes_every_conversation_of_the_declared_name() {
+    use dr_strange_replay::compare::{Selector, compare};
+    let (db, _) = executions();
+    let plane = RunsPlane::named(PLANE).open(&db).unwrap();
+    let (a, b) = (
+        Selector::parse("session=exec-a").unwrap(),
+        Selector::parse("session=exec-a~2").unwrap(),
+    );
+    let out = compare(&plane, &a, &b, None).unwrap();
+    assert!(out.contains("A: session=exec-a · 4 run(s)"), "{out}");
+    assert!(out.contains("B: session=exec-a~2 · 1 run(s)"), "{out}");
+}

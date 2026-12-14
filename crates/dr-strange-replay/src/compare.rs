@@ -140,6 +140,9 @@ impl Selector {
                 !params.is_empty() && params.iter().all(|p| p.get(path) == Some(value))
             }
             Filter::Is(key, value) => match run.properties.get(key).map(|p| &p.value) {
+                Some(PropValue::Str(s)) if key == "session" => {
+                    s == value || crate::live::base(s) == value
+                }
                 Some(PropValue::Str(s)) => s == value,
                 Some(PropValue::Int(n)) => n.to_string() == *value,
                 _ => false,
