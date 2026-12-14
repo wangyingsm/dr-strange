@@ -294,13 +294,17 @@ allow_private = []                          # 见下文——通常保持为空
 proxy = "http://127.0.0.1:7897"             # 也可为 socks5://…；被 ALL_PROXY / HTTPS_PROXY / HTTP_PROXY 覆盖
 no_proxy = ".internal, 192.168.1.10"        # NO_PROXY 形式的绕行清单；被 NO_PROXY 覆盖
 
-[replay.normalise]                          # 录制的智能体运行（第 11 章）；均可省略
+[replay]                                    # 录制的智能体运行（第 11 章）；均可省略
+upstream_timeout_secs = 600                 # 提供方应答一次调用的时限
+
+[replay.normalise]
 replace = [                                 # 按顺序应用，在内置规则之后
   { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
 ]
 
 [replay.upstream]                           # `serve` 的 replay 路由把调用发往何处；均可省略
 openai = "http://127.0.0.1:11434"           # 默认：Anthropic、OpenAI 与 Gemini 的公开 API
+openai_timeout_secs = 3600                  # 该提供方自己的时限，取代 upstream_timeout_secs
 
 [replay.signature.Bash]                     # 某个工具的调用如何签名；从不改变键
 ignore = ["description"]                    # 不计入签名的参数

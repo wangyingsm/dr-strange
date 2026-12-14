@@ -186,6 +186,13 @@ an agent that sent a header only a test needs would no longer be the agent in
 production. `[replay.upstream]` moves a provider, to a local OpenAI-compatible
 server for instance.
 
+A provider has 600 s to answer one call. A reasoning model at its deepest
+effort, or a stand-in that answers from a queue worked by people, can take
+longer: `[replay] upstream_timeout_secs` raises the limit for every provider,
+and `anthropic_timeout_secs`, `openai_timeout_secs` or `gemini_timeout_secs`
+under `[replay.upstream]` for one. A call that runs out of time is answered
+**504**, naming the limit and the setting that sets it.
+
 A threaded call names an earlier answer and carries only what is new since:
 OpenAI Responses by `previous_response_id`, Anthropic's thread form by a
 `thread` of type `continue`. The relay keeps the calls it has answered, so it

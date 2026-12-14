@@ -155,7 +155,9 @@ a replayed answer `x-drsg-replayed-from`, the run it was served from, and
 A call no format reads, such as `count_tokens`, is relayed and not recorded.
 The provider's own status is relayed as it is; **422** is a `strict` or pinned call
 with no recorded answer, in the format's own error shape (not 409, which every
-official SDK retries); **502** a provider that did not answer.
+official SDK retries); **502** a provider that did not answer; **504** one
+that did not answer within `[replay] upstream_timeout_secs` (600 s unless set),
+the message naming the setting.
 
 `POST /replay/{plane}/run/{name}` names the runs that follow on that plane;
 `POST /replay/{plane}/run` clears the name. Each answers `{plane, run}`.

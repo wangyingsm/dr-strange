@@ -6,6 +6,15 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `[replay] upstream_timeout_secs` sets how long the relay waits for a provider
+  to answer one call (600 s, as before, when unset), and
+  `anthropic_timeout_secs`, `openai_timeout_secs` and `gemini_timeout_secs`
+  under `[replay.upstream]` set one provider's own. A call that runs out of time
+  is answered 504, naming the limit and the setting, where it was a 502 that
+  named neither (#161).
+
 ## [3.1.0] - 2026-12-13
 
 ### Added
