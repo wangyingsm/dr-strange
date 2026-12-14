@@ -143,9 +143,13 @@
     open = next
   }
 
-  function tokens(p) {
-    const n = (k) => Number(unwrap(p?.[k]) ?? 0)
+  function tokens(p, prefix = '') {
+    const n = (k) => Number(unwrap(p?.[prefix + k]) ?? 0)
     return n('input_tokens') + n('output_tokens') + n('cache_read_tokens') + n('cache_write_tokens')
+  }
+
+  function replayedCalls(p) {
+    return Number(unwrap(p?.replayed_calls) ?? 0)
   }
 
   function blocks(content) {
@@ -220,7 +224,9 @@
             {#if replayed.has(r.external_key)}<span class="replay">replay</span>{/if}
             <span>{stampOf(r.properties)}</span>
             <span class="muted">
-              {unwrap(r.properties?.calls) ?? 0} calls · {tokens(r.properties)} tok · {unwrap(r.properties?.model) ?? '—'}
+              {unwrap(r.properties?.calls) ?? 0} calls{#if replayedCalls(r.properties)}, {replayedCalls(r.properties)} replayed{/if}
+              · {tokens(r.properties)} tok{#if replayedCalls(r.properties)}, {tokens(r.properties) - tokens(r.properties, 'replayed_')} live{/if}
+              · {unwrap(r.properties?.model) ?? '—'}
             </span>
           </button>
         {/each}

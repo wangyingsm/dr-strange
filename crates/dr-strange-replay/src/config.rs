@@ -27,6 +27,8 @@ pub struct Config {
     /// The request parameters a recorded answer must share with a call to be served it.
     #[serde(rename = "match")]
     pub matched: Matched,
+    /// The token usage a replayed answer's body reports to the caller.
+    pub replayed_usage: ReplayedUsage,
     /// `[replay.mcp.<name>]`: the HTTP MCP servers `drsg serve` stands in front of.
     pub mcp: BTreeMap<String, McpServer>,
 }
@@ -36,6 +38,18 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct Matched(pub Vec<String>);
+
+/// What a replayed answer's body says it cost: what the recording spent, or
+/// nothing, for an agent that adds up `usage` and sees no headers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayedUsage {
+    /// The usage the recorded answer reported.
+    #[default]
+    Recorded,
+    /// Every count in its usage zero.
+    Zero,
+}
 
 impl Default for Matched {
     fn default() -> Self {
@@ -419,6 +433,16 @@ mod tests {
             ["temperature"]
         );
         assert!(parse("match = []").matched.0.is_empty());
+    }
+
+    #[test]
+    fn a_replayed_answer_reports_the_recorded_usage_unless_set_to_zero() {
+        assert_eq!(parse("").replayed_usage, ReplayedUsage::Recorded);
+        assert_eq!(
+            parse("replayed_usage = \"zero\"").replayed_usage,
+            ReplayedUsage::Zero
+        );
+        assert!(toml::from_str::<Config>("replayed_usage = \"none\"").is_err());
     }
 
     #[test]

@@ -364,6 +364,7 @@ mod tests {
             request_id: &at,
             at: &at,
             served: Served::Live,
+            replayed_from: None,
         };
         append(db, &rec, &call).unwrap().answer
     }

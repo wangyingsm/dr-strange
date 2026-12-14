@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use dr_strange_core::{Database, Dir, PropValue};
-use dr_strange_replay::config::{Config, TimeoutSecs};
+use dr_strange_replay::config::{Config, ReplayedUsage, TimeoutSecs};
 use dr_strange_web::replay::ReplayOptions;
 use serde_json::{Value, json};
 
@@ -593,7 +593,7 @@ async fn a_replayed_answer_is_recorded_as_a_copy_and_never_served_or_counted() {
             "message": {"role": "assistant", "content": word}}]});
         ("application/json", answer.to_string())
     });
-    let (base, _db) = serve(&upstream);
+    let (base, db) = serve(&upstream);
     let client = reqwest::Client::new();
     wait_ready(&client, &base).await;
     let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
@@ -631,6 +631,26 @@ async fn a_replayed_answer_is_recorded_as_a_copy_and_never_served_or_counted() {
         seen.lock().unwrap().len(),
         3,
         "only the recordings reached the provider"
+    );
+    let plane = db.plane("demo_runs").unwrap();
+    let mut from = Vec::new();
+    for node in plane.query().scan_label("Msg").nodes().unwrap() {
+        for n in plane.neighbors(node.id, Dir::In, None).unwrap() {
+            let edge = plane.edge(n.edge).unwrap().unwrap();
+            if let Some(PropValue::Str(run)) =
+                edge.properties.get("replayed_from").map(|p| &p.value)
+            {
+                from.push(run.clone());
+            }
+        }
+    }
+    assert_eq!(from.len(), 3, "each copy names the run it was served from");
+    assert!(from.iter().all(|f| live[..2].contains(f)), "{from:?}");
+    let listed = dr_strange_replay::runs::runs(&plane, None).unwrap();
+    assert_eq!(
+        listed.matches("1 call(s), 1 replayed").count(),
+        3,
+        "{listed}"
     );
 }
 
@@ -807,6 +827,36 @@ async fn a_live_stream_is_relayed_as_sent_and_replayed_whole_or_streamed() {
         1,
         "both replays came from the plane"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_answer_reports_no_tokens_when_set_to_zero_streamed_or_not() {
+    let (upstream, _seen) = stub_raw("text/event-stream", anthropic_stream());
+    let config = Config {
+        replayed_usage: ReplayedUsage::Zero,
+        ..Config::default()
+    };
+    let (base, _db) = serve_config(&upstream, None, config);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/anthropic/v1/messages");
+    let ask = |stream: bool| {
+        json!({"model": "m", "max_tokens": 9, "stream": stream,
+        "messages": [{"role": "user", "content": "greet"}]})
+    };
+
+    let live = post(&client, &url("record"), &ask(true)).await;
+    assert!(live.text().await.unwrap().contains(r#""output_tokens":4"#));
+    let whole = once_recorded(&client, &url("strict"), &ask(false)).await;
+    let body = whole.json::<Value>().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "Hello, world.");
+    assert_eq!(body["usage"]["output_tokens"], 0);
+    assert_eq!(body["usage"]["input_tokens"], 0);
+    let streamed = post(&client, &url("strict"), &ask(true)).await;
+    let text = streamed.text().await.unwrap();
+    assert!(text.contains("Hello, world."), "{text}");
+    assert!(text.contains(r#""output_tokens":0"#), "{text}");
+    assert!(!text.contains(r#""output_tokens":4"#), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

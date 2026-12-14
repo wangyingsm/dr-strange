@@ -8,6 +8,13 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ### Fixed
 
+- A run's replayed answers are no longer counted as tokens it spent without
+  saying so. `replay runs` and the Runs view give each run's calls and tokens
+  with how many of them were served from recordings, each replayed answer keeps
+  `replayed_from`, the run it was served from, and `[replay] replayed_usage =
+  "zero"` serves a replayed answer's usage as zero, streamed or whole, for an
+  agent that adds up `usage` and sees no headers (#159).
+
 - A replay no longer serves an answer recorded with thinking on to a call with
   it off, or the other way round. Each recorded answer keeps its request's
   parameters, every field of the body but the conversation, and `replay` and

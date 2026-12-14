@@ -81,6 +81,17 @@ impl Format {
         body.get(field).and_then(Value::as_str).map(str::to_string)
     }
 
+    /// Sets every count in a response body's token usage to zero.
+    pub fn zero_usage(self, body: &mut Value) {
+        let field = match self {
+            Format::Anthropic | Format::OpenAi | Format::Responses => "usage",
+            Format::Gemini => "usageMetadata",
+        };
+        if let Some(usage) = body.get_mut(field) {
+            zeroed(usage);
+        }
+    }
+
     /// The format as stored on an answer's hop.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -89,6 +100,16 @@ impl Format {
             Format::Responses => "responses",
             Format::Gemini => "gemini",
         }
+    }
+}
+
+/// `value` with every number in it, however deep, zero.
+fn zeroed(value: &mut Value) {
+    match value {
+        Value::Number(n) => *n = 0.into(),
+        Value::Array(items) => items.iter_mut().for_each(zeroed),
+        Value::Object(fields) => fields.values_mut().for_each(zeroed),
+        _ => {}
     }
 }
 
@@ -129,6 +150,8 @@ pub struct Call<'a> {
     pub at: &'a str,
     /// Where the answer came from.
     pub served: Served,
+    /// The run a replayed answer was served from.
+    pub replayed_from: Option<&'a str>,
 }
 
 /// Where calls are folded, and under what rules.
@@ -233,6 +256,9 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
         ("served", s(call.served.as_str())),
         ("env", s(joint.call_env.as_str())),
     ]));
+    if let Some(from) = call.replayed_from {
+        answer_hop.extend(props([("replayed_from", s(from))]));
+    }
     if let Some(raw) = call.raw {
         answer_hop.extend(props([
             ("raw", s(raw)),
@@ -389,6 +415,14 @@ impl Summary<'_> {
             cache_read: was("cache_read_tokens") + u.cache_read,
             cache_write: was("cache_write_tokens") + u.cache_write,
         };
+        let replayed = self.call.served == Served::Replay;
+        let r = if replayed { u } else { Usage::default() };
+        let replayed_total = Usage {
+            input: was("replayed_input_tokens") + r.input,
+            output: was("replayed_output_tokens") + r.output,
+            cache_read: was("replayed_cache_read_tokens") + r.cache_read,
+            cache_write: was("replayed_cache_write_tokens") + r.cache_write,
+        };
         let started = before.map_or_else(|| self.call.at.to_string(), |r| runs::text(r, "started"));
         let mut p = props([
             ("source", s(self.rec.source.as_str())),
@@ -406,6 +440,15 @@ impl Summary<'_> {
             ("tail", s(self.tail.as_str())),
         ]);
         p.extend(usage(total));
+        p.extend(props([(
+            "replayed_calls",
+            int(was("replayed_calls") + u64::from(replayed)),
+        )]));
+        p.extend(
+            usage(replayed_total)
+                .into_iter()
+                .map(|(k, v)| (format!("replayed_{k}"), v)),
+        );
         if let Some(rules) = self.rec.rules {
             p.extend(props([("rules", s(rules))]));
         }
@@ -578,6 +621,7 @@ mod tests {
             request_id: &format!("id-{at}"),
             at,
             served,
+            replayed_from: (served == Served::Replay).then_some("earlier"),
         };
         append(db, &rec, &call).unwrap()
     }
@@ -738,6 +782,82 @@ mod tests {
         live(third, "a3", "2026-12-10T10:00:02Z");
         let handle = db.plane("agent_runs").unwrap();
         assert_eq!(served(&handle), "replay", "it stays a replay");
+    }
+
+    #[test]
+    fn a_run_counts_its_replayed_calls_and_their_tokens_apart_and_names_where_each_came_from() {
+        let db = Database::in_memory().unwrap();
+        let convo = [
+            json!([user("hi")]),
+            json!([user("hi"), assistant("a1"), user("more")]),
+            json!([
+                user("hi"),
+                assistant("a1"),
+                user("more"),
+                assistant("a2"),
+                user("end")
+            ]),
+        ];
+        let served = [Served::Live, Served::Replay, Served::Replay];
+        let mut done = None;
+        for (i, (convo, served)) in convo.into_iter().zip(served).enumerate() {
+            let at = format!("2026-12-10T10:00:0{i}Z");
+            let answer = format!("a{}", i + 1);
+            done = Some(call_as(
+                &db,
+                (Source::PROXY, Some("x")),
+                convo,
+                (&answer, &at, served),
+            ));
+        }
+        let done = done.unwrap();
+        let handle = db.plane("agent_runs").unwrap();
+        let node = run(&handle, &done.run);
+        let n = |k| num(&node.properties, k);
+        assert_eq!((n("calls"), n("replayed_calls")), (3, 2));
+        assert_eq!((n("input_tokens"), n("output_tokens")), (30, 6));
+        assert_eq!(
+            (n("replayed_input_tokens"), n("replayed_output_tokens")),
+            (20, 4)
+        );
+        let end = handle.neighbors(node.id, Dir::Out, Some(ENDS)).unwrap()[0].node;
+        let into = handle.neighbors(end, Dir::In, Some(NEXT)).unwrap();
+        let hop = handle.edge(into[0].edge).unwrap().unwrap();
+        assert_eq!(
+            hop.properties.get("replayed_from").map(|p| &p.value),
+            Some(&PropValue::Str("earlier".into()))
+        );
+        let listed = runs::runs(&handle, None).unwrap();
+        assert!(
+            listed.contains(
+                "3 call(s), 2 replayed · m · tokens in 30 out 6 cache read 0 write 0, \
+                 of which replayed in 20 out 4 cache read 0 write 0"
+            ),
+            "{listed}"
+        );
+    }
+
+    #[test]
+    fn zeroing_usage_clears_every_count_in_each_format_and_nothing_else() {
+        let mut openai = json!({"id": "x", "usage": {"prompt_tokens": 5, "completion_tokens": 3,
+            "completion_tokens_details": {"reasoning_tokens": 2}}});
+        Format::OpenAi.zero_usage(&mut openai);
+        assert_eq!(
+            openai,
+            json!({"id": "x", "usage": {"prompt_tokens": 0, "completion_tokens": 0,
+                "completion_tokens_details": {"reasoning_tokens": 0}}})
+        );
+        let mut gemini = json!({"usageMetadata": {"promptTokenCount": 4, "thoughtsTokenCount": 9},
+            "modelVersion": "g"});
+        Format::Gemini.zero_usage(&mut gemini);
+        assert_eq!(
+            gemini,
+            json!({"usageMetadata": {"promptTokenCount": 0, "thoughtsTokenCount": 0},
+                "modelVersion": "g"})
+        );
+        let mut none = json!({"content": []});
+        Format::Anthropic.zero_usage(&mut none);
+        assert_eq!(none, json!({"content": []}), "no usage is left as it is");
     }
 
     #[test]

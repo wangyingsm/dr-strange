@@ -297,6 +297,7 @@ no_proxy = ".internal, 192.168.1.10"        # NO_PROXY 形式的绕行清单；�
 [replay]                                    # 录制的智能体运行（第 11 章）；均可省略
 upstream_timeout_secs = 600                 # 提供方应答一次调用的时限
 match = ["thinking", "reasoning_effort"]    # 录制的回答须与调用一致的请求参数；默认：思考开关与推理强度
+replayed_usage = "zero"                     # 重放的回答不报告令牌用量；默认 "recorded"
 
 [replay.normalise]
 replace = [                                 # 按顺序应用，在内置规则之后

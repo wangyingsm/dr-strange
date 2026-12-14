@@ -192,6 +192,7 @@ fn take(
                     request_id: &call.request_id,
                     at: &call.at,
                     served: Served::Live,
+                    replayed_from: None,
                 },
             );
             if let Err(e) = appended {

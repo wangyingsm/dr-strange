@@ -3,7 +3,9 @@
 //! Each task lists its runs oldest first, with each run's calls, model and
 //! tokens, and says how many distinct environments and endings its runs
 //! reached — one ending for every run is a task the model answers the same way
-//! each time, as many endings as runs is one where no two runs agreed.
+//! each time, as many endings as runs is one where no two runs agreed. A run
+//! some of whose answers were served from recordings says how many, and how
+//! much of its tokens they account for: those were never spent.
 
 use ahash::{AHashMap, AHashSet};
 use dr_strange_core::{Dir, NodeId, NodeRecord, PlaneHandle, PropValue};
@@ -96,23 +98,44 @@ pub fn runs(plane: &PlaneHandle<'_>, task: Option<&str>) -> Result<String> {
 fn line(run: &Run) -> String {
     let p = |k| text(&run.node, k);
     let changed = int(&run.node, "env_changes");
+    let replayed = match run.node.properties.get("replayed_calls") {
+        Some(_) if int(&run.node, "replayed_calls") > 0 => {
+            format!(", {} replayed", int(&run.node, "replayed_calls"))
+        }
+        None if p("served") == "replay" => ", some replayed, not counted".to_string(),
+        _ => String::new(),
+    };
+    let replayed_tokens = if int(&run.node, "replayed_calls") > 0 {
+        format!(", of which replayed {}", tokens(&run.node, "replayed_"))
+    } else {
+        String::new()
+    };
     format!(
-        "  {} {} {}{} · {} call(s) · {} · tokens in {} out {} cache read {} write {}{}\n",
+        "  {} {} {}{} · {} call(s){replayed} · {} · tokens {}{replayed_tokens}{}\n",
         run.key,
         p("source"),
         p("started"),
         at(&p("rev"), &p("base"), &p("rev_by")),
         int(&run.node, "calls"),
         p("model"),
-        int(&run.node, "input_tokens"),
-        int(&run.node, "output_tokens"),
-        int(&run.node, "cache_read_tokens"),
-        int(&run.node, "cache_write_tokens"),
+        tokens(&run.node, ""),
         if changed > 0 {
             format!(" · system or tools changed {changed}×")
         } else {
             String::new()
         }
+    )
+}
+
+/// A run's token counts whose keys start with `prefix`.
+fn tokens(node: &NodeRecord, prefix: &str) -> String {
+    let n = |k: &str| int(node, &format!("{prefix}{k}"));
+    format!(
+        "in {} out {} cache read {} write {}",
+        n("input_tokens"),
+        n("output_tokens"),
+        n("cache_read_tokens"),
+        n("cache_write_tokens")
     )
 }
 
