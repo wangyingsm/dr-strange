@@ -759,6 +759,7 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
                 request_id: &request_id,
                 at: &at,
                 served: r.served,
+                replayed_from: r.source.as_deref(),
             },
         )?;
         let pinned = match &r.policy {

@@ -102,6 +102,7 @@ fn record(state: &AppState, plane: &str, body: &Value) -> Result<String, String>
                 .unwrap_or_default(),
             at: &dr_strange_core::time::epoch_ms_to_rfc3339(at),
             served: Served::Live,
+            replayed_from: None,
         },
     )
     .map_err(|e| e.to_string())?;

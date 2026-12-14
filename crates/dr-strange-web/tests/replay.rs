@@ -593,7 +593,7 @@ async fn a_replayed_answer_is_recorded_as_a_copy_and_never_served_or_counted() {
             "message": {"role": "assistant", "content": word}}]});
         ("application/json", answer.to_string())
     });
-    let (base, _db) = serve(&upstream);
+    let (base, db) = serve(&upstream);
     let client = reqwest::Client::new();
     wait_ready(&client, &base).await;
     let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
@@ -632,6 +632,20 @@ async fn a_replayed_answer_is_recorded_as_a_copy_and_never_served_or_counted() {
         3,
         "only the recordings reached the provider"
     );
+    let plane = db.plane("demo_runs").unwrap();
+    let mut from = Vec::new();
+    for node in plane.query().scan_label("Msg").nodes().unwrap() {
+        for n in plane.neighbors(node.id, Dir::In, None).unwrap() {
+            let edge = plane.edge(n.edge).unwrap().unwrap();
+            if let Some(PropValue::Str(run)) =
+                edge.properties.get("replayed_from").map(|p| &p.value)
+            {
+                from.push(run.clone());
+            }
+        }
+    }
+    assert_eq!(from.len(), 3, "each copy names the run it was served from");
+    assert!(from.iter().all(|f| live[..2].contains(f)), "{from:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

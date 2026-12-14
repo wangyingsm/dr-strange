@@ -644,6 +644,7 @@ mod tests {
                 request_id: "r",
                 at,
                 served,
+                replayed_from: None,
             },
         )
         .unwrap();

@@ -129,6 +129,8 @@ pub struct Call<'a> {
     pub at: &'a str,
     /// Where the answer came from.
     pub served: Served,
+    /// The run a replayed answer was served from.
+    pub replayed_from: Option<&'a str>,
 }
 
 /// Where calls are folded, and under what rules.
@@ -233,6 +235,9 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
         ("served", s(call.served.as_str())),
         ("env", s(joint.call_env.as_str())),
     ]));
+    if let Some(from) = call.replayed_from {
+        answer_hop.extend(props([("replayed_from", s(from))]));
+    }
     if let Some(raw) = call.raw {
         answer_hop.extend(props([
             ("raw", s(raw)),
@@ -578,6 +583,7 @@ mod tests {
             request_id: &format!("id-{at}"),
             at,
             served,
+            replayed_from: (served == Served::Replay).then_some("earlier"),
         };
         append(db, &rec, &call).unwrap()
     }
