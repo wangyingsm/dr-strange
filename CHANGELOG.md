@@ -6,7 +6,26 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- A pipeline's runs can be read under the name it declared. `replay runs
+  --session <name>` lists one declared name's runs, or every name a prefix
+  begins, `--select` narrows by a `compare` side (`@thinking.type=disabled`),
+  `--limit` caps the listing, and `--summary` prints one line per declared name
+  with its conversations, calls live and served, tokens, models, first and last
+  start, and where its served answers came from. `replay diff <A> <B>` sets two
+  executions against each other task by task, listing each conversation that
+  ends differently with both run keys and where they part. `replay show <run>
+  [--step <n>]` prints a run's messages whole, `diverge --chars <n>` and
+  `--full` widen its excerpts, and `--no-text` on `runs`, `diverge` and `diff`
+  leaves every message's text out. The MCP verbs take the same options, and
+  `diff` and `show` are new verbs (#160).
+
 ### Fixed
+
+- `compare`'s `session=<name>` selects every conversation of a declared name,
+  not only the first: the relay records the others as `<name>~2`, `<name>~3`,
+  …, which `session=<name>~2` still names one by one (#160).
 
 - A run's replayed answers are no longer counted as tokens it spent without
   saying so. `replay runs` and the Runs view give each run's calls and tokens
