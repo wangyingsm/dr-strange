@@ -1028,9 +1028,13 @@ enum ReplayCmd {
         /// `replay compare` is (`model=…`, `@thinking.type=disabled`, …).
         #[arg(long)]
         select: Option<String>,
-        /// At most this many tasks.
+        /// At most this many tasks, or declared names with `--summary`.
         #[arg(long)]
         limit: Option<usize>,
+        /// One line per declared name: conversations, calls live and served,
+        /// models, tokens, first and last start, and where served answers came from.
+        #[arg(long)]
+        summary: bool,
     },
     /// Where one task's runs split, and what each branch said there. A split
     /// at the environment names the tools whose definitions differ.
@@ -2482,12 +2486,14 @@ fn run_replay_read(
             session,
             select,
             limit,
+            summary,
         } => {
             let listing = dr_strange_replay::runs::Listing {
                 task: task.as_deref(),
                 session: session.as_deref(),
                 select: None,
                 limit,
+                summary,
             };
             commands::replay_runs(db, &plane, listing, select.as_deref(), out)
         }
@@ -3829,8 +3835,16 @@ mod tests {
                 matches!(c, Command::Replay(ReplayCmd::Diverge { full: true, .. }))
             }),
             (
-                vec!["replay", "runs", "--session", "exec", "--limit", "5"],
-                |c| matches!(c, Command::Replay(ReplayCmd::Runs { session: Some(s), limit: Some(5), .. }) if s == "exec"),
+                vec![
+                    "replay",
+                    "runs",
+                    "--session",
+                    "exec",
+                    "--summary",
+                    "--limit",
+                    "5",
+                ],
+                |c| matches!(c, Command::Replay(ReplayCmd::Runs { session: Some(s), summary: true, limit: Some(5), .. }) if s == "exec"),
             ),
         ]);
         assert!(

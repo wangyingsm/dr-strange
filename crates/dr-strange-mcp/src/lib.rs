@@ -1584,9 +1584,12 @@ struct RunsReq {
     /// Only the runs this selector keeps, written as a side of `compare` is.
     #[serde(default)]
     select: Option<String>,
-    /// At most this many tasks; 50 unless given.
+    /// At most this many tasks, or declared names with `summary`; 50 unless given.
     #[serde(default)]
     limit: Option<usize>,
+    /// One line per declared name instead of every run.
+    #[serde(default)]
+    summary: bool,
 }
 
 /// What `runs` lists through MCP unless asked for more.
@@ -2532,7 +2535,7 @@ fn deployed_logic(db: &Database, req: DeployedReq) -> AnyResult<Value> {
     )?))
 }
 
-/// `runs`: a runs plane, task by task.
+/// `runs`: a runs plane, task by task, or summed up per declared name.
 fn runs_logic(db: &Database, req: RunsReq) -> AnyResult<Value> {
     use dr_strange_replay::compare::Selector;
     use dr_strange_replay::runs::{Listing, runs};
@@ -2548,6 +2551,7 @@ fn runs_logic(db: &Database, req: RunsReq) -> AnyResult<Value> {
         session: req.session.as_deref(),
         select: select.as_ref(),
         limit: Some(req.limit.unwrap_or(RUNS_LIMIT)),
+        summary: req.summary,
     };
     Ok(Value::String(runs(&plane, &listing)?))
 }
@@ -4182,9 +4186,11 @@ impl DrStrange {
         calls, model and tokens. `task` narrows to tasks whose text or key \
         contains it; `session` to the runs of one declared name (a harness's \
         `/run/<name>`) or every name it begins; `select` to the runs a \
-        `compare` side keeps (`@thinking.type=disabled`, `model=…`). `limit` \
-        caps the tasks listed (50 unless given). `diverge` on a task key \
-        shows where its runs split.")]
+        `compare` side keeps (`@thinking.type=disabled`, `model=…`). `summary` \
+        prints one line per declared name instead — conversations, calls live \
+        and served from recordings, models, tokens, first and last start, and \
+        where its served answers came from. `limit` caps the tasks or names \
+        listed (50 unless given). `diverge` on a task key shows where its runs split.")]
     async fn runs(
         &self,
         Parameters(req): Parameters<RunsReq>,
@@ -6664,13 +6670,11 @@ mod runs_tests {
     }
 
     #[test]
-    fn a_selector_and_limit_reach_the_listing() {
+    fn a_summary_selector_and_limit_reach_the_listing() {
         let db = imported();
-        let capped = answer(&db, jval!({"plane": "repo", "limit": 0})).unwrap();
-        assert!(
-            capped.contains("… 1 more task(s): raise the limit"),
-            "{capped}"
-        );
+        let summed = answer(&db, jval!({"plane": "repo", "summary": true, "limit": 1})).unwrap();
+        assert!(summed.contains("declared name(s), 3 run(s)"), "{summed}");
+        assert!(summed.contains("raise the limit"), "{summed}");
         let none = answer(&db, jval!({"plane": "repo", "select": "served=replay"})).unwrap();
         assert!(none.contains(": 0 run(s) of 0 task(s)"), "{none}");
         assert!(answer(&db, jval!({"plane": "repo", "select": "fast"})).is_err());

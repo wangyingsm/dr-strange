@@ -1,4 +1,4 @@
-//! Declared runs read as units: `runs --session`, `compare`'s `session=`,
+//! Declared runs read as units: `runs --session` and its summary,
 //! and how much message text each quotes.
 
 use dr_strange_core::Database;
@@ -152,6 +152,39 @@ fn a_session_lists_its_own_runs_and_no_other() {
         none.contains("no declared name is or begins `nope`"),
         "{none}"
     );
+}
+
+#[test]
+fn a_summary_prints_one_line_per_declared_name_and_where_its_served_answers_came_from() {
+    let (db, _) = executions();
+    let out = listing(
+        &db,
+        &Listing {
+            session: Some("exec-b"),
+            summary: true,
+            ..Listing::default()
+        },
+    );
+    let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("exec-")).collect();
+    assert_eq!(lines.len(), 1, "{out}");
+    assert!(
+        lines[0].starts_with(
+            "exec-b · 3 conversation(s) of 3 task(s) · 3 call(s), 1 served from recordings · tokens in 30 out 6 cache read 0 write 0, of which served in 10 out 2 cache read 0 write 0 · m ×3 · "
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("  served from exec-a · m ×1 · {\"temperature\":0}\n"),
+        "{out}"
+    );
+    let all = listing(
+        &db,
+        &Listing {
+            summary: true,
+            ..Listing::default()
+        },
+    );
+    assert!(all.contains(": 3 declared name(s), 8 run(s)\n"), "{all}");
 }
 
 #[test]
