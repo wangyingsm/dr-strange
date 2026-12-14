@@ -5,6 +5,10 @@
 //! hand for the rest — a partial commit, edits made after the run, a tree too
 //! large to read — and marks the run `rev_by: hand`, since its code was not
 //! that commit's.
+//!
+//! [`stamp_params`] gives the answers of runs recorded before requests'
+//! parameters were kept the values they were asked with, so a replay serves
+//! them only to calls asking with the same.
 
 use ahash::AHashMap;
 use dr_strange_core::{
@@ -12,11 +16,15 @@ use dr_strange_core::{
 };
 use std::path::Path;
 
+use serde_json::Value;
+
 use crate::error::Result;
-use crate::fold::{Mode, RUN, RunsPlane};
+use crate::fold::{Mode, OF, RUN, RunsPlane};
 use crate::live::run_name;
+use crate::path::Paths;
 use crate::rev::git;
 use crate::runs::text;
+use crate::wire::Params;
 
 /// What `rev_by` reads on a run stamped by hand.
 pub const BY_HAND: &str = "hand";
@@ -152,24 +160,12 @@ pub fn stamp(
         return Ok(stamped);
     };
     let all = handle.query().scan_label(RUN[0]).nodes()?;
-    let mut ids = Vec::new();
-    for name in names {
-        let matched: Vec<&NodeRecord> = all.iter().filter(|run| names_run(run, name)).collect();
-        if matched.is_empty() {
-            stamped.unknown.push(name.clone());
-        }
-        for run in matched {
-            if !ids.contains(&run.id) {
-                ids.push(run.id);
-                stamped
-                    .runs
-                    .push(run_name(run.external_key.as_deref().unwrap_or_default()));
-            }
-        }
-    }
-    if mode == Mode::Apply && !ids.is_empty() {
+    let (runs, unknown) = named(&all, names);
+    stamped.unknown = unknown;
+    stamped.runs = runs.iter().map(|r| name_of(r)).collect();
+    if mode == Mode::Apply && !runs.is_empty() {
         let mut txn = handle.write()?;
-        for id in ids {
+        for id in runs.iter().map(|r| r.id) {
             txn.set_prop(id, "rev", PropDesc::new(PropValue::Str(rev.to_string())))?;
             txn.set_prop(id, "rev_by", PropDesc::new(PropValue::Str(BY_HAND.into())))?;
         }
@@ -179,13 +175,205 @@ pub fn stamp(
     Ok(stamped)
 }
 
-/// Whether `name` names `run`: its key, its name, or `tree:` and a prefix of its tree.
+/// The parameters given to the answers of some runs, by hand.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParamsStamped {
+    /// The values given, as `path=value`.
+    pub set: Vec<String>,
+    /// The runs whose answers were given them, by name.
+    pub runs: Vec<String>,
+    /// How many answers that is.
+    pub answers: usize,
+    /// Names that matched no run.
+    pub unknown: Vec<String>,
+    /// Whether anything was written.
+    pub applied: bool,
+}
+
+impl ParamsStamped {
+    /// A short report.
+    pub fn render(&self, plane: &RunsPlane) -> String {
+        let mut out = String::new();
+        if !self.runs.is_empty() {
+            let verb = if self.applied {
+                "stamped"
+            } else {
+                "would stamp"
+            };
+            out.push_str(&format!(
+                "{verb} `{}` on {} answer(s) of {} run(s) in `{}`: a replay serves them only to calls asking with it\n",
+                self.set.join(", "),
+                self.answers,
+                self.runs.len(),
+                plane.as_str(),
+            ));
+            for run in &self.runs {
+                out.push_str(&format!("  {run}\n"));
+            }
+            if !self.applied {
+                out.push_str("dry run: pass --apply to stamp them\n");
+            }
+        }
+        for name in &self.unknown {
+            out.push_str(&format!(
+                "no run named `{name}`, nor one with that tree or prefix\n"
+            ));
+        }
+        out
+    }
+}
+
+/// Reads `path=value`: the value as JSON where it parses as JSON, else as a string.
+pub fn parse_param(text: &str) -> std::result::Result<(String, Value), String> {
+    match text.split_once('=') {
+        Some((path, value)) if !path.is_empty() && path.split('.').all(|s| !s.is_empty()) => Ok((
+            path.to_string(),
+            serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.to_string())),
+        )),
+        _ => Err(format!(
+            "`{text}` is not `path=value`, such as `thinking.type=disabled` or `reasoning_effort=low`"
+        )),
+    }
+}
+
+/// A stamp by hand: a commit, parameter values, or both, for the runs named.
+#[derive(Debug, Clone, Default)]
+pub struct ByHand {
+    /// The runs: names, keys, `tree:<prefix>` or `prefix:<name>`.
+    pub runs: Vec<String>,
+    /// The commit, already resolved.
+    pub rev: Option<String>,
+    /// Each `path=value` to give their answers, as written.
+    pub params: Vec<String>,
+}
+
+/// Applies `by_hand` and reports what it stamped, or would.
+pub fn by_hand(db: &Database, plane: &RunsPlane, by_hand: &ByHand, mode: Mode) -> Result<String> {
+    if by_hand.rev.is_none() && by_hand.params.is_empty() {
+        return Err(crate::Error::Malformed {
+            format: "stamp",
+            what: "name a commit with `rev`, parameter values with `param`, or both".into(),
+        });
+    }
+    let mut out = String::new();
+    if let Some(rev) = &by_hand.rev {
+        out.push_str(&stamp(db, plane, &by_hand.runs, rev, mode)?.render(plane));
+    }
+    if !by_hand.params.is_empty() {
+        let set = by_hand
+            .params
+            .iter()
+            .map(|p| parse_param(p))
+            .collect::<std::result::Result<Vec<_>, String>>()
+            .map_err(|what| crate::Error::Malformed {
+                format: "stamp",
+                what,
+            })?;
+        out.push_str(&stamp_params(db, plane, &by_hand.runs, &set, mode)?.render(plane));
+    }
+    Ok(out)
+}
+
+/// Gives every answer the runs `names` names recorded with a body to serve
+/// the parameter values `set`, over whatever they were recorded with.
+pub fn stamp_params(
+    db: &Database,
+    plane: &RunsPlane,
+    names: &[String],
+    set: &[(String, Value)],
+    mode: Mode,
+) -> Result<ParamsStamped> {
+    let mut stamped = ParamsStamped {
+        set: set
+            .iter()
+            .map(|(path, value)| format!("{path}={value}"))
+            .collect(),
+        ..ParamsStamped::default()
+    };
+    let Some(handle) = open(db, plane)? else {
+        stamped.unknown = names.to_vec();
+        return Ok(stamped);
+    };
+    let all = handle.query().scan_label(RUN[0]).nodes()?;
+    let (runs, unknown) = named(&all, names);
+    stamped.unknown = unknown;
+    let mut paths = Paths::new(&handle);
+    let mut writes = Vec::new();
+    for run in runs {
+        stamped.runs.push(name_of(run));
+        let Some(task) = handle
+            .neighbors(run.id, dr_strange_core::Dir::Out, Some(OF))?
+            .first()
+            .map(|n| n.node)
+        else {
+            continue;
+        };
+        let key = run.external_key.clone().unwrap_or_default();
+        for hop in paths.of_run(key, task)?.hops {
+            let Some(edge) = handle.edge(hop)? else {
+                continue;
+            };
+            if !edge.properties.contains_key("raw") {
+                continue;
+            }
+            let mut params = match edge.properties.get("params").map(|p| &p.value) {
+                Some(PropValue::Str(json)) => Params::from_json(json).unwrap_or_default(),
+                _ => Params::default(),
+            };
+            for (path, value) in set {
+                params.set(path, value.clone());
+            }
+            writes.push((hop, params.to_json()));
+        }
+    }
+    stamped.answers = writes.len();
+    if mode == Mode::Apply {
+        if !writes.is_empty() {
+            let mut txn = handle.write()?;
+            for (hop, params) in writes {
+                txn.set_edge_prop(hop, "params", PropDesc::new(PropValue::Str(params)))?;
+            }
+            txn.commit()?;
+        }
+        stamped.applied = true;
+    }
+    Ok(stamped)
+}
+
+/// The runs of `all` that `names` name, each once in the order named, and the
+/// names that named none.
+fn named<'r>(all: &'r [NodeRecord], names: &[String]) -> (Vec<&'r NodeRecord>, Vec<String>) {
+    let mut runs: Vec<&NodeRecord> = Vec::new();
+    let mut unknown = Vec::new();
+    for name in names {
+        let matched: Vec<&NodeRecord> = all.iter().filter(|run| names_run(run, name)).collect();
+        if matched.is_empty() {
+            unknown.push(name.clone());
+        }
+        for run in matched {
+            if !runs.iter().any(|r| r.id == run.id) {
+                runs.push(run);
+            }
+        }
+    }
+    (runs, unknown)
+}
+
+fn name_of(run: &NodeRecord) -> String {
+    run_name(run.external_key.as_deref().unwrap_or_default())
+}
+
+/// Whether `name` names `run`: its key, its name, `tree:` and a prefix of its
+/// tree, or `prefix:` and the start of its name.
 fn names_run(run: &NodeRecord, name: &str) -> bool {
     let key = run.external_key.as_deref().unwrap_or_default();
-    match name.strip_prefix("tree:") {
-        Some(prefix) => !prefix.is_empty() && text(run, "tree").starts_with(prefix),
-        None => key == name || run_name(key) == name,
+    if let Some(prefix) = name.strip_prefix("tree:") {
+        return !prefix.is_empty() && text(run, "tree").starts_with(prefix);
     }
+    if let Some(prefix) = name.strip_prefix("prefix:") {
+        return !prefix.is_empty() && run_name(key).starts_with(prefix);
+    }
+    key == name || run_name(key) == name
 }
 
 /// The runs plane, when there is one.
@@ -350,6 +538,35 @@ mod tests {
             !names_run(&none_run(), "tree:"),
             "an empty prefix names nothing"
         );
+    }
+
+    #[test]
+    fn a_parameter_is_a_path_and_a_value_read_as_json_where_it_is_json() {
+        assert_eq!(
+            parse_param("thinking.type=disabled").unwrap(),
+            (
+                "thinking.type".to_string(),
+                Value::String("disabled".into())
+            )
+        );
+        assert_eq!(
+            parse_param(r#"thinking={"type":"enabled"}"#).unwrap().1,
+            serde_json::json!({"type": "enabled"})
+        );
+        assert_eq!(parse_param("n=2").unwrap().1, serde_json::json!(2));
+        for bad in ["thinking", "=x", "a..b=1"] {
+            assert!(
+                parse_param(bad).unwrap_err().contains("not `path=value`"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prefix_names_every_run_whose_name_starts_with_it() {
+        let run = none_run();
+        assert!(names_run(&run, "prefix:x") && !names_run(&run, "prefix:y"));
+        assert!(!names_run(&run, "prefix:"), "an empty prefix names nothing");
     }
 
     fn none_run() -> NodeRecord {

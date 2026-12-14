@@ -1039,8 +1039,10 @@ enum ReplayCmd {
         /// Side A: `key=value` filters over run properties joined by `,`
         /// (`model=…`, `session=…`), with `since=`/`until=` on the start
         /// time, `rev=` the commit the agent's code was exactly, `base=` the
-        /// one it was made on and `dirty=true` the runs on uncommitted code;
-        /// `""` selects every run.
+        /// one it was made on, `dirty=true` the runs on uncommitted code,
+        /// `served=replay` the replayed runs, and `@path=value` the runs whose
+        /// every answer was asked with that request parameter
+        /// (`@thinking.type=disabled`); `""` selects every live run.
         a: String,
         /// Side B, written as side A is.
         #[arg(long)]
@@ -1100,18 +1102,25 @@ enum ReplayCmd {
         #[arg(long)]
         apply: bool,
     },
-    /// Stamp runs made on uncommitted code with a commit by hand, for those
-    /// no commit's tree matches exactly; marked `rev_by: hand`. Dry-run by
-    /// default.
+    /// Stamp runs by hand: runs made on uncommitted code with a commit no
+    /// commit's tree matches exactly, marked `rev_by: hand`; or the answers of
+    /// runs recorded before requests' parameters were kept with the values
+    /// they were asked with. Dry-run by default.
     Stamp {
-        /// The runs, by the name `runs` lists, by key, or `tree:<prefix>` for
-        /// every run made on that working tree.
+        /// The runs, by the name `runs` lists, by key, `tree:<prefix>` for
+        /// every run made on that working tree, or `prefix:<name>` for every
+        /// run whose name starts with it.
         #[arg(required = true)]
         runs: Vec<String>,
         /// The commit: a sha, or a branch, tag or `HEAD~n` the repository's
         /// history plane resolves.
+        #[arg(long, required_unless_present = "param")]
+        rev: Option<String>,
+        /// A parameter value for their answers, `path=value` (`thinking.type=disabled`,
+        /// `reasoning_effort=low`); the value is read as JSON where it is JSON.
+        /// Repeatable.
         #[arg(long)]
-        rev: String,
+        param: Vec<String>,
         /// The code plane, or the runs plane beside it. Defaults to `startup`,
         /// which is empty on a normal install — name the plane this tree was
         /// digested into.
@@ -2489,6 +2498,7 @@ fn run_replay(
         ReplayCmd::Stamp {
             runs,
             rev,
+            param,
             plane,
             apply,
         } => {
@@ -2496,7 +2506,8 @@ fn run_replay(
             let stamp = commands::RunStamp {
                 plane: &plane,
                 runs: &runs,
-                rev: &rev,
+                rev: rev.as_deref(),
+                params: &param,
                 apply,
             };
             commands::replay_stamp(&db, &stamp, out)

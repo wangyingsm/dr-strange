@@ -34,7 +34,7 @@
 | `replay check --plane [--apply]` | 用 `drsg.toml` 中的 `[[replay.check]]` 评判每一次已导入的运行，并把每次运行的结论存到它的 `Run` 节点上；修改检查后再运行一次即可。`replay import --apply` 会对它导入的运行执行同样的检查 |
 | `replay judge --plane [--apply]` | 询问模型每次运行是否满足每条 `[[replay.judge]]` 评分标准，并报告每个评判者与其检查的一致情况（运行数、一致数、Cohen's κ，以及重复询问时的翻转比例）；评判者校准后 `compare` 才使用它。样本按模型与提示缓存，只请求尚缺的部分；试运行不询问模型，只统计 `--apply` 需要发出的调用数 |
 | `replay forget <run>… --plane [--apply]` | 删除运行：每次运行自身的各步与 `Run` 节点，以及其路径上没有其他运行到达的每条消息；其他运行共享的内容保留 |
-| `replay stamp <run>… --rev <rev> --plane [--apply]` | 为在未提交代码上做出的运行手工打上提交戳记，标为 `rev_by: hand`；`tree:<prefix>` 指定在同一个工作树上做出的全部运行。若某个提交的树就是一次运行的树，`serve` 会无需请求地将其归位 |
+| `replay stamp <run>… [--rev <rev>] [--param <path=value>]… --plane [--apply]` | 为在未提交代码上做出的运行手工打上提交戳记，标为 `rev_by: hand`，或为保存参数之前录制的运行的回答补上当时请求的取值；`tree:<prefix>` 指定在同一个工作树上做出的全部运行，`prefix:<name>` 指定名称以其开头的全部运行。若某个提交的树就是一次运行的树，`serve` 会无需请求地将其归位 |
 | `replay mcp --plane --name <server> [--stand-in] -- <command>…` | 智能体配置中代替工具服务器的 stdio MCP 垫片：每个 `tools/call` 经正在运行的 `drsg serve` 录制，或从录制中返回，按智能体最近一次模型调用的策略决定。`--stand-in` 从平面应答握手，仅当某次调用没有录制结果时才启动服务器 |
 | `search <查询> --plane` | 语义查找：嵌入查询文本，返回最近的节点 |
 | `context \| describe \| trace \| impact \| fathom <名称> --plane` | 已图化代码平面上的智能体动词 |

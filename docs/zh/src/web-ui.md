@@ -198,7 +198,8 @@ Runs 视图读取一个 `<name>_runs` 平面（[第 11 章](./agent-runs.md)）�
 摘要会说明排除了多少；勾选 **show replays（显示重放）** 即会绘出它们，并标为 `replay`。
 
 **Compare** 与 `replay compare` 一样把两组运行相互对照：每一侧写作用 `,` 连接的
-`key=value` 过滤条件（`model=…`、`since=…`、`rev=…`、`dirty=true`），空的一侧即除重放
+`key=value` 过滤条件（`model=…`、`since=…`、`rev=…`、`dirty=true`，或以
+`@thinking.type=disabled` 指定每个回答都请求过的参数取值），空的一侧即除重放
 之外的全部运行（`served=replay` 可选中重放的运行），已选中的任务会同时限定两侧。它给出每项检查与每个已校准评判者的通过率及 Fisher
 精确检验、被排除的评判者及其原因、每个任务的首个分叉——那里改变了什么、每个分支导向了
 什么结局，各分支间通过率不同的检查会突出显示——每侧走过的轨迹，以及调用数与令牌数及其差的 bootstrap

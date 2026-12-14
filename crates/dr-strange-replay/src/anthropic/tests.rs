@@ -7,6 +7,20 @@ fn read(body: Value) -> Request {
 }
 
 #[test]
+fn the_thinking_budget_is_a_parameter_and_the_conversation_is_not() {
+    let r = read(
+        json!({"model": "m", "max_tokens": 9, "system": "s", "stream": true,
+        "thinking": {"type": "enabled", "budget_tokens": 2048},
+        "messages": [{"role": "user", "content": "hi"}]}),
+    );
+    assert_eq!(r.params.get("thinking.budget_tokens"), Some(&json!(2048)));
+    assert_eq!(
+        r.params.to_json(),
+        r#"{"max_tokens":9,"thinking":{"budget_tokens":2048,"type":"enabled"}}"#
+    );
+}
+
+#[test]
 fn a_bare_string_and_a_single_text_part_are_one_message() {
     let bare = read(json!({"messages": [{"role": "user", "content": "hi"}]}));
     let parts = read(json!({"messages": [

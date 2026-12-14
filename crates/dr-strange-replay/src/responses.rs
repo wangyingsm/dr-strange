@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::canon::{Block, CallIds, Message, Role, sorted_json};
 use crate::error::{Error, Result};
 use crate::noise::Noise;
-use crate::wire::{Request, Response, Usage};
+use crate::wire::{Params, Request, Response, Usage};
 
 const FORMAT: &str = "OpenAI Responses";
 
@@ -55,6 +55,16 @@ pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request
         messages,
         rules,
         system_rules,
+        params: Params::of(
+            body,
+            &[
+                "model",
+                "input",
+                "instructions",
+                "tools",
+                "previous_response_id",
+            ],
+        ),
     })
 }
 
@@ -295,6 +305,13 @@ mod tests {
 
     fn read(body: Value) -> Request {
         request(&body, &mut CallIds::default(), &Noise::none()).unwrap()
+    }
+
+    #[test]
+    fn the_reasoning_effort_is_a_parameter_and_the_thread_is_not() {
+        let r = read(json!({"model": "m", "input": "hi", "instructions": "s",
+            "previous_response_id": "resp_1", "reasoning": {"effort": "high"}}));
+        assert_eq!(r.params.to_json(), r#"{"reasoning":{"effort":"high"}}"#);
     }
 
     #[test]
