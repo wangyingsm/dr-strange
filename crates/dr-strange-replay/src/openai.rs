@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::canon::{Block, CallIds, Message, Role, sorted_json};
 use crate::error::{Error, Result};
 use crate::noise::Noise;
-use crate::wire::{Request, Response, Usage};
+use crate::wire::{Params, Request, Response, Usage};
 
 const FORMAT: &str = "OpenAI Chat Completions";
 
@@ -49,6 +49,7 @@ pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request
         messages,
         rules,
         system_rules,
+        params: Params::of(body, &["model", "messages", "tools"]),
     })
 }
 
@@ -191,6 +192,19 @@ mod tests {
 
     fn read(body: Value) -> Request {
         request(&body, &mut CallIds::default(), &Noise::none()).unwrap()
+    }
+
+    #[test]
+    fn the_thinking_switch_and_effort_are_parameters_and_the_delivery_is_not() {
+        let r = read(
+            json!({"model": "m", "messages": [{"role": "user", "content": "hi"}],
+            "stream": true, "stream_options": {"include_usage": true},
+            "thinking": {"type": "disabled"}, "reasoning_effort": "low"}),
+        );
+        assert_eq!(
+            r.params.to_json(),
+            r#"{"reasoning_effort":"low","thinking":{"type":"disabled"}}"#
+        );
     }
 
     #[test]

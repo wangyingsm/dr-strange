@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::canon::{Block, CallIds, Message, Role, sorted_json};
 use crate::error::{Error, Result};
 use crate::noise::Noise;
-use crate::wire::{Request, Response, Usage};
+use crate::wire::{Params, Request, Response, Usage};
 
 const FORMAT: &str = "Gemini generateContent";
 
@@ -78,6 +78,16 @@ pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request
         messages,
         rules,
         system_rules,
+        params: Params::of(
+            body,
+            &[
+                "model",
+                "contents",
+                "systemInstruction",
+                "system_instruction",
+                "tools",
+            ],
+        ),
     })
 }
 
@@ -226,6 +236,17 @@ mod tests {
 
     fn read(body: Value) -> Request {
         request(&body, &mut CallIds::default(), &Noise::none()).unwrap()
+    }
+
+    #[test]
+    fn the_generation_config_is_a_parameter() {
+        let r = read(json!({"contents": [{"parts": [{"text": "hi"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}}));
+        assert_eq!(
+            r.params
+                .get("generationConfig.thinkingConfig.thinkingBudget"),
+            Some(&json!(0))
+        );
     }
 
     #[test]

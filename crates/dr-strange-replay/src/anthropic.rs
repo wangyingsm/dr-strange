@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::canon::{Block, CallIds, Message, Role, sorted_json};
 use crate::error::{Error, Result};
 use crate::noise::Noise;
-use crate::wire::{Request, Response, Usage};
+use crate::wire::{Params, Request, Response, Usage};
 
 const FORMAT: &str = "Anthropic Messages";
 
@@ -49,6 +49,7 @@ pub fn request(body: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Request
         messages,
         rules,
         system_rules,
+        params: Params::of(body, &["model", "messages", "system", "tools"]),
     })
 }
 
