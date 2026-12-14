@@ -2,8 +2,11 @@
 //! runs. Every field has a default, so an absent section is a valid one.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde::Deserialize;
+
+use crate::live::Format;
 
 /// The whole `[replay]` section.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -19,8 +22,79 @@ pub struct Config {
     pub judge: Vec<JudgeRule>,
     /// `[replay.upstream]`: where `drsg serve` sends a call it does not replay.
     pub upstream: Upstream,
+    /// How long a provider may take to answer one call, unless its upstream sets its own.
+    pub upstream_timeout_secs: TimeoutSecs,
     /// `[replay.mcp.<name>]`: the HTTP MCP servers `drsg serve` stands in front of.
     pub mcp: BTreeMap<String, McpServer>,
+}
+
+impl Config {
+    /// How long a call in `format` may wait for its provider, and the setting that says so.
+    pub fn upstream_timeout(&self, format: Format) -> UpstreamTimeout {
+        let (own, setting) = match format {
+            Format::Anthropic => (
+                self.upstream.anthropic_timeout_secs,
+                "anthropic_timeout_secs",
+            ),
+            Format::OpenAi | Format::Responses => {
+                (self.upstream.openai_timeout_secs, "openai_timeout_secs")
+            }
+            Format::Gemini => (self.upstream.gemini_timeout_secs, "gemini_timeout_secs"),
+        };
+        match own {
+            Some(secs) => UpstreamTimeout {
+                secs,
+                setting: format!("[replay.upstream] {setting}"),
+            },
+            None => UpstreamTimeout {
+                secs: self.upstream_timeout_secs,
+                setting: "[replay] upstream_timeout_secs".into(),
+            },
+        }
+    }
+}
+
+/// A number of seconds to wait, never zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "u64")]
+pub struct TimeoutSecs(u64);
+
+impl TimeoutSecs {
+    /// The seconds.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    /// As a duration.
+    pub fn duration(self) -> Duration {
+        Duration::from_secs(self.0)
+    }
+}
+
+impl Default for TimeoutSecs {
+    fn default() -> Self {
+        Self(600)
+    }
+}
+
+impl TryFrom<u64> for TimeoutSecs {
+    type Error = String;
+
+    fn try_from(secs: u64) -> Result<Self, Self::Error> {
+        if secs == 0 {
+            return Err("a timeout of 0 s would fail every call".into());
+        }
+        Ok(Self(secs))
+    }
+}
+
+/// The limit on one upstream call and the setting it was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpstreamTimeout {
+    /// The limit.
+    pub secs: TimeoutSecs,
+    /// Where it is set, as `drsg.toml` names it.
+    pub setting: String,
 }
 
 /// One `[replay.mcp.<name>]`: an HTTP MCP server, reached through
@@ -42,6 +116,12 @@ pub struct Upstream {
     pub openai: String,
     /// Gemini `generateContent`.
     pub gemini: String,
+    /// Anthropic's own limit on one call, in place of `upstream_timeout_secs`.
+    pub anthropic_timeout_secs: Option<TimeoutSecs>,
+    /// OpenAI's own limit on one call, Chat Completions and Responses alike.
+    pub openai_timeout_secs: Option<TimeoutSecs>,
+    /// Gemini's own limit on one call.
+    pub gemini_timeout_secs: Option<TimeoutSecs>,
 }
 
 impl Default for Upstream {
@@ -50,6 +130,9 @@ impl Default for Upstream {
             anthropic: "https://api.anthropic.com".into(),
             openai: "https://api.openai.com".into(),
             gemini: "https://generativelanguage.googleapis.com".into(),
+            anthropic_timeout_secs: None,
+            openai_timeout_secs: None,
+            gemini_timeout_secs: None,
         }
     }
 }
@@ -279,6 +362,23 @@ mod tests {
         let cfg = parse("[upstream]\nopenai = \"http://127.0.0.1:11434\"");
         assert_eq!(cfg.upstream.openai, "http://127.0.0.1:11434");
         assert_eq!(cfg.upstream.anthropic, "https://api.anthropic.com");
+    }
+
+    #[test]
+    fn an_upstreams_own_timeout_wins_over_the_sections_and_names_its_setting() {
+        let limit = parse("").upstream_timeout(Format::Gemini);
+        assert_eq!(
+            (limit.secs.get(), limit.setting.as_str()),
+            (600, "[replay] upstream_timeout_secs")
+        );
+        let cfg = parse("upstream_timeout_secs = 900\n[upstream]\nopenai_timeout_secs = 3600");
+        let openai = cfg.upstream_timeout(Format::Responses);
+        assert_eq!(
+            (openai.secs.get(), openai.setting.as_str()),
+            (3600, "[replay.upstream] openai_timeout_secs")
+        );
+        assert_eq!(cfg.upstream_timeout(Format::Anthropic).secs.get(), 900);
+        assert!(toml::from_str::<Config>("upstream_timeout_secs = 0").is_err());
     }
 
     #[test]

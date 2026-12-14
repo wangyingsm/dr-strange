@@ -328,13 +328,17 @@ allow_private = []                          # see below — normally left empty
 proxy = "http://127.0.0.1:7897"             # or socks5://…; overridden by ALL_PROXY / HTTPS_PROXY / HTTP_PROXY
 no_proxy = ".internal, 192.168.1.10"        # NO_PROXY-style bypass list; overridden by NO_PROXY
 
-[replay.normalise]                          # recorded agent runs (Chapter 11); all optional
+[replay]                                    # recorded agent runs (Chapter 11); all optional
+upstream_timeout_secs = 600                 # how long a provider may take to answer one call
+
+[replay.normalise]
 replace = [                                 # applied in order, after the built-in rules
   { name = "date", pattern = '\d{4}-\d{2}-\d{2}', with = "$DATE" },
 ]
 
 [replay.upstream]                           # where `serve`'s replay routes send a call; each optional
 openai = "http://127.0.0.1:11434"           # defaults: the public Anthropic, OpenAI and Gemini APIs
+openai_timeout_secs = 3600                  # its own limit, in place of upstream_timeout_secs
 
 [replay.signature.Bash]                     # how a call to one tool is signed; never changes a key
 ignore = ["description"]                    # arguments left out of the signature

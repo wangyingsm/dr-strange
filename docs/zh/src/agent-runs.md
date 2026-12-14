@@ -141,6 +141,11 @@ base URL 中的查询串凭据会被多数官方 SDK 拼坏，而一个为了测
 也就不再是生产环境中的那个智能体。`[replay.upstream]` 可以改变提供方的地址，例如指向
 本地一个兼容 OpenAI 的服务。
 
+提供方应答一次调用的时限是 600 秒。以最深推理强度运行的推理模型，或由人工处理队列来应答的
+替身服务，可能需要更久：`[replay] upstream_timeout_secs` 为所有提供方提高时限，
+`[replay.upstream]` 下的 `anthropic_timeout_secs`、`openai_timeout_secs` 或
+`gemini_timeout_secs` 则只为其中一个。超时的调用以 **504** 应答，并指明时限及设定它的配置项。
+
 线程式调用指明此前的某个回答，只携带此后新增的内容：OpenAI Responses 通过
 `previous_response_id`，Anthropic 的线程形式通过类型为 `continue` 的 `thread`。中继
 保存它已应答的调用，因此会把这类调用按其所代表的完整对话来录制与查找。重放的回答会

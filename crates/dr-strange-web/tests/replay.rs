@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use dr_strange_core::{Database, Dir, PropValue};
-use dr_strange_replay::config::Config;
+use dr_strange_replay::config::{Config, TimeoutSecs};
 use dr_strange_web::replay::ReplayOptions;
 use serde_json::{Value, json};
 
@@ -1658,4 +1658,49 @@ async fn the_ui_compares_runs_as_data_behind_the_token_check() {
         .unwrap();
     assert_eq!(bad.status(), 400);
     assert!(bad.text().await.unwrap().contains("`fast`"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_answer_is_relayed_under_a_raised_limit_and_failed_naming_the_setting_under_a_lower()
+{
+    let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": "late"}}]});
+    let slow = move |_: &Value| {
+        std::thread::sleep(Duration::from_millis(2_500));
+        ("application/json", answer.to_string())
+    };
+    let secs = |s| TimeoutSecs::try_from(s).unwrap();
+    let client = reqwest::Client::new();
+
+    let (upstream, _) = stub_by(slow.clone());
+    let lower = Config {
+        upstream_timeout_secs: secs(1),
+        ..Config::default()
+    };
+    let (base, _db) = serve_config(&upstream, None, lower);
+    wait_ready(&client, &base).await;
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    let failed = post(&client, &url, &chat("slow?")).await;
+    assert_eq!(failed.status(), 504);
+    let message = failed.json::<Value>().await.unwrap()["error"]["message"].clone();
+    let message = message.as_str().unwrap();
+    assert!(message.contains("within 1 s"), "{message}");
+    assert!(
+        message.contains("[replay] upstream_timeout_secs"),
+        "{message}"
+    );
+
+    let (upstream, _) = stub_by(slow);
+    let mut raised = Config {
+        upstream_timeout_secs: secs(1),
+        ..Config::default()
+    };
+    raised.upstream.openai_timeout_secs = Some(secs(10));
+    let (base, _db) = serve_config(&upstream, None, raised);
+    wait_ready(&client, &base).await;
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    let relayed = post(&client, &url, &chat("slow?")).await;
+    assert_eq!(relayed.status(), 200);
+    let body = relayed.json::<Value>().await.unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "late");
 }
