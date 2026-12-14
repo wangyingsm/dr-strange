@@ -248,7 +248,8 @@ The Runs view reads a `<name>_runs` plane ([Chapter 11](./agent-runs.md)):
 pick the plane, then a task from the filterable list, and its runs are drawn as
 one tree — each turn the runs share once, and a fork, labelled with how many
 runs took each branch, where they first differ. A legend lists the task's runs,
-each with its commit stamp, calls, tokens and model; selecting one dims every
+each with its commit stamp, calls, tokens and model, and for a run some of
+whose answers were replayed, how many and the tokens it spent live; selecting one dims every
 turn it did not pass through. Expanding a turn shows its whole message, and for
 each run through it the model, whether the answer was served from a recording,
 tokens, time and the normalisation rules that changed it. A task with more than

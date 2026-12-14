@@ -331,6 +331,7 @@ no_proxy = ".internal, 192.168.1.10"        # NO_PROXY-style bypass list; overri
 [replay]                                    # recorded agent runs (Chapter 11); all optional
 upstream_timeout_secs = 600                 # how long a provider may take to answer one call
 match = ["thinking", "reasoning_effort"]    # request parameters a recorded answer must share; default: thinking and effort
+replayed_usage = "zero"                     # a replayed answer reports no tokens; default "recorded"
 
 [replay.normalise]
 replace = [                                 # applied in order, after the built-in rules

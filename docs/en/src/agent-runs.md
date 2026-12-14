@@ -190,6 +190,18 @@ selects them, to set what a replay was served against the recording. A run is
 a replay once any of its answers was served from the recording. A run recorded
 before drsg 3.1 carries no mark of its own and is read from its answers'.
 
+A run counts its replayed answers apart. `replay runs` and the Runs view give
+each run's calls and how many of them were served from recordings, and its
+tokens and how many of them those replayed answers report: they are what the
+recording spent, not this run, so the rest is what the run cost. Each replayed
+answer keeps `replayed_from`, the run it was served from. A replayed answer's
+body reports the recorded usage, which an agent that adds up `usage` over its
+calls counts as its own; an agent built on an SDK does not see the
+`x-drsg-served` header that tells them apart, so `[replay] replayed_usage =
+"zero"` serves every count in a replayed answer's usage as zero, streamed or
+whole. The recording keeps the counts either way. A run recorded before drsg
+3.2 says only that some of its calls were replayed.
+
 A state is exact: another system prompt or tool list is another input,
 and is never served a recorded answer. Each answer keeps the system prompt and
 tools of its own call, so an agent that loads a tool mid-run, as Claude Code
