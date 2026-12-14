@@ -13,6 +13,7 @@ use dr_strange_core::{NodeId, NodeRecord, PlaneHandle};
 use serde_json::Value;
 
 use crate::error::Result;
+use crate::media::Media;
 use crate::path::{Path, Paths};
 use crate::runs::{headline, text};
 
@@ -422,6 +423,9 @@ fn block(block: &Value, quote: Quote) -> String {
         Quote::Withheld => format!("{} char(s)", text.chars().count()),
         _ => quoted(text, quote),
     };
+    if let Some(m) = Media::stored(block) {
+        return m.label();
+    }
     match s("type") {
         "text" if quote == Quote::Withheld => format!("text {}", said(s("text"))),
         "text" => format!("\"{}\"", said(s("text"))),
@@ -434,10 +438,24 @@ fn block(block: &Value, quote: Quote) -> String {
             } else {
                 "ok"
             },
-            said(s("content"))
+            result(s("content"), &block["media"], said)
         ),
         _ => format!("[{}]", s("kind")),
     }
+}
+
+/// A tool result's text as `said` quotes it, then a label for each media part
+/// it carried; the text left out when it carried only media.
+fn result(content: &str, media: &Value, said: impl Fn(&str) -> String) -> String {
+    let labels: Vec<String> = media
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Media::stored)
+        .map(|m| m.label())
+        .collect();
+    let text = (!content.is_empty() || labels.is_empty()).then(|| said(content));
+    text.into_iter().chain(labels).collect::<Vec<_>>().join(" ")
 }
 
 /// `text` as `quote` says: on one line and cut short, or whole as it is.

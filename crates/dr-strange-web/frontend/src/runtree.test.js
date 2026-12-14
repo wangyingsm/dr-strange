@@ -15,6 +15,14 @@ describe('a message on one line', () => {
     expect(preview(JSON.stringify([{ type: 'tool_result', content: { x: 1 }, error: true }]))).toBe('✗ {"x":1}')
   })
 
+  test('media by type and size, never its bytes', () => {
+    const png = { type: 'media', kind: 'image', mime: 'image/png', bytes: 412 * 1024, data: 'AAAA' }
+    expect(preview(JSON.stringify([{ type: 'text', text: 'see' }, png]))).toBe('see · [image/png 412 KB]')
+    const shot = { type: 'tool_result', content: 'shot', media: [{ ...png, bytes: 3 * 1048576 }] }
+    expect(preview(JSON.stringify([shot]))).toBe('→ shot [image/png 3.0 MB]')
+    expect(preview(JSON.stringify([{ type: 'media', kind: 'fileData', link: 'gs://v' }]))).toBe('[fileData gs://v]')
+  })
+
   test('long text is cut, and content that is not JSON is shown as it is', () => {
     expect(preview(JSON.stringify([{ type: 'text', text: 'x'.repeat(200) }]), 10)).toBe(`${'x'.repeat(9)}…`)
     expect(preview('plain words')).toBe('plain words')
