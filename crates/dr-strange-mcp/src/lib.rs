@@ -859,6 +859,7 @@ planed!(
     Cypher,
     DeployedReq,
     DetachReq,
+    DiffReq,
     DivergeReq,
     Digest,
     FathomReq,
@@ -1598,6 +1599,25 @@ struct RunsReq {
 
 /// What `runs` lists through MCP unless asked for more.
 const RUNS_LIMIT: usize = 50;
+
+/// `diff`'s request: which runs plane, and the two executions.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct DiffReq {
+    /// The code plane, or the runs plane beside it — naming `myrepo` reads
+    /// `myrepo_runs`.
+    #[serde(default = "default_plane")]
+    plane: String,
+    /// Side A: a declared name, or a prefix of several.
+    a: String,
+    /// Side B, written as `a` is.
+    b: String,
+    /// List the tasks only one side asked, not just count them.
+    #[serde(default)]
+    unmatched: bool,
+    /// No message text: task keys and run keys only.
+    #[serde(default)]
+    no_text: bool,
+}
 
 /// `show`'s request: which runs plane, which run, and optionally one message.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -2587,6 +2607,20 @@ fn diverge_logic(db: &Database, req: DivergeReq) -> AnyResult<Value> {
     };
     Ok(Value::String(dr_strange_replay::diverge::diverge(
         &plane, &req.task, quote,
+    )?))
+}
+
+/// `diff`: two executions, task by task.
+fn diff_logic(db: &Database, req: DiffReq) -> AnyResult<Value> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
+    let sides = dr_strange_replay::diff::Sides {
+        a: &req.a,
+        b: &req.b,
+        unmatched: req.unmatched,
+        withheld: req.no_text,
+    };
+    Ok(Value::String(dr_strange_replay::diff::diff(
+        &plane, &sides,
     )?))
 }
 
@@ -4244,10 +4278,27 @@ impl DrStrange {
         self.run_in("diverge", req, diverge_logic).await
     }
 
+    #[tool(description = "Two executions of a pipeline against each other, \
+        conversation by conversation. Each side (`a`, `b`) is a declared name \
+        (a harness's `/run/<name>`), or a prefix that selects every name it \
+        begins. Tasks both sides asked are counted when they end the same and \
+        listed when they do not, with the task key, both run keys and the step \
+        where they part, ready for `diverge` and `show`; follow-ups are part of \
+        a run's path, so they count. A task one side ran several times is \
+        listed apart unless every run ends the same. Tasks only one side asked \
+        are counted, and listed with `unmatched`; `no_text` leaves out every \
+        message's text.")]
+    async fn diff(
+        &self,
+        Parameters(req): Parameters<DiffReq>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_in("diff", req, diff_logic).await
+    }
+
     #[tool(description = "One recorded run read whole: its task, environment \
         (tools and the size of the system prompt) and every message with its \
         text, tool calls and tool results in full. `run` is a run key from \
-        `runs`; `step` shows only message `n`, counted from 1 as \
+        `runs` or `diff`; `step` shows only message `n`, counted from 1 as \
         `diverge` counts them.")]
     async fn show(
         &self,
@@ -6723,12 +6774,18 @@ mod runs_tests {
     }
 
     #[test]
-    fn show_answers_through_its_tool() {
+    fn diff_and_show_answer_through_their_tools() {
         let db = imported();
         let text = |v: Value| match v {
             Value::String(out) => out,
             other => panic!("{other:?}"),
         };
+        let req = jval!({"plane": "repo", "a": "nope", "b": "nope"});
+        let out = text(diff_logic(&db, from_value(req).unwrap()).unwrap());
+        assert!(
+            out.contains("no declared name is or begins `nope`"),
+            "{out}"
+        );
         let run = db
             .plane("repo_runs")
             .unwrap()

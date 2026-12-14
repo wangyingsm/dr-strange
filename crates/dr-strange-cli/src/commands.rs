@@ -4876,6 +4876,19 @@ pub fn replay_show(
     Ok(())
 }
 
+/// Two executions in `plane` (a code plane or its runs plane), task by task.
+#[cfg(feature = "replay")]
+pub fn replay_diff(
+    db: &Database,
+    plane: &str,
+    sides: &dr_strange_replay::diff::Sides<'_>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    out.write_all(dr_strange_replay::diff::diff(&plane, sides)?.as_bytes())?;
+    Ok(())
+}
+
 /// The two sides `replay compare` sets against each other, as selectors.
 #[cfg(feature = "replay")]
 #[derive(Debug, Clone, Copy)]
@@ -5822,6 +5835,16 @@ mod tests {
         );
         let shown = cap(|o| replay_show(&db, "code", "run:none", None, o));
         assert!(shown.contains("no run is keyed `run:none`"), "{shown}");
+        let sides = dr_strange_replay::diff::Sides {
+            a: "nope",
+            b: "nope",
+            ..Default::default()
+        };
+        let diffed = cap(|o| replay_diff(&db, "code", &sides, o));
+        assert!(
+            diffed.contains("no declared name is or begins `nope`"),
+            "{diffed}"
+        );
     }
 
     #[test]

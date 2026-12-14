@@ -1072,6 +1072,25 @@ enum ReplayCmd {
         #[arg(long, default_value = "startup")]
         plane: String,
     },
+    /// Two executions task by task: how many conversations end the same, and
+    /// which end differently, with both run keys and where they part.
+    Diff {
+        /// Side A: a declared name, or a prefix of several.
+        a: String,
+        /// Side B, written as side A is.
+        b: String,
+        /// List the tasks only one side asked, not just count them.
+        #[arg(long)]
+        unmatched: bool,
+        /// No message text: task keys and run keys only.
+        #[arg(long)]
+        no_text: bool,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+    },
     /// Two sets of runs against each other: each check's pass rate, the
     /// step-signature trajectories, and calls and tokens, each with a test of
     /// whether the difference is decided.
@@ -2488,7 +2507,7 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
     }
 }
 
-/// The verbs that read recorded runs one by one: `runs`, `diverge`, `show`.
+/// The verbs that read recorded runs one by one: `runs`, `diverge`, `show`, `diff`.
 #[cfg(feature = "replay")]
 fn run_replay_read(
     cmd: ReplayCmd,
@@ -2532,6 +2551,21 @@ fn run_replay_read(
             commands::replay_diverge(db, &plane, &task, quote, out)
         }
         ReplayCmd::Show { run, step, plane } => commands::replay_show(db, &plane, &run, step, out),
+        ReplayCmd::Diff {
+            a,
+            b,
+            unmatched,
+            no_text,
+            plane,
+        } => {
+            let sides = dr_strange_replay::diff::Sides {
+                a: &a,
+                b: &b,
+                unmatched,
+                withheld: no_text,
+            };
+            commands::replay_diff(db, &plane, &sides, out)
+        }
         _ => unreachable!("only the reading verbs are dispatched here"),
     }
 }
@@ -2560,9 +2594,10 @@ fn run_replay(
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }
-        cmd @ (ReplayCmd::Runs { .. } | ReplayCmd::Diverge { .. } | ReplayCmd::Show { .. }) => {
-            run_replay_read(cmd, &commands::open(db_path, cfg)?, out)
-        }
+        cmd @ (ReplayCmd::Runs { .. }
+        | ReplayCmd::Diverge { .. }
+        | ReplayCmd::Show { .. }
+        | ReplayCmd::Diff { .. }) => run_replay_read(cmd, &commands::open(db_path, cfg)?, out),
         ReplayCmd::Compare { a, vs, task, plane } => {
             let db = commands::open(db_path, cfg)?;
             let sides = commands::Sides { a: &a, vs: &vs };
@@ -3868,6 +3903,10 @@ mod tests {
             (
                 vec!["replay", "show", "run:proxy:exec", "--step", "2"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Show { run, step: Some(2), .. }) if run == "run:proxy:exec"),
+            ),
+            (
+                vec!["replay", "diff", "exec-a", "exec-b", "--no-text"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Diff { a, b, no_text: true, .. }) if a == "exec-a" && b == "exec-b"),
             ),
         ]);
         assert!(

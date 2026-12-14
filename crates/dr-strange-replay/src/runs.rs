@@ -413,7 +413,7 @@ fn summary(
             sums.len() - shown
         ));
     }
-    out.push_str("\nnext: `runs --session <name>` lists one name's runs\n");
+    out.push_str("\nnext: `runs --session <name>` lists one name's runs; `diff <A> <B>` sets two against each other\n");
     Ok(out)
 }
 

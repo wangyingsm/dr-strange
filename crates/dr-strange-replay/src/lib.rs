@@ -14,6 +14,7 @@ pub mod codebuddy;
 pub mod codex;
 pub mod compare;
 pub mod config;
+pub mod diff;
 pub mod diverge;
 pub mod error;
 pub mod fold;

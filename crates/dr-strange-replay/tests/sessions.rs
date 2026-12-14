@@ -1,8 +1,9 @@
-//! Declared runs read as units: `runs --session`, its summary, `show`,
+//! Declared runs read as units: `runs --session`, its summary, `diff`, `show`,
 //! and how much message text each quotes.
 
 use dr_strange_core::Database;
 use dr_strange_replay::canon::CallIds;
+use dr_strange_replay::diff::{Sides, diff};
 use dr_strange_replay::diverge::{Quote, diverge};
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{Call, Format, Recorder, Served, append};
@@ -215,6 +216,63 @@ fn a_selector_narrows_a_listing_by_what_its_answers_were_asked_with() {
 }
 
 #[test]
+fn a_diff_counts_what_ends_the_same_and_lists_what_does_not() {
+    let (db, keys) = executions();
+    let plane = RunsPlane::named(PLANE).open(&db).unwrap();
+    let sides = Sides {
+        a: "exec-a",
+        b: "exec-b",
+        ..Sides::default()
+    };
+    let out = diff(&plane, &sides).unwrap();
+    assert!(
+        out.contains("3 task(s) on both sides: 2 end the same, 1 differently, 0 with several runs on a side\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            " · A {}  B {} · part at message 2\n",
+            keys[2], keys[6]
+        )),
+        "{out}"
+    );
+    assert!(out.contains("only in A: 1 task(s)\n"), "{out}");
+    assert!(out.contains("only in B: 0 task(s)\n"), "{out}");
+    assert!(!out.contains(&keys[3]), "{out}");
+    let listed = diff(
+        &plane,
+        &Sides {
+            unmatched: true,
+            ..sides
+        },
+    )
+    .unwrap();
+    assert!(listed.contains(&keys[3]), "{listed}");
+}
+
+#[test]
+fn a_side_with_several_runs_of_a_task_is_listed_apart() {
+    let (db, _) = executions();
+    ask(&db, "exec-b", "third table?", LONG, (Served::Live, None));
+    let plane = RunsPlane::named(PLANE).open(&db).unwrap();
+    let out = diff(
+        &plane,
+        &Sides {
+            a: "exec-a",
+            b: "exec-b",
+            ..Sides::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        out.contains("2 end the same, 0 differently, 1 with several runs"),
+        "{out}"
+    );
+    assert!(out.contains("· A 1 run(s) ["), "{out}");
+    assert!(out.contains(", 1 ending(s) · B 2 run(s) ["), "{out}");
+}
+
+#[test]
 fn diverge_quotes_a_block_cut_short_whole_or_not_at_all() {
     let (db, _) = executions();
     let plane = RunsPlane::named(PLANE).open(&db).unwrap();
@@ -228,7 +286,7 @@ fn diverge_quotes_a_block_cut_short_whole_or_not_at_all() {
 
 #[test]
 fn with_the_text_withheld_no_character_of_a_message_appears() {
-    let (db, _) = executions();
+    let (db, keys) = executions();
     let plane = RunsPlane::named(PLANE).open(&db).unwrap();
     let said = ["table", "alpha", "beta", "delta", "quarter", "its own"];
     let task = runs(&plane, &Listing::default())
@@ -248,12 +306,23 @@ fn with_the_text_withheld_no_character_of_a_message_appears() {
         )
         .unwrap(),
         diverge(&plane, &task, Quote::Withheld).unwrap(),
+        diff(
+            &plane,
+            &Sides {
+                a: "exec-a",
+                b: "exec-b",
+                unmatched: true,
+                withheld: true,
+            },
+        )
+        .unwrap(),
     ];
     for out in &outs {
         for word in said {
             assert!(!out.contains(word), "`{word}` in {out}");
         }
     }
+    assert!(outs[2].contains(&keys[2]), "{}", outs[2]);
 }
 
 #[test]
