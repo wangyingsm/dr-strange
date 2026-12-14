@@ -36,7 +36,7 @@ use axum::routing::{any, post};
 use dr_strange_core::Database;
 use dr_strange_net::{Destination, Network, NetworkConfig};
 use dr_strange_replay::canon::CallIds;
-use dr_strange_replay::config::Config;
+use dr_strange_replay::config::{Config, UpstreamTimeout};
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
 use dr_strange_replay::lookup::{self, Ask, Lookup, Miss, Pin};
@@ -151,8 +151,6 @@ impl Relay {
     }
 }
 
-/// How long a provider may take to answer one call.
-const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(600);
 /// The largest answer relayed.
 const MAX_ANSWER: u64 = 64 * 1024 * 1024;
 /// Chunks of a live stream held between the provider and a slow caller.
@@ -654,11 +652,12 @@ fn stream(state: &Arc<AppState>, call: &Incoming, recorded: Recorded) -> Result<
     let mut response = send(&state.relay, call)?;
     let mut head = head(&response);
     if !head.status.is_success() {
-        head.body = read_whole(call.format, &mut response)?;
+        head.body = read_whole(&state.relay, call, &mut response)?;
         return Ok(Reply::Whole(head));
     }
     head.headers.extend(told(None, Served::Live));
     let (tx, rx) = mpsc::channel(STREAM_BUFFER);
+    let limit = state.relay.options.config.upstream_timeout(call.format);
     let state = state.clone();
     tokio::task::spawn_blocking(move || {
         let mut reader = response.body_mut().as_reader();
@@ -677,6 +676,9 @@ fn stream(state: &Arc<AppState>, call: &Incoming, recorded: Recorded) -> Result<
                     }
                 }
                 Err(e) => {
+                    if e.kind() == std::io::ErrorKind::TimedOut {
+                        tracing::warn!(plane = %recorded.route, limit = %limit.setting, "a relayed stream ran out of time");
+                    }
                     let _ = tx.blocking_send(Err(e));
                     return;
                 }
@@ -853,7 +855,7 @@ pub(crate) fn runs_plane(state: &AppState, name: &str) -> (Arc<Database>, RunsPl
 fn forward(relay: &Relay, call: &Incoming) -> Result<Outgoing, Outgoing> {
     let mut response = send(relay, call)?;
     let mut out = head(&response);
-    out.body = read_whole(call.format, &mut response)?;
+    out.body = read_whole(relay, call, &mut response)?;
     Ok(out)
 }
 
@@ -870,6 +872,7 @@ fn send(relay: &Relay, call: &Incoming) -> Result<ureq::http::Response<ureq::Bod
         url.push('?');
         url.push_str(q);
     }
+    let limit = relay.options.config.upstream_timeout(call.format);
     let unreachable = |what: String| error(call.format, StatusCode::BAD_GATEWAY, &what);
     let parsed = url::Url::parse(&url).map_err(|e| {
         unreachable(format!(
@@ -882,7 +885,7 @@ fn send(relay: &Relay, call: &Incoming) -> Result<ureq::http::Response<ureq::Bod
         .apply(ureq::Agent::config_builder(), Destination::of(&parsed))
         .map_err(|e| unreachable(e.to_string()))?
         .http_status_as_error(false)
-        .timeout_global(Some(UPSTREAM_TIMEOUT))
+        .timeout_global(Some(limit.secs.duration()))
         .build();
     let agent = ureq::Agent::new_with_config(config);
     let mut request = ureq::http::Request::builder()
@@ -896,12 +899,24 @@ fn send(relay: &Relay, call: &Incoming) -> Result<ureq::http::Response<ureq::Bod
     let request = request
         .body(call.body.to_vec())
         .map_err(|e| unreachable(e.to_string()))?;
-    agent.run(request).map_err(|e| {
-        unreachable(format!(
-            "{} did not answer: {e}",
-            parsed.host_str().unwrap_or_default()
-        ))
+    let host = parsed.host_str().unwrap_or_default();
+    agent.run(request).map_err(|e| match e {
+        ureq::Error::Timeout(_) => timed_out(call.format, host, &limit),
+        e => unreachable(format!("{host} did not answer: {e}")),
     })
+}
+
+/// A call its provider did not answer in time, naming the limit and where it is set.
+fn timed_out(format: Format, host: &str, limit: &UpstreamTimeout) -> Outgoing {
+    error(
+        format,
+        StatusCode::GATEWAY_TIMEOUT,
+        &format!(
+            "{host} did not answer within {} s; raise `{}` in drsg.toml for slower answers",
+            limit.secs.get(),
+            limit.setting
+        ),
+    )
 }
 
 /// A provider's status and the headers relayed back, with no body yet.
@@ -924,7 +939,8 @@ fn head(response: &ureq::http::Response<ureq::Body>) -> Outgoing {
 }
 
 fn read_whole(
-    format: Format,
+    relay: &Relay,
+    call: &Incoming,
     response: &mut ureq::http::Response<ureq::Body>,
 ) -> Result<Vec<u8>, Outgoing> {
     response
@@ -932,12 +948,17 @@ fn read_whole(
         .with_config()
         .limit(MAX_ANSWER)
         .read_to_vec()
-        .map_err(|e| {
-            error(
-                format,
+        .map_err(|e| match e {
+            ureq::Error::Timeout(_) => timed_out(
+                call.format,
+                "the provider",
+                &relay.options.config.upstream_timeout(call.format),
+            ),
+            e => error(
+                call.format,
                 StatusCode::BAD_GATEWAY,
                 &format!("reading the answer: {e}"),
-            )
+            ),
         })
 }
 
