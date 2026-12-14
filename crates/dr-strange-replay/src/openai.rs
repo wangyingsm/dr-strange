@@ -318,9 +318,7 @@ mod tests {
             {"type": "function", "function": {"name": "a"}}
         ]}));
         assert!(a.tools[0].contains("\"a\""));
-        assert!(
-            matches!(&a.messages[0].blocks[1], Block::Other { kind, .. } if kind == "image_url")
-        );
+        assert!(matches!(&a.messages[0].blocks[1], Block::Media(m) if m.kind == "image_url"));
     }
 
     #[test]

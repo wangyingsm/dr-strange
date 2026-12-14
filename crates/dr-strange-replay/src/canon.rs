@@ -13,6 +13,8 @@ use ahash::AHashMap;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::media::Media;
+
 /// Bytes of the SHA-256 digest a key keeps: 96 bits, written as 24 hex digits.
 const KEY_BYTES: usize = 12;
 
@@ -100,6 +102,8 @@ pub enum Block {
         /// The answer's text.
         content: String,
     },
+    /// A picture, sound, video or file.
+    Media(Media),
     /// A part no reader models, kept as its kind and its value as sorted JSON.
     Other {
         /// The part's type, as the wire names it.
@@ -133,11 +137,14 @@ impl Block {
         }
     }
 
-    /// A part no reader models.
+    /// A part no reader models, or the media part it turns out to be.
     pub fn other(kind: &str, value: &Value) -> Self {
-        Block::Other {
-            kind: kind.to_string(),
-            value: sorted_json(value),
+        match Media::of(kind, value) {
+            Some(media) => Block::Media(media),
+            None => Block::Other {
+                kind: kind.to_string(),
+                value: sorted_json(value),
+            },
         }
     }
 
@@ -155,6 +162,7 @@ impl Block {
             } => serde_json::json!({
                 "type": "tool_result", "call": call.0, "error": error, "content": content,
             }),
+            Block::Media(media) => media.to_json(),
             Block::Other { kind, value } => {
                 serde_json::json!({"type": "other", "kind": kind, "value": parsed(value)})
             }
@@ -182,6 +190,12 @@ impl Block {
                 enc.field(call.0.as_bytes());
                 enc.tag(u8::from(*error));
                 enc.field(content.as_bytes());
+            }
+            Block::Media(media) => {
+                let (kind, value) = media.wire();
+                enc.tag(b'O');
+                enc.field(kind.as_bytes());
+                enc.field(value.as_bytes());
             }
             Block::Other { kind, value } => {
                 enc.tag(b'O');
@@ -325,6 +339,29 @@ impl Encoder {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_media_part_keys_as_it_did_before_media_was_read() {
+        let part = json!({"type": "image", "source":
+            {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        let read = Message {
+            role: Role::User,
+            blocks: vec![Block::other("image", &part)],
+        };
+        assert!(
+            matches!(&read.blocks[0], Block::Media(m) if m.mime.as_deref() == Some("image/png"))
+        );
+        let before = Message {
+            role: Role::User,
+            blocks: vec![Block::Other {
+                kind: "image".into(),
+                value: sorted_json(&part),
+            }],
+        };
+        let root = NodeKey::named("task", "t");
+        assert_eq!(NodeKey::child(&root, &read), NodeKey::child(&root, &before));
+        assert!(!read.content().contains("\"value\""), "{}", read.content());
+    }
 
     fn call(ids: &mut CallIds, raw: &str) -> Message {
         Message {

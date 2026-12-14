@@ -433,9 +433,7 @@ mod tests {
             {"role": "assistant", "content": [{"type": "refusal", "refusal": "no"}]}
         ], "tools": [{"type": "function", "name": "b"}, {"type": "function", "name": "a"}]}));
         assert!(r.tools[0].contains("\"a\""));
-        assert!(
-            matches!(&r.messages[0].blocks[1], Block::Other { kind, .. } if kind == "input_image")
-        );
+        assert!(matches!(&r.messages[0].blocks[1], Block::Media(m) if m.kind == "input_image"));
         assert_eq!(
             r.messages.len(),
             2,

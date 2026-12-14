@@ -23,6 +23,7 @@ pub mod gemini;
 pub mod judge;
 pub mod live;
 pub mod lookup;
+pub mod media;
 pub mod mirror;
 pub mod noise;
 pub mod openai;
