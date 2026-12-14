@@ -646,7 +646,7 @@ async fn a_replayed_answer_is_recorded_as_a_copy_and_never_served_or_counted() {
     }
     assert_eq!(from.len(), 3, "each copy names the run it was served from");
     assert!(from.iter().all(|f| live[..2].contains(f)), "{from:?}");
-    let listed = dr_strange_replay::runs::runs(&plane, None).unwrap();
+    let listed = dr_strange_replay::runs::runs(&plane, &Default::default()).unwrap();
     assert_eq!(
         listed.matches("1 call(s), 1 replayed").count(),
         3,

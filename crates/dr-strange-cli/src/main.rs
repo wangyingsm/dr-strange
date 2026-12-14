@@ -1020,6 +1020,13 @@ enum ReplayCmd {
         /// Only tasks whose text or key contains this.
         #[arg(long)]
         task: Option<String>,
+        /// Only the runs of this declared name (`/run/<name>`), or of every
+        /// declared name it begins.
+        #[arg(long)]
+        session: Option<String>,
+        /// At most this many tasks.
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// Where one task's runs split, and what each branch said there. A split
     /// at the environment names the tools whose definitions differ.
@@ -2465,7 +2472,19 @@ fn run_replay_read(
     out: &mut dyn Write,
 ) -> Result<()> {
     match cmd {
-        ReplayCmd::Runs { plane, task } => commands::replay_runs(db, &plane, task.as_deref(), out),
+        ReplayCmd::Runs {
+            plane,
+            task,
+            session,
+            limit,
+        } => {
+            let listing = dr_strange_replay::runs::Listing {
+                task: task.as_deref(),
+                session: session.as_deref(),
+                limit,
+            };
+            commands::replay_runs(db, &plane, listing, out)
+        }
         ReplayCmd::Diverge {
             task,
             plane,
@@ -3803,6 +3822,10 @@ mod tests {
             (vec!["replay", "diverge", "task:ab", "--full"], |c| {
                 matches!(c, Command::Replay(ReplayCmd::Diverge { full: true, .. }))
             }),
+            (
+                vec!["replay", "runs", "--session", "exec", "--limit", "5"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Runs { session: Some(s), limit: Some(5), .. }) if s == "exec"),
+            ),
         ]);
         assert!(
             Cli::try_parse_from(["drsg", "replay", "diverge", "t", "--full", "--no-text"]).is_err(),

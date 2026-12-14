@@ -827,7 +827,7 @@ mod tests {
             hop.properties.get("replayed_from").map(|p| &p.value),
             Some(&PropValue::Str("earlier".into()))
         );
-        let listed = runs::runs(&handle, None).unwrap();
+        let listed = runs::runs(&handle, &Default::default()).unwrap();
         assert!(
             listed.contains(
                 "3 call(s), 2 replayed · m · tokens in 30 out 6 cache read 0 write 0, \

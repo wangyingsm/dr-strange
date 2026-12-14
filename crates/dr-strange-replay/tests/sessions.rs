@@ -1,5 +1,5 @@
-//! Declared runs read as units by `compare`'s `session=`, and how much
-//! message text `diverge` quotes.
+//! Declared runs read as units: `runs --session`, `compare`'s `session=`,
+//! and how much message text each quotes.
 
 use dr_strange_core::Database;
 use dr_strange_replay::canon::CallIds;
@@ -9,7 +9,7 @@ use dr_strange_replay::live::{Call, Format, Recorder, Served, append};
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::openai;
 use dr_strange_replay::rev::Stamper;
-use dr_strange_replay::runs::runs;
+use dr_strange_replay::runs::{Listing, runs};
 use dr_strange_replay::sig::Signatures;
 use serde_json::json;
 
@@ -99,6 +99,61 @@ fn executions() -> (Database, Vec<String>) {
     (db, vec![a1, a2, a3, a4, b1, b2, b3])
 }
 
+fn listing(db: &Database, ask: &Listing<'_>) -> String {
+    runs(&RunsPlane::named(PLANE).open(db).unwrap(), ask).unwrap()
+}
+
+#[test]
+fn a_session_lists_its_own_runs_and_no_other() {
+    let (db, keys) = executions();
+    let out = listing(
+        &db,
+        &Listing {
+            session: Some("exec-a"),
+            ..Listing::default()
+        },
+    );
+    assert!(
+        out.starts_with("`pipe_runs` · `exec-a`: 4 run(s) of 4 task(s)\n"),
+        "{out}"
+    );
+    for key in &keys[..4] {
+        assert!(out.contains(key.as_str()), "{key}: {out}");
+    }
+    for key in &keys[4..] {
+        assert!(!out.contains(key.as_str()), "{key}: {out}");
+    }
+    let prefix = listing(
+        &db,
+        &Listing {
+            session: Some("exec"),
+            limit: Some(2),
+            ..Listing::default()
+        },
+    );
+    assert!(
+        prefix.starts_with(
+            "`pipe_runs` · 2 declared name(s) beginning `exec`: 7 run(s) of 4 task(s)\n"
+        ),
+        "{prefix}"
+    );
+    assert!(
+        prefix.contains("… 2 more task(s): raise the limit"),
+        "{prefix}"
+    );
+    let none = listing(
+        &db,
+        &Listing {
+            session: Some("nope"),
+            ..Listing::default()
+        },
+    );
+    assert!(
+        none.contains("no declared name is or begins `nope`"),
+        "{none}"
+    );
+}
+
 #[test]
 fn diverge_quotes_a_block_cut_short_whole_or_not_at_all() {
     let (db, _) = executions();
@@ -116,7 +171,7 @@ fn with_the_text_withheld_no_character_of_a_message_appears() {
     let (db, _) = executions();
     let plane = RunsPlane::named(PLANE).open(&db).unwrap();
     let said = ["table", "alpha", "beta", "delta", "quarter", "its own"];
-    let task = runs(&plane, None)
+    let task = runs(&plane, &Listing::default())
         .unwrap()
         .lines()
         .find(|l| l.starts_with("task:") && l.contains(" · 2 run(s)"))

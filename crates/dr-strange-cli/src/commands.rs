@@ -4823,16 +4823,17 @@ pub fn replay_import(
     Ok(())
 }
 
-/// The runs in `plane` (a code plane or its runs plane), task by task.
+/// The runs in `plane` (a code plane or its runs plane) that `listing`
+/// keeps, listed as it says.
 #[cfg(feature = "replay")]
 pub fn replay_runs(
     db: &Database,
     plane: &str,
-    task: Option<&str>,
+    listing: dr_strange_replay::runs::Listing<'_>,
     out: &mut dyn Write,
 ) -> Result<()> {
     let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
-    out.write_all(dr_strange_replay::runs::runs(&plane, task)?.as_bytes())?;
+    out.write_all(dr_strange_replay::runs::runs(&plane, &listing)?.as_bytes())?;
     Ok(())
 }
 
@@ -5687,7 +5688,7 @@ mod tests {
         assert!(dry.contains("no run named `nope`"), "{dry}");
         let done = cap(|o| replay_forget(&db, "code", &names[..1], true, o));
         assert!(done.starts_with("forgot 1 run(s)"), "{done}");
-        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), o));
         assert!(listed.contains("2 run(s)"), "{listed}");
     }
 
@@ -5728,7 +5729,7 @@ mod tests {
         );
         stamp.apply = true;
         cap(|o| replay_stamp(&db, &stamp, o));
-        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), o));
         assert!(listed.contains("@ cafe1234 (by hand)"), "{listed}");
         stamp.rev = Some("main");
         let err = replay_stamp(&db, &stamp, &mut Vec::new()).unwrap_err();
@@ -5775,7 +5776,7 @@ mod tests {
             again.starts_with("0 run(s) added, 3 already present: 0 node(s), 0 edge(s)"),
             "{again}"
         );
-        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), o));
         assert!(
             listed.starts_with("`code_runs`: 3 run(s) of 1 task(s)"),
             "{listed}"
@@ -5788,7 +5789,7 @@ mod tests {
     #[cfg(feature = "replay")]
     fn replay_runs_on_a_plane_with_none_says_how_to_import() {
         let db = Database::in_memory().unwrap();
-        let err = replay_runs(&db, "code", None, &mut Vec::new()).unwrap_err();
+        let err = replay_runs(&db, "code", Default::default(), &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("drsg replay import"), "{err}");
     }
 

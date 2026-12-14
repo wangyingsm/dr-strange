@@ -1577,7 +1577,17 @@ struct RunsReq {
     /// Only tasks whose text or key contains this.
     #[serde(default)]
     task: Option<String>,
+    /// Only the runs of this declared name (`/run/<name>`), or of every
+    /// declared name it begins.
+    #[serde(default)]
+    session: Option<String>,
+    /// At most this many tasks; 50 unless given.
+    #[serde(default)]
+    limit: Option<usize>,
 }
+
+/// What `runs` lists through MCP unless asked for more.
+const RUNS_LIMIT: usize = 50;
 
 /// `compare`'s request: which runs plane, the two sides, and optionally a task.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -2521,11 +2531,14 @@ fn deployed_logic(db: &Database, req: DeployedReq) -> AnyResult<Value> {
 
 /// `runs`: a runs plane, task by task.
 fn runs_logic(db: &Database, req: RunsReq) -> AnyResult<Value> {
+    use dr_strange_replay::runs::{Listing, runs};
     let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
-    Ok(Value::String(dr_strange_replay::runs::runs(
-        &plane,
-        req.task.as_deref(),
-    )?))
+    let listing = Listing {
+        task: req.task.as_deref(),
+        session: req.session.as_deref(),
+        limit: Some(req.limit.unwrap_or(RUNS_LIMIT)),
+    };
+    Ok(Value::String(runs(&plane, &listing)?))
 }
 
 /// `diverge`: where one task's runs split.
@@ -4156,7 +4169,9 @@ impl DrStrange {
         run is a task the model answers the same way each time, as many as \
         runs is one where no two runs agreed. Each run lists its source, start, \
         calls, model and tokens. `task` narrows to tasks whose text or key \
-        contains it; `diverge` on a task key shows where its runs split.")]
+        contains it; `session` to the runs of one declared name (a harness's \
+        `/run/<name>`) or every name it begins. `limit` caps the tasks listed \
+        (50 unless given). `diverge` on a task key shows where its runs split.")]
     async fn runs(
         &self,
         Parameters(req): Parameters<RunsReq>,
@@ -6630,8 +6645,18 @@ mod runs_tests {
         )
         .unwrap();
         assert!(
-            out.contains("0 task(s) matching `nothing like it`"),
+            out.contains("tasks matching `nothing like it`: 0 run(s) of 0 task(s)"),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn a_limit_reaches_the_listing() {
+        let db = imported();
+        let capped = answer(&db, jval!({"plane": "repo", "limit": 0})).unwrap();
+        assert!(
+            capped.contains("… 1 more task(s): raise the limit"),
+            "{capped}"
         );
     }
 
