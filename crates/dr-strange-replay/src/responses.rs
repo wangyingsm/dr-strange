@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::canon::{Block, CallIds, Message, Role, sorted_json};
 use crate::error::{Error, Result};
+use crate::media::result_parts;
 use crate::noise::Noise;
 use crate::wire::{Params, Request, Response, Usage};
 
@@ -189,27 +190,16 @@ fn part(item: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Part> {
             Part::Assistant(vec![call(item, ids, &input, noise)?])
         }
         "function_call_output" | "custom_tool_call_output" => {
-            let answer = match item.get("output").unwrap_or(&Value::Null) {
-                Value::String(t) => noise.clean(t).unwrap_or_default(),
-                Value::Array(parts) => parts
-                    .iter()
-                    .filter_map(|p| match p.get("text").and_then(Value::as_str) {
-                        Some(t) => noise.clean(t),
-                        None => Some(sorted_json(p)),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                Value::Null => String::new(),
-                other => sorted_json(other),
+            let (answer, media) = match item.get("output").unwrap_or(&Value::Null) {
+                Value::String(t) => (noise.clean(t).unwrap_or_default(), Vec::new()),
+                Value::Array(parts) => result_parts(parts, noise, Clone::clone),
+                Value::Null => (String::new(), Vec::new()),
+                other => (sorted_json(other), Vec::new()),
             };
+            let result = Block::tool_result(ids, str_of(item, "call_id")?, false, &answer);
             Part::Alone(Message {
                 role: Role::Tool,
-                blocks: vec![Block::tool_result(
-                    ids,
-                    str_of(item, "call_id")?,
-                    false,
-                    &answer,
-                )],
+                blocks: vec![result.carrying(media)],
             })
         }
         "reasoning" | "configuration_update" => Part::Dropped,
@@ -433,9 +423,7 @@ mod tests {
             {"role": "assistant", "content": [{"type": "refusal", "refusal": "no"}]}
         ], "tools": [{"type": "function", "name": "b"}, {"type": "function", "name": "a"}]}));
         assert!(r.tools[0].contains("\"a\""));
-        assert!(
-            matches!(&r.messages[0].blocks[1], Block::Other { kind, .. } if kind == "input_image")
-        );
+        assert!(matches!(&r.messages[0].blocks[1], Block::Media(m) if m.kind == "input_image"));
         assert_eq!(
             r.messages.len(),
             2,

@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::canon::{Block, CallIds, Message, Role, sorted_json};
 use crate::error::{Error, Result};
+use crate::media::result_parts;
 use crate::noise::Noise;
 use crate::wire::{Params, Request, Response, Usage};
 
@@ -107,21 +108,14 @@ fn message(m: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Message> {
     let text = m.get("content").unwrap_or(&Value::Null);
     if role == Role::Tool {
         let call = str_of(m, "tool_call_id")?;
-        let answer = match text {
-            Value::Array(parts) => parts
-                .iter()
-                .filter_map(|p| match p.get("text").and_then(Value::as_str) {
-                    Some(t) => noise.clean(t),
-                    None => Some(sorted_json(p)),
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            Value::String(t) => noise.clean(t).unwrap_or_default(),
-            _ => String::new(),
+        let (answer, media) = match text {
+            Value::Array(parts) => result_parts(parts, noise, Clone::clone),
+            Value::String(t) => (noise.clean(t).unwrap_or_default(), Vec::new()),
+            _ => (String::new(), Vec::new()),
         };
         return Ok(Message {
             role,
-            blocks: vec![Block::tool_result(ids, call, false, &answer)],
+            blocks: vec![Block::tool_result(ids, call, false, &answer).carrying(media)],
         });
     }
     let mut blocks = content(text, noise)?;
@@ -269,7 +263,8 @@ mod tests {
             [Block::ToolResult {
                 call: call.clone(),
                 error: false,
-                content: "3".into()
+                content: "3".into(),
+                media: Vec::new(),
             }]
         );
     }
@@ -318,9 +313,7 @@ mod tests {
             {"type": "function", "function": {"name": "a"}}
         ]}));
         assert!(a.tools[0].contains("\"a\""));
-        assert!(
-            matches!(&a.messages[0].blocks[1], Block::Other { kind, .. } if kind == "image_url")
-        );
+        assert!(matches!(&a.messages[0].blocks[1], Block::Media(m) if m.kind == "image_url"));
     }
 
     #[test]

@@ -15,7 +15,16 @@ export function runsPlaneOf(plane) {
   return plane.endsWith('_runs') ? plane : `${plane}_runs`
 }
 
-/** A message's content blocks as one line: text, `tool(input)` or `→ result`. */
+/** A media block as `[type size]` or `[type link]`, never its bytes. */
+export function mediaLabel(b) {
+  const what = b?.mime ?? b?.kind ?? 'media'
+  if (b?.link) return `[${what} ${b.link}]`
+  const n = b?.bytes ?? 0
+  const size = n < 1024 ? `${n} B` : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`
+  return `[${what} ${size}]`
+}
+
+/** A message's content blocks as one line: text, `tool(input)`, `→ result` or `[media]`. */
 export function preview(content, max = 160) {
   let blocks
   try {
@@ -27,8 +36,10 @@ export function preview(content, max = 160) {
     if (b?.type === 'tool_use') return `${b.name}(${JSON.stringify(b.input ?? {})})`
     if (b?.type === 'tool_result') {
       const body = typeof b.content === 'string' ? b.content : JSON.stringify(b.content)
-      return `${b.error ? '✗' : '→'} ${body}`
+      const media = (b.media ?? []).map((m) => ` ${mediaLabel(m)}`).join('')
+      return `${b.error ? '✗' : '→'} ${body}${media}`
     }
+    if (b?.type === 'media') return mediaLabel(b)
     return b?.text ?? ''
   })
   const line = parts.join(' · ').replace(/\s+/g, ' ').trim()

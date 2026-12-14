@@ -30,6 +30,7 @@ use crate::claude_code::task_of;
 use crate::error::Result;
 use crate::fold::{self, NEXT, RunsPlane};
 use crate::live::{Format, run_name};
+use crate::media::Media;
 use crate::runs::{self, headline};
 use crate::wire::{Params, Request};
 
@@ -424,7 +425,7 @@ fn gist(content: &str) -> String {
                 b.get("name").and_then(Value::as_str).unwrap_or_default()
             ),
             Some("tool_result") => "result".to_string(),
-            _ => "…".to_string(),
+            _ => Media::stored(b).map_or_else(|| "…".to_string(), |m| m.label()),
         })
         .collect::<Vec<_>>()
         .join(" · ")
