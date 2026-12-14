@@ -33,6 +33,7 @@ pub mod responses;
 pub mod rev;
 pub mod runs;
 pub mod shim;
+pub mod show;
 pub mod sig;
 pub mod sse;
 pub mod stamp;

@@ -1059,6 +1059,19 @@ enum ReplayCmd {
         #[arg(long)]
         no_text: bool,
     },
+    /// One run's messages whole, or one of them.
+    Show {
+        /// A run key from `replay runs`.
+        run: String,
+        /// Only message `n`, counted from 1 as `replay diverge` counts them.
+        #[arg(long)]
+        step: Option<usize>,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+    },
     /// Two sets of runs against each other: each check's pass rate, the
     /// step-signature trajectories, and calls and tokens, each with a test of
     /// whether the difference is decided.
@@ -2475,7 +2488,7 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
     }
 }
 
-/// The verbs that read recorded runs one by one: `runs`, `diverge`.
+/// The verbs that read recorded runs one by one: `runs`, `diverge`, `show`.
 #[cfg(feature = "replay")]
 fn run_replay_read(
     cmd: ReplayCmd,
@@ -2518,6 +2531,7 @@ fn run_replay_read(
             };
             commands::replay_diverge(db, &plane, &task, quote, out)
         }
+        ReplayCmd::Show { run, step, plane } => commands::replay_show(db, &plane, &run, step, out),
         _ => unreachable!("only the reading verbs are dispatched here"),
     }
 }
@@ -2546,7 +2560,7 @@ fn run_replay(
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }
-        cmd @ (ReplayCmd::Runs { .. } | ReplayCmd::Diverge { .. }) => {
+        cmd @ (ReplayCmd::Runs { .. } | ReplayCmd::Diverge { .. } | ReplayCmd::Show { .. }) => {
             run_replay_read(cmd, &commands::open(db_path, cfg)?, out)
         }
         ReplayCmd::Compare { a, vs, task, plane } => {
@@ -3850,6 +3864,10 @@ mod tests {
                     "5",
                 ],
                 |c| matches!(c, Command::Replay(ReplayCmd::Runs { session: Some(s), summary: true, limit: Some(5), .. }) if s == "exec"),
+            ),
+            (
+                vec!["replay", "show", "run:proxy:exec", "--step", "2"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Show { run, step: Some(2), .. }) if run == "run:proxy:exec"),
             ),
         ]);
         assert!(

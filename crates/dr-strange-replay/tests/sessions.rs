@@ -1,4 +1,4 @@
-//! Declared runs read as units: `runs --session` and its summary,
+//! Declared runs read as units: `runs --session`, its summary, `show`,
 //! and how much message text each quotes.
 
 use dr_strange_core::Database;
@@ -10,6 +10,7 @@ use dr_strange_replay::noise::Noise;
 use dr_strange_replay::openai;
 use dr_strange_replay::rev::Stamper;
 use dr_strange_replay::runs::{Listing, runs};
+use dr_strange_replay::show::show;
 use dr_strange_replay::sig::Signatures;
 use serde_json::json;
 
@@ -253,6 +254,28 @@ fn with_the_text_withheld_no_character_of_a_message_appears() {
             assert!(!out.contains(word), "`{word}` in {out}");
         }
     }
+}
+
+#[test]
+fn show_prints_a_run_whole_or_one_message_of_it() {
+    let (db, keys) = executions();
+    let plane = RunsPlane::named(PLANE).open(&db).unwrap();
+    let out = show(&plane, &keys[2], None).unwrap();
+    assert!(out.contains("  session `exec-a`\n"), "{out}");
+    assert!(out.contains("message 1 · user: \"third table?\""), "{out}");
+    assert!(
+        out.contains(&format!("message 2 · assistant: \"{LONG}\"")),
+        "{out}"
+    );
+    let one = show(&plane, &keys[2], Some(2)).unwrap();
+    assert!(one.contains(LONG) && !one.contains("message 1 ·"), "{one}");
+    let past = show(&plane, &keys[2], Some(3)).unwrap();
+    assert!(
+        past.contains("no message 3: this run has messages 1 to 2"),
+        "{past}"
+    );
+    let none = show(&plane, "run:none", None).unwrap();
+    assert!(none.contains("no run is keyed `run:none`"), "{none}");
 }
 
 #[test]

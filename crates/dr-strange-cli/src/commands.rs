@@ -4862,6 +4862,20 @@ pub fn replay_diverge(
     Ok(())
 }
 
+/// One run of `plane` (a code plane or its runs plane) whole, or its message `step`.
+#[cfg(feature = "replay")]
+pub fn replay_show(
+    db: &Database,
+    plane: &str,
+    run: &str,
+    step: Option<usize>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    out.write_all(dr_strange_replay::show::show(&plane, run, step)?.as_bytes())?;
+    Ok(())
+}
+
 /// The two sides `replay compare` sets against each other, as selectors.
 #[cfg(feature = "replay")]
 #[derive(Debug, Clone, Copy)]
@@ -5806,6 +5820,8 @@ mod tests {
             .is_err(),
             "a selector without `=` is refused"
         );
+        let shown = cap(|o| replay_show(&db, "code", "run:none", None, o));
+        assert!(shown.contains("no run is keyed `run:none`"), "{shown}");
     }
 
     #[test]

@@ -872,6 +872,7 @@ planed!(
     Rebuild,
     RunsReq,
     SearchReq,
+    ShowReq,
     SnippetReq,
     StampReq,
     SymbolReq,
@@ -1597,6 +1598,20 @@ struct RunsReq {
 
 /// What `runs` lists through MCP unless asked for more.
 const RUNS_LIMIT: usize = 50;
+
+/// `show`'s request: which runs plane, which run, and optionally one message.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct ShowReq {
+    /// The code plane, or the runs plane beside it — naming `myrepo` reads
+    /// `myrepo_runs`.
+    #[serde(default = "default_plane")]
+    plane: String,
+    /// A run key from `runs`.
+    run: String,
+    /// Only message `n`, counted from 1 as `diverge` counts them.
+    #[serde(default)]
+    step: Option<usize>,
+}
 
 /// `compare`'s request: which runs plane, the two sides, and optionally a task.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -2572,6 +2587,14 @@ fn diverge_logic(db: &Database, req: DivergeReq) -> AnyResult<Value> {
     };
     Ok(Value::String(dr_strange_replay::diverge::diverge(
         &plane, &req.task, quote,
+    )?))
+}
+
+/// `show`: one run whole, or one of its messages.
+fn show_logic(db: &Database, req: ShowReq) -> AnyResult<Value> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(&req.plane).open(db)?;
+    Ok(Value::String(dr_strange_replay::show::show(
+        &plane, &req.run, req.step,
     )?))
 }
 
@@ -4219,6 +4242,18 @@ impl DrStrange {
         Parameters(req): Parameters<DivergeReq>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.run_in("diverge", req, diverge_logic).await
+    }
+
+    #[tool(description = "One recorded run read whole: its task, environment \
+        (tools and the size of the system prompt) and every message with its \
+        text, tool calls and tool results in full. `run` is a run key from \
+        `runs`; `step` shows only message `n`, counted from 1 as \
+        `diverge` counts them.")]
+    async fn show(
+        &self,
+        Parameters(req): Parameters<ShowReq>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_in("show", req, show_logic).await
     }
 
     #[tool(description = "Two sets of recorded runs against each other, to tell \
@@ -6688,12 +6723,25 @@ mod runs_tests {
     }
 
     #[test]
-    fn diverge_quotes_as_it_is_asked() {
+    fn show_answers_through_its_tool() {
         let db = imported();
         let text = |v: Value| match v {
             Value::String(out) => out,
             other => panic!("{other:?}"),
         };
+        let run = db
+            .plane("repo_runs")
+            .unwrap()
+            .query()
+            .scan_label("Run")
+            .nodes()
+            .unwrap()[0]
+            .external_key
+            .clone()
+            .unwrap();
+        let req = jval!({"plane": "repo", "run": run, "step": 1});
+        let out = text(show_logic(&db, from_value(req).unwrap()).unwrap());
+        assert!(out.contains("message 1 · user"), "{out}");
         let full = jval!({"plane": "repo", "task": "data", "full": true});
         let whole = text(diverge_logic(&db, from_value(full).unwrap()).unwrap());
         let bare = jval!({"plane": "repo", "task": "data", "no_text": true});
