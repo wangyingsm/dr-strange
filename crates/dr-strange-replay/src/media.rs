@@ -131,6 +131,25 @@ impl Media {
         }
         out
     }
+
+    /// As one part of an MCP tool result: an image, a sound, an embedded blob, or a link.
+    pub fn to_mcp(&self) -> Value {
+        let mime = self.mime.as_deref().unwrap_or("application/octet-stream");
+        match &self.source {
+            Source::Inline(data) if mime.starts_with("image/") => {
+                json!({"type": "image", "data": data, "mimeType": mime})
+            }
+            Source::Inline(data) if mime.starts_with("audio/") => {
+                json!({"type": "audio", "data": data, "mimeType": mime})
+            }
+            Source::Inline(data) => json!({"type": "resource", "resource": {
+                "uri": format!("media:{}", self.sha().unwrap_or_default()),
+                "mimeType": mime, "blob": data}}),
+            Source::Link(link) => {
+                json!({"type": "resource_link", "uri": link, "name": link, "mimeType": mime})
+            }
+        }
+    }
 }
 
 /// A tool result's parts: the text parts joined, media kept apart, and any
@@ -420,6 +439,26 @@ mod tests {
         assert_eq!(Media::stored(&legacy).unwrap().source, m.source);
         assert_eq!(Media::stored(&json!({"type": "text", "text": "a"})), None);
         assert_eq!(Media::stored(&json!({"type": "media", "kind": "x"})), None);
+    }
+
+    #[test]
+    fn as_an_mcp_part_an_image_and_a_sound_stay_what_they_are() {
+        let of = |mime: &str| {
+            Media::of("image", &json!({"data": DATA, "mimeType": mime}))
+                .unwrap()
+                .to_mcp()
+        };
+        assert_eq!(of("image/png")["type"], "image");
+        assert_eq!(of("audio/wav")["type"], "audio");
+        let pdf = of("application/pdf");
+        assert_eq!(
+            (pdf["type"].as_str(), pdf["resource"]["blob"].as_str()),
+            (Some("resource"), Some(DATA))
+        );
+        let link = Media::of("input_image", &json!({"file_id": "f"}))
+            .unwrap()
+            .to_mcp();
+        assert_eq!(link["type"], "resource_link");
     }
 
     #[test]

@@ -23,6 +23,7 @@ use crate::error::Result;
 use crate::fold::{NEXT, RunsPlane, open_or_create, props, s};
 use crate::live::run_name;
 use crate::lookup::Pin;
+use crate::media::Media;
 
 /// The edge from an answer to a tool result it called for.
 pub const CALLED: &str = "CALLED";
@@ -181,7 +182,7 @@ fn recorded(
 }
 
 /// The `tool_result` the next message on a run's path gave the answer's
-/// matching `tool_use`, as an MCP result of one text part.
+/// matching `tool_use`, as an MCP result: its text, then each picture, sound or file it carried.
 fn derived(
     handle: &PlaneHandle<'_>,
     answer: &NodeRecord,
@@ -219,10 +220,22 @@ fn derived(
             b["type"] == "tool_result" && b["call"].as_str().is_some_and(|c| calls.contains(&c))
         });
         if let Some(b) = answered {
-            let content = b["content"].as_str().unwrap_or_default();
+            let said = b["content"].as_str().unwrap_or_default();
             let error = b["error"].as_bool().unwrap_or(false);
+            let media: Vec<Value> = b["media"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Media::stored)
+                .map(|m| m.to_mcp())
+                .collect();
+            let mut content = Vec::new();
+            if !said.is_empty() || media.is_empty() {
+                content.push(json!({"type": "text", "text": said}));
+            }
+            content.extend(media);
             return Ok(Some(ToolHit {
-                result: json!({"content": [{"type": "text", "text": content}], "isError": error}),
+                result: json!({"content": content, "isError": error}),
                 run: run_name(&text(&edge.properties, "run")),
                 derived: true,
             }));
@@ -371,6 +384,11 @@ mod tests {
 
     /// A run that asked for `read` and was told `told`; returns the asking answer's key.
     fn run_told(db: &Database, name: &str, told: &str) -> String {
+        run_shown(db, name, &json!(told))
+    }
+
+    /// A run that asked for `read` and was answered with the content `told`.
+    fn run_shown(db: &Database, name: &str, told: &Value) -> String {
         let first = json!([{"role": "user", "content": "read a"}]);
         let answer = append_call(db, name, first, asked());
         let convo = json!([{"role": "user", "content": "read a"}, asked(),
@@ -390,6 +408,43 @@ mod tests {
             tool: "read",
             args,
         }
+    }
+
+    #[test]
+    fn a_derived_result_serves_the_pictures_it_carried_as_pictures() {
+        let db = Database::in_memory().unwrap();
+        let told = json!([{"type": "text", "text": "the screen"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]);
+        let answer = run_shown(&db, "one", &told);
+        let at = At {
+            answer: &answer,
+            run: None,
+            pin: None,
+        };
+        let args = json!({"path": "a"});
+        let hit = lookup(&db, &RunsPlane::of("agent"), at, read(&args))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            hit.result["content"],
+            json!([{"type": "text", "text": "the screen"},
+                {"type": "image", "data": "AAAA", "mimeType": "image/png"}])
+        );
+        let only =
+            json!([{"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}}]);
+        let answer = run_shown(&db, "two", &only);
+        let at = At {
+            answer: &answer,
+            run: Some("two"),
+            pin: None,
+        };
+        let hit = lookup(&db, &RunsPlane::of("agent"), at, read(&args))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            hit.result["content"][0]["type"], "image",
+            "no empty text precedes it"
+        );
     }
 
     #[test]
