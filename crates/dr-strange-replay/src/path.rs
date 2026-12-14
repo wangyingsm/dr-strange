@@ -6,6 +6,7 @@ use dr_strange_core::{Dir, EdgeId, NodeId, NodeRecord, PlaneHandle, PropValue};
 
 use crate::error::Result;
 use crate::fold::{NEXT, OF};
+use crate::wire::Params;
 
 /// One run's path: the task, the environment, then every message.
 pub(crate) struct Path {
@@ -34,6 +35,20 @@ pub(crate) fn replayed(plane: &PlaneHandle<'_>, run: &NodeRecord, path: &Path) -
         }
     }
     Ok(false)
+}
+
+/// The request parameters each answer on `path` was recorded under, where they were kept.
+pub(crate) fn params(plane: &PlaneHandle<'_>, path: &Path) -> Result<Vec<Params>> {
+    let mut out = Vec::new();
+    for hop in &path.hops {
+        if let Some(edge) = plane.edge(*hop)?
+            && let Some(PropValue::Str(json)) = edge.properties.get("params").map(|p| &p.value)
+            && let Some(kept) = Params::from_json(json)
+        {
+            out.push(kept);
+        }
+    }
+    Ok(out)
 }
 
 /// Rebuilds paths, reading each node's outgoing `NEXT` edges once.

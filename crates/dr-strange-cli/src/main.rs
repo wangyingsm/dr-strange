@@ -1020,12 +1020,71 @@ enum ReplayCmd {
         /// Only tasks whose text or key contains this.
         #[arg(long)]
         task: Option<String>,
+        /// Only the runs of this declared name (`/run/<name>`), or of every
+        /// declared name it begins.
+        #[arg(long)]
+        session: Option<String>,
+        /// Only the runs this selector keeps, written as a side of
+        /// `replay compare` is (`model=…`, `@thinking.type=disabled`, …).
+        #[arg(long)]
+        select: Option<String>,
+        /// At most this many tasks, or declared names with `--summary`.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// One line per declared name: conversations, calls live and served,
+        /// models, tokens, first and last start, and where served answers came from.
+        #[arg(long)]
+        summary: bool,
+        /// No message text: task keys and sizes only.
+        #[arg(long)]
+        no_text: bool,
     },
     /// Where one task's runs split, and what each branch said there. A split
     /// at the environment names the tools whose definitions differ.
     Diverge {
         /// A task key from `replay runs`, or text the task contains.
         task: String,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+        /// Characters of each block shown (default 80).
+        #[arg(long, conflicts_with_all = ["full", "no_text"])]
+        chars: Option<usize>,
+        /// Each block whole.
+        #[arg(long, conflicts_with = "no_text")]
+        full: bool,
+        /// No message text: roles, block kinds, sizes and node keys only.
+        #[arg(long)]
+        no_text: bool,
+    },
+    /// One run's messages whole, or one of them.
+    Show {
+        /// A run key from `replay runs`.
+        run: String,
+        /// Only message `n`, counted from 1 as `replay diverge` counts them.
+        #[arg(long)]
+        step: Option<usize>,
+        /// The code plane, or the runs plane beside it. Defaults to `startup`,
+        /// which is empty on a normal install — name the plane this tree was
+        /// digested into.
+        #[arg(long, default_value = "startup")]
+        plane: String,
+    },
+    /// Two executions task by task: how many conversations end the same, and
+    /// which end differently, with both run keys and where they part.
+    Diff {
+        /// Side A: a declared name, or a prefix of several.
+        a: String,
+        /// Side B, written as side A is.
+        b: String,
+        /// List the tasks only one side asked, not just count them.
+        #[arg(long)]
+        unmatched: bool,
+        /// No message text: task keys and run keys only.
+        #[arg(long)]
+        no_text: bool,
         /// The code plane, or the runs plane beside it. Defaults to `startup`,
         /// which is empty on a normal install — name the plane this tree was
         /// digested into.
@@ -2448,6 +2507,69 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
     }
 }
 
+/// The verbs that read recorded runs one by one: `runs`, `diverge`, `show`, `diff`.
+#[cfg(feature = "replay")]
+fn run_replay_read(
+    cmd: ReplayCmd,
+    db: &dr_strange_core::Database,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match cmd {
+        ReplayCmd::Runs {
+            plane,
+            task,
+            session,
+            select,
+            limit,
+            summary,
+            no_text,
+        } => {
+            let listing = dr_strange_replay::runs::Listing {
+                task: task.as_deref(),
+                session: session.as_deref(),
+                select: None,
+                limit,
+                summary,
+                withheld: no_text,
+            };
+            commands::replay_runs(db, &plane, listing, select.as_deref(), out)
+        }
+        ReplayCmd::Diverge {
+            task,
+            plane,
+            chars,
+            full,
+            no_text,
+        } => {
+            use dr_strange_replay::diverge::Quote;
+            let quote = match (chars, full, no_text) {
+                (_, _, true) => Quote::Withheld,
+                (_, true, _) => Quote::Whole,
+                (Some(n), _, _) => Quote::Cut(n),
+                _ => Quote::default(),
+            };
+            commands::replay_diverge(db, &plane, &task, quote, out)
+        }
+        ReplayCmd::Show { run, step, plane } => commands::replay_show(db, &plane, &run, step, out),
+        ReplayCmd::Diff {
+            a,
+            b,
+            unmatched,
+            no_text,
+            plane,
+        } => {
+            let sides = dr_strange_replay::diff::Sides {
+                a: &a,
+                b: &b,
+                unmatched,
+                withheld: no_text,
+            };
+            commands::replay_diff(db, &plane, &sides, out)
+        }
+        _ => unreachable!("only the reading verbs are dispatched here"),
+    }
+}
+
 /// Recorded agent runs.
 #[cfg(feature = "replay")]
 fn run_replay(
@@ -2472,12 +2594,10 @@ fn run_replay(
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }
-        ReplayCmd::Runs { plane, task } => {
-            commands::replay_runs(&commands::open(db_path, cfg)?, &plane, task.as_deref(), out)
-        }
-        ReplayCmd::Diverge { task, plane } => {
-            commands::replay_diverge(&commands::open(db_path, cfg)?, &plane, &task, out)
-        }
+        cmd @ (ReplayCmd::Runs { .. }
+        | ReplayCmd::Diverge { .. }
+        | ReplayCmd::Show { .. }
+        | ReplayCmd::Diff { .. }) => run_replay_read(cmd, &commands::open(db_path, cfg)?, out),
         ReplayCmd::Compare { a, vs, task, plane } => {
             let db = commands::open(db_path, cfg)?;
             let sides = commands::Sides { a: &a, vs: &vs };
@@ -3765,7 +3885,34 @@ mod tests {
                 vec!["replay", "diverge", "task:ab", "--plane", "repo"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
             ),
+            (vec!["replay", "diverge", "task:ab", "--full"], |c| {
+                matches!(c, Command::Replay(ReplayCmd::Diverge { full: true, .. }))
+            }),
+            (
+                vec![
+                    "replay",
+                    "runs",
+                    "--session",
+                    "exec",
+                    "--summary",
+                    "--limit",
+                    "5",
+                ],
+                |c| matches!(c, Command::Replay(ReplayCmd::Runs { session: Some(s), summary: true, limit: Some(5), .. }) if s == "exec"),
+            ),
+            (
+                vec!["replay", "show", "run:proxy:exec", "--step", "2"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Show { run, step: Some(2), .. }) if run == "run:proxy:exec"),
+            ),
+            (
+                vec!["replay", "diff", "exec-a", "exec-b", "--no-text"],
+                |c| matches!(c, Command::Replay(ReplayCmd::Diff { a, b, no_text: true, .. }) if a == "exec-a" && b == "exec-b"),
+            ),
         ]);
+        assert!(
+            Cli::try_parse_from(["drsg", "replay", "diverge", "t", "--full", "--no-text"]).is_err(),
+            "a block cannot be whole and withheld"
+        );
     }
 
     /// The defaults a reader relies on without typing them. Each of these is a

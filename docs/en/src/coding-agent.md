@@ -173,6 +173,8 @@ names when the plane records none of its own):
 | `deployed` | what commit a running thing was built from, and what runs a commit — the manifests' ops plane joined to the history beside it |
 | `runs` | the agent runs recorded against this repository, task by task — how many, in how many environments, reaching how many distinct endings |
 | `diverge` | where one task's runs split, and what each branch said there |
+| `diff` | two executions of a pipeline conversation by conversation — which end the same, which do not, and where they part |
+| `show` | one recorded run read whole, or one of its messages |
 | `compare` | two sets of runs against each other — pass rate per check, the trajectories each took, calls and tokens — with whether each difference is decided |
 | `affected` | the tests a change reaches — the uncommitted working tree, or `<rev>..HEAD` — so a run is scoped to the change rather than the suite; says that it is a lower bound, and `--safe` trades the saving back for certainty |
 | `wire` | what serves an HTTP path and what asks for it, matched across every language in the plane — and across the planes it attaches |

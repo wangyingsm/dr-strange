@@ -513,8 +513,8 @@ pub(crate) fn run_name(key: &str) -> String {
     }
 }
 
-/// A name without its `~n` suffix.
-fn base(name: &str) -> &str {
+/// A name without its `~n` suffix: the name a harness declared.
+pub(crate) fn base(name: &str) -> &str {
     name.rsplit_once('~')
         .filter(|(_, n)| n.parse::<u32>().is_ok())
         .map_or(name, |(b, _)| b)
@@ -827,7 +827,7 @@ mod tests {
             hop.properties.get("replayed_from").map(|p| &p.value),
             Some(&PropValue::Str("earlier".into()))
         );
-        let listed = runs::runs(&handle, None).unwrap();
+        let listed = runs::runs(&handle, &Default::default()).unwrap();
         assert!(
             listed.contains(
                 "3 call(s), 2 replayed · m · tokens in 30 out 6 cache read 0 write 0, \

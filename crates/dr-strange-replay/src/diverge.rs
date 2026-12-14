@@ -5,7 +5,8 @@
 //! where they differ each branch is named with the runs that took it and an
 //! excerpt of what was said, then walked on its own. A split at the
 //! environment names the tools whose definitions differ, since that is a
-//! harness change rather than the model's.
+//! harness change rather than the model's. How much of each message is quoted
+//! is the caller's to say ([`Quote`]): cut short, whole, or none at all.
 
 use ahash::AHashMap;
 use dr_strange_core::{NodeId, NodeRecord, PlaneHandle};
@@ -17,17 +18,35 @@ use crate::runs::{headline, text};
 
 /// Runs named in a branch before the rest are only counted.
 const RUNS_NAMED: usize = 3;
-/// Characters of one block shown in an excerpt.
-const BLOCK_CHARS: usize = 80;
+/// Characters of one block shown in an excerpt unless asked otherwise.
+pub const BLOCK_CHARS: usize = 80;
 /// Tasks listed when the one asked for is ambiguous.
 const CANDIDATES: usize = 10;
 
-/// Where the runs of the task `task` names (its key, or text it contains) split.
-pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
+/// How much of a message a listing quotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quote {
+    /// Each block on one line, cut to this many characters.
+    Cut(usize),
+    /// Each block whole.
+    Whole,
+    /// No message text: roles, block kinds, sizes and node keys only.
+    Withheld,
+}
+
+impl Default for Quote {
+    fn default() -> Self {
+        Self::Cut(BLOCK_CHARS)
+    }
+}
+
+/// Where the runs of the task `task` names (its key, or text it contains)
+/// split, each message quoted as `quote` says.
+pub fn diverge(plane: &PlaneHandle<'_>, task: &str, quote: Quote) -> Result<String> {
     let name = plane.name()?;
     let task = match resolve(plane, task)? {
         Resolved::One(node) => node,
-        Resolved::Many(nodes) => return Ok(candidates(&name, task, &nodes, "diverge")),
+        Resolved::Many(nodes) => return Ok(candidates(&name, task, &nodes, "diverge", quote)),
         Resolved::None => {
             return Ok(format!(
                 "`{name}`: no task matches `{task}`\nnext: `runs` lists every task with its key\n"
@@ -39,7 +58,7 @@ pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
     let mut out = format!(
         "`{name}` · {task_key} · {} run(s)\n  {}\n\n",
         paths.len(),
-        headline(&text(&task, "text"))
+        task_line(&text(&task, "text"), quote)
     );
     if paths.len() < 2 {
         out.push_str("one run: nothing to diverge from\n");
@@ -48,6 +67,7 @@ pub fn diverge(plane: &PlaneHandle<'_>, task: &str) -> Result<String> {
             plane,
             out: String::new(),
             nodes: AHashMap::new(),
+            quote,
         };
         walk.split(&paths.iter().collect::<Vec<_>>(), 0, 0)?;
         out.push_str(&walk.out);
@@ -85,13 +105,19 @@ pub(crate) fn resolve(plane: &PlaneHandle<'_>, asked: &str) -> Result<Resolved> 
 }
 
 /// The tasks an ambiguous name matched, and the `verb` to retry with a key.
-pub(crate) fn candidates(name: &str, asked: &str, nodes: &[NodeRecord], verb: &str) -> String {
+pub(crate) fn candidates(
+    name: &str,
+    asked: &str,
+    nodes: &[NodeRecord],
+    verb: &str,
+    quote: Quote,
+) -> String {
     let mut out = format!("`{name}`: {} tasks match `{asked}`\n", nodes.len());
     for node in nodes.iter().take(CANDIDATES) {
         out.push_str(&format!(
             "  {}  {}\n",
             node.external_key.as_deref().unwrap_or_default(),
-            headline(&text(node, "text"))
+            task_line(&text(node, "text"), quote)
         ));
     }
     if nodes.len() > CANDIDATES {
@@ -112,8 +138,13 @@ pub(crate) struct Fork {
     pub branches: Vec<(Vec<usize>, String)>,
 }
 
-/// The first step where `paths` differ; none when every run is the same.
-pub(crate) fn first_fork(plane: &PlaneHandle<'_>, paths: &[&Path]) -> Result<Option<Fork>> {
+/// The first step where `paths` differ, each branch quoted as `quote` says;
+/// none when every run is the same.
+pub(crate) fn first_fork(
+    plane: &PlaneHandle<'_>,
+    paths: &[&Path],
+    quote: Quote,
+) -> Result<Option<Fork>> {
     let mut at = 0;
     loop {
         let branches = branches_at(paths, at);
@@ -125,6 +156,7 @@ pub(crate) fn first_fork(plane: &PlaneHandle<'_>, paths: &[&Path]) -> Result<Opt
                     plane,
                     out: String::new(),
                     nodes: AHashMap::new(),
+                    quote,
                 };
                 let said = walk.said(&branches, at)?;
                 let index = |p: &&Path| paths.iter().position(|q| std::ptr::eq(*q, *p));
@@ -160,6 +192,7 @@ struct Walk<'p, 'db> {
     plane: &'p PlaneHandle<'db>,
     out: String,
     nodes: AHashMap<NodeId, NodeRecord>,
+    quote: Quote,
 }
 
 impl Walk<'_, '_> {
@@ -269,6 +302,7 @@ impl Walk<'_, '_> {
     ) -> Result<String> {
         let system = text(self.node(id)?, "system");
         let mine = &tools[i];
+        let quote = self.quote;
         let mut differ: Vec<(&str, &Value)> = mine
             .iter()
             .filter(|(_, def)| !tools.iter().all(|set| set.iter().any(|(_, d)| d == def)))
@@ -281,7 +315,10 @@ impl Walk<'_, '_> {
         } else {
             let each: Vec<String> = differ
                 .iter()
-                .map(|(name, def)| tool_change(name, def, tools, i))
+                .map(|(name, def)| match quote {
+                    Quote::Withheld => (*name).to_string(),
+                    _ => tool_change(name, def, tools, i),
+                })
                 .collect();
             format!("its own definition of {}", each.join("; "))
         };
@@ -292,16 +329,10 @@ impl Walk<'_, '_> {
         ))
     }
 
-    /// A message: its role, then each block cut short.
+    /// A message: its role, then each block quoted as the walk says.
     fn msg_excerpt(&mut self, id: NodeId) -> Result<String> {
-        let node = self.node(id)?;
-        let role = text(node, "role");
-        let blocks = match serde_json::from_str::<Value>(&text(node, "content")) {
-            Ok(Value::Array(blocks)) => blocks,
-            _ => Vec::new(),
-        };
-        let parts: Vec<String> = blocks.iter().map(block_excerpt).collect();
-        Ok(format!("{role}: {}", parts.join(" · ")))
+        let quote = self.quote;
+        Ok(message(self.node(id)?, quote))
     }
 }
 
@@ -364,11 +395,37 @@ fn first_difference(a: &Value, b: &Value, at: String) -> Option<(String, String)
     }
 }
 
-fn block_excerpt(block: &Value) -> String {
+/// A message node: its role, then each block quoted as `quote` says; with
+/// the text withheld, its key stands in for what it said.
+pub(crate) fn message(node: &NodeRecord, quote: Quote) -> String {
+    let role = text(node, "role");
+    let blocks = match serde_json::from_str::<Value>(&text(node, "content")) {
+        Ok(Value::Array(blocks)) => blocks,
+        _ => Vec::new(),
+    };
+    let parts: Vec<String> = blocks.iter().map(|b| block(b, quote)).collect();
+    let sep = if quote == Quote::Whole { "\n" } else { " · " };
+    match quote {
+        Quote::Withheld => format!(
+            "{role} {}: {}",
+            node.external_key.as_deref().unwrap_or_default(),
+            parts.join(sep)
+        ),
+        _ => format!("{role}: {}", parts.join(sep)),
+    }
+}
+
+/// One content block quoted as `quote` says.
+fn block(block: &Value, quote: Quote) -> String {
     let s = |k: &str| block[k].as_str().unwrap_or_default();
+    let said = |text: &str| match quote {
+        Quote::Withheld => format!("{} char(s)", text.chars().count()),
+        _ => quoted(text, quote),
+    };
     match s("type") {
-        "text" => format!("\"{}\"", cut(s("text"))),
-        "tool_use" => format!("→ {} {}", s("name"), cut(&block["input"].to_string())),
+        "text" if quote == Quote::Withheld => format!("text {}", said(s("text"))),
+        "text" => format!("\"{}\"", said(s("text"))),
+        "tool_use" => format!("→ {} {}", s("name"), said(&block["input"].to_string())),
         "tool_result" => format!(
             "← {} {}: {}",
             s("call"),
@@ -377,19 +434,41 @@ fn block_excerpt(block: &Value) -> String {
             } else {
                 "ok"
             },
-            cut(s("content"))
+            said(s("content"))
         ),
         _ => format!("[{}]", s("kind")),
     }
 }
 
+/// `text` as `quote` says: on one line and cut short, or whole as it is.
+fn quoted(text: &str, quote: Quote) -> String {
+    match quote {
+        Quote::Whole => text.to_string(),
+        Quote::Cut(chars) => cut_to(text, chars),
+        Quote::Withheld => String::new(),
+    }
+}
+
 /// `text` on one line, cut to [`BLOCK_CHARS`].
 fn cut(text: &str) -> String {
+    cut_to(text, BLOCK_CHARS)
+}
+
+/// `text` on one line, cut to `chars` characters.
+fn cut_to(text: &str, chars: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > BLOCK_CHARS {
-        format!("{}…", flat.chars().take(BLOCK_CHARS).collect::<String>())
+    if flat.chars().count() > chars {
+        format!("{}…", flat.chars().take(chars).collect::<String>())
     } else {
         flat
+    }
+}
+
+/// A task's first line, or with the text withheld only its size.
+pub(crate) fn task_line(text: &str, quote: Quote) -> String {
+    match quote {
+        Quote::Withheld => format!("({} char(s))", text.chars().count()),
+        _ => headline(text),
     }
 }
 

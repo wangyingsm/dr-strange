@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(run_keys(&db), keys[1..]);
         let (nodes, _) = counts(&db);
         assert_eq!(nodes, before.0 - done.nodes as u64 - 1);
-        let listed = runs(&db.plane("fixture_runs").unwrap(), None).unwrap();
+        let listed = runs(&db.plane("fixture_runs").unwrap(), &Default::default()).unwrap();
         assert!(listed.contains("2 run(s)"), "{listed}");
     }
 

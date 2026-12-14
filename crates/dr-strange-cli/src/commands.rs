@@ -4823,24 +4823,69 @@ pub fn replay_import(
     Ok(())
 }
 
-/// The runs in `plane` (a code plane or its runs plane), task by task.
+/// The runs in `plane` (a code plane or its runs plane) that `listing` and
+/// the selector `select` keep, listed as `listing` says.
 #[cfg(feature = "replay")]
 pub fn replay_runs(
     db: &Database,
     plane: &str,
-    task: Option<&str>,
+    listing: dr_strange_replay::runs::Listing<'_>,
+    select: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
-    out.write_all(dr_strange_replay::runs::runs(&plane, task)?.as_bytes())?;
+    use dr_strange_replay::compare::Selector;
+    let runs = dr_strange_replay::fold::RunsPlane::named(plane);
+    let select = select
+        .map(|s| Selector::parse(s)?.resolved(db, &runs))
+        .transpose()?;
+    let plane = runs.open(db)?;
+    let listing = dr_strange_replay::runs::Listing {
+        select: select.as_ref(),
+        ..listing
+    };
+    out.write_all(dr_strange_replay::runs::runs(&plane, &listing)?.as_bytes())?;
     Ok(())
 }
 
-/// Where the runs of `task` in `plane` (a code plane or its runs plane) split.
+/// Where the runs of `task` in `plane` (a code plane or its runs plane)
+/// split, each message quoted as `quote` says.
 #[cfg(feature = "replay")]
-pub fn replay_diverge(db: &Database, plane: &str, task: &str, out: &mut dyn Write) -> Result<()> {
+pub fn replay_diverge(
+    db: &Database,
+    plane: &str,
+    task: &str,
+    quote: dr_strange_replay::diverge::Quote,
+    out: &mut dyn Write,
+) -> Result<()> {
     let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
-    out.write_all(dr_strange_replay::diverge::diverge(&plane, task)?.as_bytes())?;
+    out.write_all(dr_strange_replay::diverge::diverge(&plane, task, quote)?.as_bytes())?;
+    Ok(())
+}
+
+/// One run of `plane` (a code plane or its runs plane) whole, or its message `step`.
+#[cfg(feature = "replay")]
+pub fn replay_show(
+    db: &Database,
+    plane: &str,
+    run: &str,
+    step: Option<usize>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    out.write_all(dr_strange_replay::show::show(&plane, run, step)?.as_bytes())?;
+    Ok(())
+}
+
+/// Two executions in `plane` (a code plane or its runs plane), task by task.
+#[cfg(feature = "replay")]
+pub fn replay_diff(
+    db: &Database,
+    plane: &str,
+    sides: &dr_strange_replay::diff::Sides<'_>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    out.write_all(dr_strange_replay::diff::diff(&plane, sides)?.as_bytes())?;
     Ok(())
 }
 
@@ -5680,7 +5725,7 @@ mod tests {
         assert!(dry.contains("no run named `nope`"), "{dry}");
         let done = cap(|o| replay_forget(&db, "code", &names[..1], true, o));
         assert!(done.starts_with("forgot 1 run(s)"), "{done}");
-        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), None, o));
         assert!(listed.contains("2 run(s)"), "{listed}");
     }
 
@@ -5721,7 +5766,7 @@ mod tests {
         );
         stamp.apply = true;
         cap(|o| replay_stamp(&db, &stamp, o));
-        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), None, o));
         assert!(listed.contains("@ cafe1234 (by hand)"), "{listed}");
         stamp.rev = Some("main");
         let err = replay_stamp(&db, &stamp, &mut Vec::new()).unwrap_err();
@@ -5768,20 +5813,45 @@ mod tests {
             again.starts_with("0 run(s) added, 3 already present: 0 node(s), 0 edge(s)"),
             "{again}"
         );
-        let listed = cap(|o| replay_runs(&db, "code", None, o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), None, o));
         assert!(
             listed.starts_with("`code_runs`: 3 run(s) of 1 task(s)"),
             "{listed}"
         );
-        let split = cap(|o| replay_diverge(&db, "code", "data", o));
+        let split = cap(|o| replay_diverge(&db, "code", "data", Default::default(), o));
         assert!(split.contains("2 branches at the environment"), "{split}");
+        let none = cap(|o| replay_runs(&db, "code", Default::default(), Some("served=replay"), o));
+        assert!(none.contains(": 0 run(s) of 0 task(s)"), "{none}");
+        assert!(
+            replay_runs(
+                &db,
+                "code",
+                Default::default(),
+                Some("model"),
+                &mut Vec::new()
+            )
+            .is_err(),
+            "a selector without `=` is refused"
+        );
+        let shown = cap(|o| replay_show(&db, "code", "run:none", None, o));
+        assert!(shown.contains("no run is keyed `run:none`"), "{shown}");
+        let sides = dr_strange_replay::diff::Sides {
+            a: "nope",
+            b: "nope",
+            ..Default::default()
+        };
+        let diffed = cap(|o| replay_diff(&db, "code", &sides, o));
+        assert!(
+            diffed.contains("no declared name is or begins `nope`"),
+            "{diffed}"
+        );
     }
 
     #[test]
     #[cfg(feature = "replay")]
     fn replay_runs_on_a_plane_with_none_says_how_to_import() {
         let db = Database::in_memory().unwrap();
-        let err = replay_runs(&db, "code", None, &mut Vec::new()).unwrap_err();
+        let err = replay_runs(&db, "code", Default::default(), None, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("drsg replay import"), "{err}");
     }
 

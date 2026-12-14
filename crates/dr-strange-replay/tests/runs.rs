@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use dr_strange_core::Database;
 use dr_strange_replay::claude_code;
 use dr_strange_replay::fold::{Import, Mode, RunsPlane, Source, fold};
-use dr_strange_replay::runs::runs;
+use dr_strange_replay::runs::{Listing, runs};
 
 fn imported() -> Database {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-code");
@@ -23,7 +23,14 @@ fn imported() -> Database {
 
 fn listing(db: &Database, task: Option<&str>) -> String {
     let plane = RunsPlane::named("fixture").open(db).unwrap();
-    runs(&plane, task).unwrap()
+    runs(
+        &plane,
+        &Listing {
+            task,
+            ..Listing::default()
+        },
+    )
+    .unwrap()
 }
 
 #[test]
@@ -68,7 +75,7 @@ fn a_task_filter_keeps_only_tasks_that_match() {
     assert!(listing(&db, Some(key)).contains("3 run(s) of 1 task(s)"));
     let none = listing(&db, Some("no such task"));
     assert!(
-        none.starts_with("`fixture_runs`: 0 run(s) of 0 task(s) matching `no such task`"),
+        none.starts_with("`fixture_runs` · tasks matching `no such task`: 0 run(s) of 0 task(s)"),
         "{none}"
     );
 }

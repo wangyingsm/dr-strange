@@ -12,7 +12,7 @@ use dr_strange_core::{Database, Dir, NodeId, NodeRecord, PlaneHandle, PropValue}
 use serde::Serialize;
 
 use crate::checks::CHECKS;
-use crate::diverge::{Resolved, candidates, first_fork, resolve};
+use crate::diverge::{Quote, Resolved, candidates, first_fork, resolve};
 use crate::error::{Error, Result};
 use crate::fold::{OF, RunsPlane};
 use crate::judge::{self, Calibration, JUDGED};
@@ -140,6 +140,9 @@ impl Selector {
                 !params.is_empty() && params.iter().all(|p| p.get(path) == Some(value))
             }
             Filter::Is(key, value) => match run.properties.get(key).map(|p| &p.value) {
+                Some(PropValue::Str(s)) if key == "session" => {
+                    s == value || crate::live::base(s) == value
+                }
                 Some(PropValue::Str(s)) => s == value,
                 Some(PropValue::Int(n)) => n.to_string() == *value,
                 _ => false,
@@ -152,6 +155,38 @@ impl Selector {
                 *dirty == (text(run, "rev").is_empty() && !text(run, "base").is_empty())
             }
         })
+    }
+
+    /// The selector as written.
+    pub fn written(&self) -> &str {
+        &self.written
+    }
+
+    /// Whether a listing keeps `run`, a run of `task`: every filter admits it,
+    /// and a replayed run is left out only when `served=` says so.
+    pub(crate) fn lists(
+        &self,
+        plane: &PlaneHandle<'_>,
+        paths: &mut Paths<'_, '_>,
+        run: &NodeRecord,
+        task: NodeId,
+    ) -> Result<bool> {
+        let asks_params = self.filters.iter().any(|f| matches!(f, Filter::Param(..)));
+        if !asks_params && self.served().is_none() {
+            return Ok(self.matches(run, &[]));
+        }
+        let path = paths.of_run(run.external_key.clone().unwrap_or_default(), task)?;
+        if let Some(served) = self.served()
+            && served != crate::path::replayed(plane, run, &path)?
+        {
+            return Ok(false);
+        }
+        let params = if asks_params {
+            crate::path::params(plane, &path)?
+        } else {
+            Vec::new()
+        };
+        Ok(self.matches(run, &params))
     }
 
     /// The selector with each `rev=` and `base=` resolved to the commit it names in the
@@ -388,7 +423,13 @@ pub fn comparison(
         Some(asked) => match resolve(plane, asked)? {
             Resolved::One(node) => Some(node),
             Resolved::Many(nodes) => {
-                return Ok(Compared::Note(candidates(&name, asked, &nodes, "compare")));
+                return Ok(Compared::Note(candidates(
+                    &name,
+                    asked,
+                    &nodes,
+                    "compare",
+                    Quote::default(),
+                )));
             }
             Resolved::None => {
                 return Ok(Compared::Note(format!(
@@ -769,7 +810,7 @@ fn fork_rows(
             continue;
         }
         let paths: Vec<&Path> = runs.iter().map(|(s, _, _)| &s.path).collect();
-        let Some(fork) = first_fork(plane, &paths)? else {
+        let Some(fork) = first_fork(plane, &paths, Quote::default())? else {
             continue;
         };
         let node = plane.node(task)?;

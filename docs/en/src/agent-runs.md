@@ -104,6 +104,42 @@ outcomes come first, at most five. This is the section that answers what changed
 and what it led to; it describes the recorded runs and is not a test, since a
 branch is often too few runs to decide anything.
 
+## Reading a pipeline's runs
+
+A pipeline that declares a name, `POST /replay/<plane>/run/<name>`, has its
+conversations recorded as `<name>`, `<name>~2`, … ([Recording through the
+relay](#recording-through-the-relay)), and is read under that name as one unit.
+`runs --session <name>` lists the runs of that name alone, or, when no run
+bears it, of every declared name it begins; `--select` narrows a listing by a
+`compare` side, `@thinking.type=disabled` included, and `--limit` caps how many
+tasks are listed. `runs --summary` prints one line per declared name instead of
+every run: its conversations and tasks, its calls and how many were served from
+recordings, its tokens and those of the served answers, its models, and its
+first and last start, then where its served answers came from, counted by the
+declared name of the run each was recorded in, the model and the request
+parameters. In `compare`, `session=<name>` selects every conversation of a
+declared name, and `session=<name>~2` still names one.
+
+`diff <A> <B>` sets two executions against each other, each a declared name or
+a prefix. A task both sides asked either ends the same on both, and is counted,
+or does not, and is listed with its key, both run keys and the step where the
+two first part, for `diverge` and `show` to read on. Follow-ups are part of a
+run's path, so a conversation that differs only in its second turn differs. A
+task one side ran several times is listed apart with its runs' keys unless every
+run on both sides ends the same, since picking one would hide the others. Tasks
+only one side asked are counted, and listed with `--unmatched`.
+
+`diverge` cuts each block to 80 characters; `--chars <n>` sets another width,
+and `--full` prints each block whole. `show <run>` prints one run whole — its
+environment by tool names and system prompt size, then every message with its
+text, tool calls and tool results in full — and `--step <n>` only message `n`,
+counted as `diverge` counts them. `--no-text` on `runs`, `diverge` and `diff`
+leaves out every character of every message: a task is shown by its key and
+size, a message by its role, block kinds, sizes and node key, and a tool call by
+the tool's name, so a listing of a plane recorded from production prompts can
+go into a log or an issue. The MCP verbs take the same options, and `runs`
+through MCP lists at most 50 tasks unless `limit` says otherwise.
+
 ## Forgetting runs
 
 `replay forget <run>…` removes runs, named as `runs` lists them or by key: each

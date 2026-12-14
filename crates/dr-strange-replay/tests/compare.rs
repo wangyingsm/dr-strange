@@ -278,7 +278,8 @@ fn a_rev_side_is_resolved_through_the_history_beside_the_runs() {
     let out = compare(&plane.open(&db).unwrap(), &before, &now, None).unwrap();
     assert!(out.contains("A: rev=main~1 · 0 run(s)"), "{out}");
     assert!(out.contains("B: rev=main · 3 run(s)"), "{out}");
-    let listed = dr_strange_replay::runs::runs(&plane.open(&db).unwrap(), None).unwrap();
+    let listed =
+        dr_strange_replay::runs::runs(&plane.open(&db).unwrap(), &Default::default()).unwrap();
     assert!(listed.contains("@ abcd20000000"), "{listed}");
     let (built_on, dirty) = (side("base=main").unwrap(), side("dirty=true").unwrap());
     let out = compare(&plane.open(&db).unwrap(), &dirty, &built_on, None).unwrap();
