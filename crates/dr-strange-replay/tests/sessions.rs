@@ -237,7 +237,17 @@ fn with_the_text_withheld_no_character_of_a_message_appears() {
         .and_then(|l| l.split(' ').next())
         .unwrap()
         .to_string();
-    let outs = [diverge(&plane, &task, Quote::Withheld).unwrap()];
+    let outs = [
+        runs(
+            &plane,
+            &Listing {
+                withheld: true,
+                ..Listing::default()
+            },
+        )
+        .unwrap(),
+        diverge(&plane, &task, Quote::Withheld).unwrap(),
+    ];
     for out in &outs {
         for word in said {
             assert!(!out.contains(word), "`{word}` in {out}");

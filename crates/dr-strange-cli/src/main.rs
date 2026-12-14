@@ -1035,6 +1035,9 @@ enum ReplayCmd {
         /// models, tokens, first and last start, and where served answers came from.
         #[arg(long)]
         summary: bool,
+        /// No message text: task keys and sizes only.
+        #[arg(long)]
+        no_text: bool,
     },
     /// Where one task's runs split, and what each branch said there. A split
     /// at the environment names the tools whose definitions differ.
@@ -2487,6 +2490,7 @@ fn run_replay_read(
             select,
             limit,
             summary,
+            no_text,
         } => {
             let listing = dr_strange_replay::runs::Listing {
                 task: task.as_deref(),
@@ -2494,6 +2498,7 @@ fn run_replay_read(
                 select: None,
                 limit,
                 summary,
+                withheld: no_text,
             };
             commands::replay_runs(db, &plane, listing, select.as_deref(), out)
         }

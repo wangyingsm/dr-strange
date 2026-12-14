@@ -1590,6 +1590,9 @@ struct RunsReq {
     /// One line per declared name instead of every run.
     #[serde(default)]
     summary: bool,
+    /// No message text: task keys and sizes only.
+    #[serde(default)]
+    no_text: bool,
 }
 
 /// What `runs` lists through MCP unless asked for more.
@@ -2552,6 +2555,7 @@ fn runs_logic(db: &Database, req: RunsReq) -> AnyResult<Value> {
         select: select.as_ref(),
         limit: Some(req.limit.unwrap_or(RUNS_LIMIT)),
         summary: req.summary,
+        withheld: req.no_text,
     };
     Ok(Value::String(runs(&plane, &listing)?))
 }
@@ -4190,7 +4194,8 @@ impl DrStrange {
         prints one line per declared name instead — conversations, calls live \
         and served from recordings, models, tokens, first and last start, and \
         where its served answers came from. `limit` caps the tasks or names \
-        listed (50 unless given). `diverge` on a task key shows where its runs split.")]
+        listed (50 unless given); `no_text` leaves out every message's text. \
+        `diverge` on a task key shows where its runs split.")]
     async fn runs(
         &self,
         Parameters(req): Parameters<RunsReq>,
@@ -6670,7 +6675,7 @@ mod runs_tests {
     }
 
     #[test]
-    fn a_summary_selector_and_limit_reach_the_listing() {
+    fn a_summary_selector_limit_and_withheld_text_reach_the_listing() {
         let db = imported();
         let summed = answer(&db, jval!({"plane": "repo", "summary": true, "limit": 1})).unwrap();
         assert!(summed.contains("declared name(s), 3 run(s)"), "{summed}");
@@ -6678,6 +6683,8 @@ mod runs_tests {
         let none = answer(&db, jval!({"plane": "repo", "select": "served=replay"})).unwrap();
         assert!(none.contains(": 0 run(s) of 0 task(s)"), "{none}");
         assert!(answer(&db, jval!({"plane": "repo", "select": "fast"})).is_err());
+        let bare = answer(&db, jval!({"plane": "repo", "no_text": true})).unwrap();
+        assert!(!bare.contains("data"), "{bare}");
     }
 
     #[test]

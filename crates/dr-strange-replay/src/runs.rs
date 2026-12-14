@@ -17,6 +17,7 @@ use ahash::{AHashMap, AHashSet};
 use dr_strange_core::{Dir, NodeId, NodeRecord, PlaneHandle, PropValue};
 
 use crate::compare::Selector;
+use crate::diverge::{Quote, task_line};
 use crate::error::Result;
 use crate::fold::{ENDS, NEXT, OF};
 use crate::path::Paths;
@@ -41,6 +42,8 @@ pub struct Listing<'a> {
     pub limit: Option<usize>,
     /// One line per declared name instead of every run.
     pub summary: bool,
+    /// No message text: task keys and sizes only.
+    pub withheld: bool,
 }
 
 /// Each task's runs.
@@ -121,6 +124,11 @@ pub fn runs(plane: &PlaneHandle<'_>, ask: &Listing<'_>) -> Result<String> {
 
     let total: usize = tasks.iter().map(|t| t.3.len()).sum();
     let mut out = format!("{filters}: {total} run(s) of {} task(s)\n", tasks.len());
+    let quote = if ask.withheld {
+        Quote::Withheld
+    } else {
+        Quote::default()
+    };
     let shown = ask.limit.unwrap_or(usize::MAX);
     let hidden = tasks.len().saturating_sub(shown);
     for (key, text, envs, mut runs) in tasks.into_iter().take(shown) {
@@ -130,7 +138,7 @@ pub fn runs(plane: &PlaneHandle<'_>, ask: &Listing<'_>) -> Result<String> {
             "\n{key} · {} run(s), {envs} environment(s), {} ending(s)\n  {}\n",
             runs.len(),
             endings.len(),
-            headline(&text)
+            task_line(&text, quote)
         ));
         for run in runs.iter().take(RUNS_SHOWN) {
             out.push_str(&line(run));
