@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use dr_strange_core::Database;
 use dr_strange_replay::canon::Block;
 use dr_strange_replay::claude_code::{self, Export};
-use dr_strange_replay::diverge::diverge;
+use dr_strange_replay::diverge::{Quote, diverge};
 use dr_strange_replay::fold::{Import, Mode, RunsPlane, Source, fold};
 
 fn export() -> Export {
@@ -23,7 +23,7 @@ fn answer(export: &Export, task: &str) -> String {
         Mode::Apply,
     )
     .unwrap();
-    diverge(&plane.open(&db).unwrap(), task).unwrap()
+    diverge(&plane.open(&db).unwrap(), task, Quote::default()).unwrap()
 }
 
 /// The export with its first run's prompt rewritten, so that run is a task of its own.

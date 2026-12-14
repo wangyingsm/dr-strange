@@ -1,12 +1,15 @@
-//! Declared runs read as units by `compare`'s `session=`.
+//! Declared runs read as units by `compare`'s `session=`, and how much
+//! message text `diverge` quotes.
 
 use dr_strange_core::Database;
 use dr_strange_replay::canon::CallIds;
+use dr_strange_replay::diverge::{Quote, diverge};
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{Call, Format, Recorder, Served, append};
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::openai;
 use dr_strange_replay::rev::Stamper;
+use dr_strange_replay::runs::runs;
 use dr_strange_replay::sig::Signatures;
 use serde_json::json;
 
@@ -94,6 +97,38 @@ fn executions() -> (Database, Vec<String>) {
         live,
     );
     (db, vec![a1, a2, a3, a4, b1, b2, b3])
+}
+
+#[test]
+fn diverge_quotes_a_block_cut_short_whole_or_not_at_all() {
+    let (db, _) = executions();
+    let plane = RunsPlane::named(PLANE).open(&db).unwrap();
+    let cut = diverge(&plane, "third table?", Quote::default()).unwrap();
+    assert!(!cut.contains(LONG) && !cut.contains(LONGER), "{cut}");
+    let whole = diverge(&plane, "third table?", Quote::Whole).unwrap();
+    assert!(whole.contains(LONG) && whole.contains(LONGER), "{whole}");
+    let wider = diverge(&plane, "third table?", Quote::Cut(200)).unwrap();
+    assert!(wider.contains(LONG), "{wider}");
+}
+
+#[test]
+fn with_the_text_withheld_no_character_of_a_message_appears() {
+    let (db, _) = executions();
+    let plane = RunsPlane::named(PLANE).open(&db).unwrap();
+    let said = ["table", "alpha", "beta", "delta", "quarter", "its own"];
+    let task = runs(&plane, None)
+        .unwrap()
+        .lines()
+        .find(|l| l.starts_with("task:") && l.contains(" · 2 run(s)"))
+        .and_then(|l| l.split(' ').next())
+        .unwrap()
+        .to_string();
+    let outs = [diverge(&plane, &task, Quote::Withheld).unwrap()];
+    for out in &outs {
+        for word in said {
+            assert!(!out.contains(word), "`{word}` in {out}");
+        }
+    }
 }
 
 #[test]

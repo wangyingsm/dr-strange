@@ -12,7 +12,7 @@ use dr_strange_core::{Database, Dir, NodeId, NodeRecord, PlaneHandle, PropValue}
 use serde::Serialize;
 
 use crate::checks::CHECKS;
-use crate::diverge::{Resolved, candidates, first_fork, resolve};
+use crate::diverge::{Quote, Resolved, candidates, first_fork, resolve};
 use crate::error::{Error, Result};
 use crate::fold::{OF, RunsPlane};
 use crate::judge::{self, Calibration, JUDGED};
@@ -391,7 +391,13 @@ pub fn comparison(
         Some(asked) => match resolve(plane, asked)? {
             Resolved::One(node) => Some(node),
             Resolved::Many(nodes) => {
-                return Ok(Compared::Note(candidates(&name, asked, &nodes, "compare")));
+                return Ok(Compared::Note(candidates(
+                    &name,
+                    asked,
+                    &nodes,
+                    "compare",
+                    Quote::default(),
+                )));
             }
             Resolved::None => {
                 return Ok(Compared::Note(format!(
@@ -772,7 +778,7 @@ fn fork_rows(
             continue;
         }
         let paths: Vec<&Path> = runs.iter().map(|(s, _, _)| &s.path).collect();
-        let Some(fork) = first_fork(plane, &paths)? else {
+        let Some(fork) = first_fork(plane, &paths, Quote::default())? else {
             continue;
         };
         let node = plane.node(task)?;

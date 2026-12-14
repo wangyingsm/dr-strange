@@ -4836,11 +4836,18 @@ pub fn replay_runs(
     Ok(())
 }
 
-/// Where the runs of `task` in `plane` (a code plane or its runs plane) split.
+/// Where the runs of `task` in `plane` (a code plane or its runs plane)
+/// split, each message quoted as `quote` says.
 #[cfg(feature = "replay")]
-pub fn replay_diverge(db: &Database, plane: &str, task: &str, out: &mut dyn Write) -> Result<()> {
+pub fn replay_diverge(
+    db: &Database,
+    plane: &str,
+    task: &str,
+    quote: dr_strange_replay::diverge::Quote,
+    out: &mut dyn Write,
+) -> Result<()> {
     let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
-    out.write_all(dr_strange_replay::diverge::diverge(&plane, task)?.as_bytes())?;
+    out.write_all(dr_strange_replay::diverge::diverge(&plane, task, quote)?.as_bytes())?;
     Ok(())
 }
 
@@ -5773,7 +5780,7 @@ mod tests {
             listed.starts_with("`code_runs`: 3 run(s) of 1 task(s)"),
             "{listed}"
         );
-        let split = cap(|o| replay_diverge(&db, "code", "data", o));
+        let split = cap(|o| replay_diverge(&db, "code", "data", Default::default(), o));
         assert!(split.contains("2 branches at the environment"), "{split}");
     }
 

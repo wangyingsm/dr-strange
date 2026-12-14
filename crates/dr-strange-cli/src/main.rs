@@ -1031,6 +1031,15 @@ enum ReplayCmd {
         /// digested into.
         #[arg(long, default_value = "startup")]
         plane: String,
+        /// Characters of each block shown (default 80).
+        #[arg(long, conflicts_with_all = ["full", "no_text"])]
+        chars: Option<usize>,
+        /// Each block whole.
+        #[arg(long, conflicts_with = "no_text")]
+        full: bool,
+        /// No message text: roles, block kinds, sizes and node keys only.
+        #[arg(long)]
+        no_text: bool,
     },
     /// Two sets of runs against each other: each check's pass rate, the
     /// step-signature trajectories, and calls and tokens, each with a test of
@@ -2448,6 +2457,35 @@ fn run_ops(cmd: OpsCmd, db_path: &Path, cfg: &config::Config, out: &mut dyn Writ
     }
 }
 
+/// The verbs that read recorded runs one by one: `runs`, `diverge`.
+#[cfg(feature = "replay")]
+fn run_replay_read(
+    cmd: ReplayCmd,
+    db: &dr_strange_core::Database,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match cmd {
+        ReplayCmd::Runs { plane, task } => commands::replay_runs(db, &plane, task.as_deref(), out),
+        ReplayCmd::Diverge {
+            task,
+            plane,
+            chars,
+            full,
+            no_text,
+        } => {
+            use dr_strange_replay::diverge::Quote;
+            let quote = match (chars, full, no_text) {
+                (_, _, true) => Quote::Withheld,
+                (_, true, _) => Quote::Whole,
+                (Some(n), _, _) => Quote::Cut(n),
+                _ => Quote::default(),
+            };
+            commands::replay_diverge(db, &plane, &task, quote, out)
+        }
+        _ => unreachable!("only the reading verbs are dispatched here"),
+    }
+}
+
 /// Recorded agent runs.
 #[cfg(feature = "replay")]
 fn run_replay(
@@ -2472,11 +2510,8 @@ fn run_replay(
             };
             commands::replay_import(&commands::open(db_path, cfg)?, &import, &plane, apply, out)
         }
-        ReplayCmd::Runs { plane, task } => {
-            commands::replay_runs(&commands::open(db_path, cfg)?, &plane, task.as_deref(), out)
-        }
-        ReplayCmd::Diverge { task, plane } => {
-            commands::replay_diverge(&commands::open(db_path, cfg)?, &plane, &task, out)
+        cmd @ (ReplayCmd::Runs { .. } | ReplayCmd::Diverge { .. }) => {
+            run_replay_read(cmd, &commands::open(db_path, cfg)?, out)
         }
         ReplayCmd::Compare { a, vs, task, plane } => {
             let db = commands::open(db_path, cfg)?;
@@ -3765,7 +3800,14 @@ mod tests {
                 vec!["replay", "diverge", "task:ab", "--plane", "repo"],
                 |c| matches!(c, Command::Replay(ReplayCmd::Diverge { task, .. }) if task == "task:ab"),
             ),
+            (vec!["replay", "diverge", "task:ab", "--full"], |c| {
+                matches!(c, Command::Replay(ReplayCmd::Diverge { full: true, .. }))
+            }),
         ]);
+        assert!(
+            Cli::try_parse_from(["drsg", "replay", "diverge", "t", "--full", "--no-text"]).is_err(),
+            "a block cannot be whole and withheld"
+        );
     }
 
     /// The defaults a reader relies on without typing them. Each of these is a
