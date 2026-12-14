@@ -2,12 +2,12 @@
 
 use std::path::PathBuf;
 
-use dr_strange_core::{Database, PropDesc, PropValue};
+use dr_strange_core::{Database, Dir, PropDesc, PropValue};
 use dr_strange_replay::checks::{Checks, check};
 use dr_strange_replay::claude_code;
 use dr_strange_replay::compare::{Selector, compare};
 use dr_strange_replay::config::CheckRule;
-use dr_strange_replay::fold::{Import, Mode, RunsPlane, Source, fold};
+use dr_strange_replay::fold::{Import, Mode, NEXT, RunsPlane, Source, fold};
 
 /// Starts after the first run and before the second.
 const SPLIT: &str = "2026-12-08T18:45:30";
@@ -324,4 +324,63 @@ fn a_replayed_run_is_left_out_and_counted_until_a_side_selects_it() {
     assert!(!out.contains("left out"), "{out}");
     let err = Selector::parse("served=copy").unwrap_err().to_string();
     assert!(err.contains("`served=live` or `served=replay`"), "{err}");
+}
+
+#[test]
+fn a_parameter_side_keeps_the_runs_every_answer_of_which_was_asked_with_it() {
+    let db = imported(&[matches("south", "(?i)south")]);
+    let plane = db.plane("fixture_runs").unwrap();
+    let mut runs = plane.query().scan_label("Run").nodes().unwrap();
+    runs.sort_by_key(|r| r.external_key.clone());
+    let asked = [
+        (
+            runs[0].external_key.clone().unwrap(),
+            r#"{"thinking":{"type":"disabled"}}"#,
+        ),
+        (
+            runs[1].external_key.clone().unwrap(),
+            r#"{"thinking":{"type":"enabled"}}"#,
+        ),
+    ];
+    let mut txn = plane.write().unwrap();
+    for node in plane.query().scan_label("Msg").nodes().unwrap() {
+        for n in plane.neighbors(node.id, Dir::In, Some(NEXT)).unwrap() {
+            let edge = plane.edge(n.edge).unwrap().unwrap();
+            let Some(PropValue::Str(run)) = edge.properties.get("run").map(|p| &p.value) else {
+                continue;
+            };
+            if let Some((_, params)) = asked.iter().find(|(key, _)| key == run) {
+                let params = PropDesc::new(PropValue::Str((*params).into()));
+                txn.set_edge_prop(n.edge, "params", params).unwrap();
+            }
+        }
+    }
+    txn.commit().unwrap();
+
+    let out = report(
+        &db,
+        "@thinking.type=disabled",
+        "@thinking.type=enabled",
+        None,
+    );
+    assert!(
+        out.contains("A: @thinking.type=disabled · 1 run(s)\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("B: @thinking.type=enabled · 1 run(s)\n"),
+        "{out}"
+    );
+    let json = report(&db, r#"@thinking={"type":"enabled"}"#, "", None);
+    assert!(
+        json.contains("· 1 run(s)\n"),
+        "a value read as JSON: {json}"
+    );
+    let none = report(&db, "@reasoning_effort=low", "", None);
+    assert!(
+        none.contains("@reasoning_effort=low · 0 run(s)"),
+        "a run that kept none is not admitted: {none}"
+    );
+    let err = Selector::parse("@=x").unwrap_err().to_string();
+    assert!(err.contains("not `path=value`"), "{err}");
 }

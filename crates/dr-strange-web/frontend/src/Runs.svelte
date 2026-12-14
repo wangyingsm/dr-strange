@@ -248,7 +248,7 @@
   </form>
   <p class="muted">
     {#if taskId}Within the picked task.{:else}Across every task; pick one on the left to narrow it.{/if}
-    Filters are <code>key=value</code> joined by <code>,</code>; an empty side is every run but the replayed ones, which <code>served=replay</code> selects.
+    Filters are <code>key=value</code> joined by <code>,</code>, and <code>@path=value</code> a request parameter every answer was asked with (<code>@thinking.type=disabled</code>); an empty side is every run but the replayed ones, which <code>served=replay</code> selects.
   </p>
   {#if compared?.note}<pre class="note">{compared.note}</pre>{/if}
   {#if compared?.report}

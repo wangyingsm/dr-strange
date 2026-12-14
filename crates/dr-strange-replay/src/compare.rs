@@ -20,6 +20,7 @@ use crate::path::{Path, Paths};
 use crate::runs::{headline, int, text};
 use crate::sig::ANSWER;
 use crate::stats::{self, ALPHA, MIN_BOOTSTRAP, Tally};
+use crate::wire::Params;
 
 /// Trajectories listed before the rest are only counted.
 const TRAJECTORIES_SHOWN: usize = 5;
@@ -39,8 +40,10 @@ const JUDGE_SUFFIX: &str = " (judge)";
 /// code was exactly, and `base=` the one it was made on, uncommitted changes
 /// included, each as the history resolves it ([`Selector::resolved`]);
 /// `dirty=true` keeps the runs made on uncommitted code; `served=replay` keeps
-/// the runs served any recorded answer, which every other selector leaves out.
-/// Empty selects every live run.
+/// the runs served any recorded answer, which every other selector leaves out;
+/// `@path=value` keeps the runs every answer of which was asked with that
+/// request parameter (`@thinking.type=disabled`), the value read as JSON where
+/// it is JSON. Empty selects every live run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selector {
     written: String,
@@ -56,6 +59,7 @@ enum Filter {
     Base(String),
     Dirty(bool),
     Replayed(bool),
+    Param(String, serde_json::Value),
 }
 
 impl Selector {
@@ -69,6 +73,12 @@ impl Selector {
                 )));
             };
             let (key, value) = (key.trim(), value.trim().to_string());
+            if let Some(path) = key.strip_prefix('@') {
+                let (path, value) = crate::stamp::parse_param(&format!("{path}={value}"))
+                    .map_err(|e| Error::Selector(format!("`{part}` in `{written}`: {e}")))?;
+                filters.push(Filter::Param(path, value));
+                continue;
+            }
             filters.push(match key {
                 "since" => Filter::Since(value),
                 "until" => Filter::Until(value),
@@ -101,16 +111,16 @@ impl Selector {
         })
     }
 
-    /// Whether the selector admits `run`, `replayed` when it was served any
-    /// recorded answer; a replayed run only through `served=replay`.
-    fn admits(&self, run: &NodeRecord, replayed: bool) -> bool {
-        replayed == self.served().unwrap_or(false) && self.matches(run)
+    /// Whether the selector admits `run`, read as `sample`; a replayed run
+    /// only through `served=replay`.
+    fn admits(&self, run: &NodeRecord, sample: &Sample) -> bool {
+        sample.replayed == self.served().unwrap_or(false) && self.matches(run, &sample.params)
     }
 
     /// Whether the selector would admit `run`, a replayed run, had it written
     /// `served=replay`: one it leaves out only for being replayed.
-    fn leaves_out(&self, run: &NodeRecord, replayed: bool) -> bool {
-        replayed && self.served().is_none() && self.matches(run)
+    fn leaves_out(&self, run: &NodeRecord, sample: &Sample) -> bool {
+        sample.replayed && self.served().is_none() && self.matches(run, &sample.params)
     }
 
     /// The `served=` filter written, if any.
@@ -121,10 +131,14 @@ impl Selector {
         })
     }
 
-    /// Whether every filter but `served=` admits `run`.
-    fn matches(&self, run: &NodeRecord) -> bool {
+    /// Whether every filter but `served=` admits `run`, whose answers were
+    /// recorded under `params`.
+    fn matches(&self, run: &NodeRecord, params: &[Params]) -> bool {
         self.filters.iter().all(|f| match f {
             Filter::Replayed(_) => true,
+            Filter::Param(path, value) => {
+                !params.is_empty() && params.iter().all(|p| p.get(path) == Some(value))
+            }
             Filter::Is(key, value) => match run.properties.get(key).map(|p| &p.value) {
                 Some(PropValue::Str(s)) => s == value,
                 Some(PropValue::Int(n)) => n.to_string() == *value,
@@ -156,6 +170,8 @@ impl Selector {
 struct Sample {
     key: String,
     replayed: bool,
+    /// The parameters its answers were recorded under, where they were kept.
+    params: Vec<Params>,
     task: NodeId,
     path: Path,
     checks: BTreeMap<String, bool>,
@@ -386,14 +402,14 @@ pub fn comparison(
     let side = |s: &Selector| -> Vec<&Sample> {
         samples
             .iter()
-            .filter(|(run, x)| s.admits(run, x.replayed))
+            .filter(|(run, x)| s.admits(run, x))
             .map(|(_, x)| x)
             .collect()
     };
     let left_out = |s: &Selector| {
         samples
             .iter()
-            .filter(|(run, x)| s.leaves_out(run, x.replayed))
+            .filter(|(run, x)| s.leaves_out(run, x))
             .count()
     };
     let (left, right) = (side(a), side(b));
@@ -624,11 +640,18 @@ fn samples(
         let path = paths.of_run(key.clone(), of.node)?;
         let replayed = crate::path::replayed(plane, &run, &path)?;
         let mut steps = Vec::new();
+        let mut params = Vec::new();
         for hop in &path.hops {
-            if let Some(edge) = plane.edge(*hop)?
-                && let Some(PropValue::Str(sig)) = edge.properties.get("sig").map(|p| &p.value)
-            {
+            let Some(edge) = plane.edge(*hop)? else {
+                continue;
+            };
+            if let Some(PropValue::Str(sig)) = edge.properties.get("sig").map(|p| &p.value) {
                 steps.push(sig.clone());
+            }
+            if let Some(PropValue::Str(json)) = edge.properties.get("params").map(|p| &p.value)
+                && let Some(kept) = Params::from_json(json)
+            {
+                params.push(kept);
             }
         }
         let mut checks: BTreeMap<String, bool> =
@@ -646,6 +669,7 @@ fn samples(
         let sample = Sample {
             key,
             replayed,
+            params,
             task: of.node,
             path,
             checks,

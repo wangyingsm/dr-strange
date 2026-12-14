@@ -1039,8 +1039,10 @@ enum ReplayCmd {
         /// Side A: `key=value` filters over run properties joined by `,`
         /// (`model=…`, `session=…`), with `since=`/`until=` on the start
         /// time, `rev=` the commit the agent's code was exactly, `base=` the
-        /// one it was made on and `dirty=true` the runs on uncommitted code;
-        /// `""` selects every run.
+        /// one it was made on, `dirty=true` the runs on uncommitted code,
+        /// `served=replay` the replayed runs, and `@path=value` the runs whose
+        /// every answer was asked with that request parameter
+        /// (`@thinking.type=disabled`); `""` selects every live run.
         a: String,
         /// Side B, written as side A is.
         #[arg(long)]

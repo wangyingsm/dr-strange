@@ -4171,7 +4171,10 @@ impl DrStrange {
         time, `rev=` the commit the agent's code was exactly and `base=` the \
         one it was made on, uncommitted changes included (each a sha, or a \
         branch, tag or `HEAD~n` the repository's history resolves), \
-        `dirty=true` the runs made on uncommitted code; empty is every run. Reports each check's pass rate per side with \
+        `dirty=true` the runs made on uncommitted code, `served=replay` the \
+        replayed runs, `@path=value` the runs whose every answer was asked with \
+        that request parameter (`@thinking.type=disabled`); empty is every live \
+        run. Reports each check's pass rate per side with \
         Fisher's exact test and, when undecided, about how many runs would \
         decide it; the step-signature trajectories each side took, tested per \
         trajectory; and model calls and tokens with a bootstrap interval of the \
