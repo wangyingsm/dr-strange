@@ -101,6 +101,8 @@ pub enum Block {
         error: bool,
         /// The answer's text.
         content: String,
+        /// The pictures, sounds and files the answer carries, in order.
+        media: Vec<Media>,
     },
     /// A picture, sound, video or file.
     Media(Media),
@@ -134,7 +136,17 @@ impl Block {
             call: ids.position(raw_id),
             error,
             content: content.trim().to_string(),
+            media: Vec::new(),
         }
+    }
+
+    /// The tool result `self` is, carrying `media` beside its text.
+    #[must_use]
+    pub fn carrying(mut self, more: Vec<Media>) -> Self {
+        if let Block::ToolResult { media, .. } = &mut self {
+            media.extend(more);
+        }
+        self
     }
 
     /// A part no reader models, or the media part it turns out to be.
@@ -159,9 +171,16 @@ impl Block {
                 call,
                 error,
                 content,
-            } => serde_json::json!({
-                "type": "tool_result", "call": call.0, "error": error, "content": content,
-            }),
+                media,
+            } => {
+                let mut out = serde_json::json!({
+                    "type": "tool_result", "call": call.0, "error": error, "content": content,
+                });
+                if !media.is_empty() {
+                    out["media"] = media.iter().map(Media::to_json).collect();
+                }
+                out
+            }
             Block::Media(media) => media.to_json(),
             Block::Other { kind, value } => {
                 serde_json::json!({"type": "other", "kind": kind, "value": parsed(value)})
@@ -185,11 +204,21 @@ impl Block {
                 call,
                 error,
                 content,
+                media,
             } => {
                 enc.tag(b'R');
                 enc.field(call.0.as_bytes());
                 enc.tag(u8::from(*error));
                 enc.field(content.as_bytes());
+                if !media.is_empty() {
+                    enc.tag(b'M');
+                    enc.count(media.len());
+                    for m in media {
+                        let (kind, value) = m.wire();
+                        enc.field(kind.as_bytes());
+                        enc.field(value.as_bytes());
+                    }
+                }
             }
             Block::Media(media) => {
                 let (kind, value) = media.wire();
@@ -361,6 +390,35 @@ mod tests {
         let root = NodeKey::named("task", "t");
         assert_eq!(NodeKey::child(&root, &read), NodeKey::child(&root, &before));
         assert!(!read.content().contains("\"value\""), "{}", read.content());
+    }
+
+    #[test]
+    fn a_tool_results_media_is_part_of_its_key_and_of_what_is_stored() {
+        let result = |media| Message {
+            role: Role::Tool,
+            blocks: vec![
+                Block::tool_result(&mut CallIds::default(), "a", false, "ok").carrying(media),
+            ],
+        };
+        let shot = Media::of("image", &json!({"data": "AAAA", "mimeType": "image/png"})).unwrap();
+        let root = NodeKey::named("task", "t");
+        let plain = result(Vec::new());
+        assert_eq!(
+            plain.content(),
+            r#"[{"call":"c0","content":"ok","error":false,"type":"tool_result"}]"#
+        );
+        let shown = result(vec![shot]);
+        assert_ne!(NodeKey::child(&root, &plain), NodeKey::child(&root, &shown));
+        assert!(
+            shown.content().contains(r#""media":[{"bytes":3,"#),
+            "{}",
+            shown.content()
+        );
+        assert_eq!(
+            Block::text("x").carrying(Vec::new()),
+            Block::text("x"),
+            "only a tool result carries media"
+        );
     }
 
     fn call(ids: &mut CallIds, raw: &str) -> Message {

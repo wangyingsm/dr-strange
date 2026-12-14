@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::canon::{Block, CallIds, Message, Role, sorted_json};
 use crate::error::{Error, Result};
+use crate::media::{Media, result_parts};
 use crate::noise::Noise;
 use crate::wire::{Params, Request, Response, Usage};
 
@@ -132,14 +133,11 @@ fn block(part: &Value, ids: &mut CallIds, noise: &Noise) -> Result<Option<Block>
             &noise.rewrite_json(part.get("input").unwrap_or(&Value::Null)),
         )),
         "tool_result" => {
-            let text = result_text(part.get("content").unwrap_or(&Value::Null), noise);
+            let (text, media) = result_text(part.get("content").unwrap_or(&Value::Null), noise);
             let error = part.get("is_error").and_then(Value::as_bool) == Some(true);
-            Some(Block::tool_result(
-                ids,
-                str_of(part, "tool_use_id")?,
-                error,
-                &text,
-            ))
+            Some(
+                Block::tool_result(ids, str_of(part, "tool_use_id")?, error, &text).carrying(media),
+            )
         }
         other => Some(Block::other(other, &uncached(part))),
     })
@@ -149,20 +147,14 @@ fn text_block(text: &str, noise: &Noise) -> Option<Block> {
     noise.clean(text).map(|t| Block::text(&t))
 }
 
-/// A tool result's content: its text parts joined, any other part as sorted JSON.
-fn result_text(content: &Value, noise: &Noise) -> String {
+/// A tool result's content: its text parts joined, its media apart, any
+/// other part as sorted JSON.
+fn result_text(content: &Value, noise: &Noise) -> (String, Vec<Media>) {
     match content {
-        Value::String(text) => noise.clean(text).unwrap_or_default(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|p| match p.get("text").and_then(Value::as_str) {
-                Some(text) => noise.clean(text),
-                None => Some(sorted_json(&uncached(p))),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Value::Null => String::new(),
-        other => sorted_json(other),
+        Value::String(text) => (noise.clean(text).unwrap_or_default(), Vec::new()),
+        Value::Array(parts) => result_parts(parts, noise, uncached),
+        Value::Null => (String::new(), Vec::new()),
+        other => (sorted_json(other), Vec::new()),
     }
 }
 

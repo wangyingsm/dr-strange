@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::canon::sorted_json;
+use crate::noise::Noise;
 
 /// Hex digits of a digest a stored part keeps.
 const SHA_HEX: usize = 24;
@@ -130,6 +131,30 @@ impl Media {
         }
         out
     }
+}
+
+/// A tool result's parts: the text parts joined, media kept apart, and any
+/// other part as sorted JSON of `keep(part)` among the text.
+pub(crate) fn result_parts(
+    parts: &[Value],
+    noise: &Noise,
+    keep: impl Fn(&Value) -> Value,
+) -> (String, Vec<Media>) {
+    let mut texts = Vec::new();
+    let mut media = Vec::new();
+    for part in parts {
+        if let Some(text) = part.get("text").and_then(Value::as_str) {
+            texts.extend(noise.clean(text));
+            continue;
+        }
+        let kept = keep(part);
+        let kind = part.get("type").and_then(Value::as_str).unwrap_or("part");
+        match Media::of(kind, &kept) {
+            Some(m) => media.push(m),
+            None => texts.push(sorted_json(&kept)),
+        }
+    }
+    (texts.join("\n"), media)
 }
 
 /// The label, media type and source of `part`, if it is a media part.
@@ -395,5 +420,18 @@ mod tests {
         assert_eq!(Media::stored(&legacy).unwrap().source, m.source);
         assert_eq!(Media::stored(&json!({"type": "text", "text": "a"})), None);
         assert_eq!(Media::stored(&json!({"type": "media", "kind": "x"})), None);
+    }
+
+    #[test]
+    fn a_tool_results_media_is_kept_apart_from_its_text() {
+        let parts = [
+            json!({"type": "text", "text": "shot"}),
+            json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": DATA}}),
+            json!({"type": "search_result", "x": 1}),
+        ];
+        let (text, media) = result_parts(&parts, &Noise::none(), Clone::clone);
+        assert_eq!(text, "shot\n{\"type\":\"search_result\",\"x\":1}");
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].mime.as_deref(), Some("image/png"));
     }
 }

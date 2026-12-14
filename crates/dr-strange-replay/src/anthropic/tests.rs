@@ -86,6 +86,7 @@ fn a_call_and_its_result_share_a_position_across_response_and_request() {
         call: answered,
         error,
         content,
+        ..
     } = &next.messages[0].blocks[0]
     else {
         panic!("{next:?}")
