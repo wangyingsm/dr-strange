@@ -24,8 +24,33 @@ pub struct Config {
     pub upstream: Upstream,
     /// How long a provider may take to answer one call, unless its upstream sets its own.
     pub upstream_timeout_secs: TimeoutSecs,
+    /// The request parameters a recorded answer must share with a call to be served it.
+    #[serde(rename = "match")]
+    pub matched: Matched,
     /// `[replay.mcp.<name>]`: the HTTP MCP servers `drsg serve` stands in front of.
     pub mcp: BTreeMap<String, McpServer>,
+}
+
+/// Request parameters by path (`reasoning.effort`): a recorded answer is served
+/// only to a call that sets each one as its recording did, or leaves it unset alike.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct Matched(pub Vec<String>);
+
+impl Default for Matched {
+    fn default() -> Self {
+        Self(
+            [
+                "thinking",
+                "reasoning_effort",
+                "reasoning.effort",
+                "output_config.effort",
+                "generationConfig.thinkingConfig",
+            ]
+            .map(String::from)
+            .to_vec(),
+        )
+    }
 }
 
 impl Config {
@@ -379,6 +404,21 @@ mod tests {
         );
         assert_eq!(cfg.upstream_timeout(Format::Anthropic).secs.get(), 900);
         assert!(toml::from_str::<Config>("upstream_timeout_secs = 0").is_err());
+    }
+
+    #[test]
+    fn answers_are_matched_on_thinking_and_effort_unless_the_user_names_others() {
+        assert!(
+            parse("")
+                .matched
+                .0
+                .contains(&"reasoning_effort".to_string())
+        );
+        assert_eq!(
+            parse("match = [\"temperature\"]").matched.0,
+            ["temperature"]
+        );
+        assert!(parse("match = []").matched.0.is_empty());
     }
 
     #[test]

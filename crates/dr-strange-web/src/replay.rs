@@ -493,7 +493,7 @@ fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
         source: None,
     };
     if call.policy != Policy::Record {
-        match replayed(&recorded, call) {
+        match replayed(&state.relay.options.config.matched.0, &recorded, call) {
             Ok(Some(hit)) => {
                 recorded.served = Served::Replay;
                 recorded.source = Some(hit.run.clone());
@@ -625,13 +625,19 @@ fn keep(relay: &Relay, r: &Recorded, id: &str, answer: &Value, issued: bool) {
     }
 }
 
-/// The recorded answer to serve, `None` to ask the model, or a refusal.
-fn replayed(r: &Recorded, call: &Incoming) -> Result<Option<lookup::Hit>, Outgoing> {
+/// The recorded answer to serve, `None` to ask the model, or a refusal;
+/// `matched` names the parameters it must have been recorded under.
+fn replayed(
+    matched: &[String],
+    r: &Recorded,
+    call: &Incoming,
+) -> Result<Option<lookup::Hit>, Outgoing> {
     let ask = Ask {
         plane: &r.plane,
         format: call.format,
         pin: call.policy.pin(),
         model: r.request.model.as_deref(),
+        params: matched,
     };
     match lookup::lookup(&r.db, &ask, &r.request) {
         Ok(Lookup::Hit(hit)) => Ok(Some(hit)),

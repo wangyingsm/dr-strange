@@ -11,8 +11,10 @@
 //! latest recording, counting only answers given live: a replayed answer is
 //! recorded too, as a copy, and is neither served nor counted. Under a pin only
 //! the pinned runs' answers count, and
-//! otherwise only those recorded for the model the call names (an answer
-//! recorded before requests' models were kept counts for any). Only an answer
+//! otherwise only those recorded for the model the call names and under the
+//! call's own values of the parameters `[replay] match` lists, its thinking
+//! switch and effort unless set otherwise (an answer recorded before requests'
+//! models or parameters were kept counts for any). Only an answer
 //! recorded in the call's own wire format can be served, since what is served
 //! is the body the client of that run received; one recorded from an agent's
 //! export without such a body is never served.
@@ -29,7 +31,7 @@ use crate::error::Result;
 use crate::fold::{self, NEXT, RunsPlane};
 use crate::live::{Format, run_name};
 use crate::runs::{self, headline};
-use crate::wire::Request;
+use crate::wire::{Params, Request};
 
 /// What to look up a call in.
 #[derive(Debug, Clone, Copy)]
@@ -43,6 +45,9 @@ pub struct Ask<'a> {
     /// The model the call names: without a pin, only answers recorded for it
     /// are served.
     pub model: Option<&'a str>,
+    /// The request parameters, by path, that without a pin only answers
+    /// recorded under the call's own values are served for.
+    pub params: &'a [String],
 }
 
 /// The recorded runs a pinned replay serves from.
@@ -94,6 +99,9 @@ pub struct Hit {
     pub of: usize,
     /// The model its response reported, when it reported one.
     pub model: Option<String>,
+    /// The matched parameters it was recorded under, as JSON; `None` when it
+    /// was recorded before parameters were kept.
+    pub params: Option<String>,
 }
 
 /// One continuation the plane holds where a call left it.
@@ -206,7 +214,7 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         let siblings = siblings(&handle, node)?;
         miss(messages, reason, siblings)
     };
-    let answers = match served_from(answers, ask) {
+    let answers = match served_from(answers, ask, &request.params) {
         Ok(answers) => answers,
         Err(reason) => return unserved(&reason),
     };
@@ -248,6 +256,7 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         runs: answer.edges.len(),
         of,
         model: Some(str_prop(edge, "model")).filter(|m| !m.is_empty()),
+        params: recorded_params(edge).map(|p| p.pick(ask.params).to_json()),
     }))
 }
 
@@ -426,8 +435,13 @@ fn run_of(edge: &EdgeRecord) -> String {
 }
 
 /// The recordings `ask` may be served from: answers given live, a pin's runs'
-/// or else those made for the model the call names; why none are, when none are.
-fn served_from(answers: Vec<Answer>, ask: &Ask<'_>) -> std::result::Result<Vec<Answer>, String> {
+/// or else those made for the model the call names under its own `params`;
+/// why none are, when none are.
+fn served_from(
+    answers: Vec<Answer>,
+    ask: &Ask<'_>,
+    params: &Params,
+) -> std::result::Result<Vec<Answer>, String> {
     let copies: Vec<String> = answers
         .iter()
         .flat_map(|a| &a.edges)
@@ -441,13 +455,13 @@ fn served_from(answers: Vec<Answer>, ask: &Ask<'_>) -> std::result::Result<Vec<A
             copies.len()
         ));
     }
-    match (ask.pin, ask.model) {
+    let answers = match (ask.pin, ask.model) {
         (Some(pin), _) => {
             let answers = kept(answers, |e| pin.admits(&run_of(e)));
             if answers.is_empty() {
                 return Err(pin.unreached(copies.iter().any(|run| pin.admits(run))));
             }
-            Ok(answers)
+            return Ok(answers);
         }
         (None, Some(model)) => {
             let others = other_models(&answers, model);
@@ -458,9 +472,47 @@ fn served_from(answers: Vec<Answer>, ask: &Ask<'_>) -> std::result::Result<Vec<A
                     others.join(", ")
                 ));
             }
-            Ok(answers)
+            answers
         }
-        (None, None) => Ok(answers),
+        (None, None) => answers,
+    };
+    under(answers, params, ask.params)
+}
+
+/// `answers` with only the recordings made under `params` at each of `paths`;
+/// why none are, naming the values they were made under, when none are.
+fn under(
+    answers: Vec<Answer>,
+    params: &Params,
+    paths: &[String],
+) -> std::result::Result<Vec<Answer>, String> {
+    let mut others: Vec<String> = answers
+        .iter()
+        .flat_map(|a| &a.edges)
+        .filter_map(recorded_params)
+        .map(|p| format!("`{}`", p.pick(paths).to_json()))
+        .collect();
+    let answers = kept(answers, |e| {
+        recorded_params(e).is_none_or(|p| p.agree(params, paths))
+    });
+    if answers.is_empty() {
+        others.sort_unstable();
+        others.dedup();
+        return Err(format!(
+            "no run asking with `{}` answered here, only {}",
+            params.pick(paths).to_json(),
+            others.join(", ")
+        ));
+    }
+    Ok(answers)
+}
+
+/// The parameters an answer was recorded under; `None` for one recorded
+/// before they were kept, which is served under any.
+fn recorded_params(edge: &EdgeRecord) -> Option<Params> {
+    match edge.properties.get("params").map(|p| &p.value) {
+        Some(PropValue::Str(text)) => Params::from_json(text),
+        _ => None,
     }
 }
 
@@ -603,6 +655,7 @@ mod tests {
             format,
             pin: pin.map(Pin::Run),
             model: None,
+            params: &[],
         }
     }
 
@@ -612,6 +665,7 @@ mod tests {
             format: Format::OpenAi,
             pin: Some(Pin::Prefix(prefix)),
             model: None,
+            params: &[],
         }
     }
 
@@ -814,7 +868,162 @@ mod tests {
             format: Format::OpenAi,
             pin: None,
             model: Some(model),
+            params: &[],
         }
+    }
+
+    /// Records `q` asked with `params` besides its messages, answered `answer`.
+    fn record_with(db: &Database, run: &str, params: Value, answer: &str, at: &str) {
+        let mut call = json!({"messages": [user("q")]});
+        if let (Some(call), Some(params)) = (call.as_object_mut(), params.as_object()) {
+            call.extend(params.clone());
+        }
+        record_call(db, run, call, answer, at, true);
+    }
+
+    /// `q` asked with `params`.
+    fn read_with(params: Value) -> Request {
+        let mut call = json!({"messages": [user("q")]});
+        if let (Some(call), Some(params)) = (call.as_object_mut(), params.as_object()) {
+            call.extend(params.clone());
+        }
+        openai::request(&call, &mut CallIds::default(), &Noise::none()).unwrap()
+    }
+
+    fn matching<'a>(plane: &'a RunsPlane, params: &'a [String]) -> Ask<'a> {
+        Ask {
+            params,
+            ..ask(plane, Format::OpenAi, None)
+        }
+    }
+
+    #[test]
+    fn a_call_is_served_only_answers_recorded_under_its_own_thinking_switch() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        let off = json!({"thinking": {"type": "disabled"}});
+        record_with(
+            &db,
+            "on",
+            json!({"thinking": {"type": "enabled"}}),
+            "first",
+            "2026-12-10T10:00:00Z",
+        );
+        record_with(&db, "off1", off.clone(), "second", "2026-12-10T10:00:01Z");
+        record_with(&db, "off2", off.clone(), "second", "2026-12-10T10:00:02Z");
+        let names = crate::config::Matched::default().0;
+        let on = hit(lookup(
+            &db,
+            &matching(&p, &names),
+            &read_with(json!({"thinking": {"type": "enabled"}})),
+        )
+        .unwrap());
+        assert_eq!((answered(&on), on.runs, on.of), ("first", 1, 1));
+        assert_eq!(
+            on.params.as_deref(),
+            Some(r#"{"thinking":{"type":"enabled"}}"#)
+        );
+        let off = hit(lookup(&db, &matching(&p, &names), &read_with(off)).unwrap());
+        assert_eq!((answered(&off), off.runs, off.of), ("second", 2, 2));
+        let unset = miss(lookup(&db, &matching(&p, &names), &read_with(json!({}))).unwrap());
+        assert_eq!(
+            unset.reason,
+            r#"no run asking with `{}` answered here, only `{"thinking":{"type":"disabled"}}`, `{"thinking":{"type":"enabled"}}`"#,
+            "a call that leaves it unset is a call of its own"
+        );
+        let pinned = Ask {
+            pin: Some(Pin::Run("on")),
+            ..matching(&p, &names)
+        };
+        let crossed = hit(lookup(&db, &pinned, &read_with(json!({}))).unwrap());
+        assert_eq!(
+            answered(&crossed),
+            "first",
+            "a pin crosses parameters by name"
+        );
+    }
+
+    #[test]
+    fn a_parameter_not_matched_on_does_not_split_the_answers() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        record_with(
+            &db,
+            "a",
+            json!({"temperature": 0}),
+            "yes",
+            "2026-12-10T10:00:00Z",
+        );
+        record_with(
+            &db,
+            "b",
+            json!({"temperature": 1}),
+            "yes",
+            "2026-12-10T10:00:01Z",
+        );
+        let names = crate::config::Matched::default().0;
+        let found = hit(lookup(
+            &db,
+            &matching(&p, &names),
+            &read_with(json!({"temperature": 0.5})),
+        )
+        .unwrap());
+        assert_eq!((found.runs, found.of), (2, 2));
+        assert_eq!(
+            found.params.as_deref(),
+            Some("{}"),
+            "none of the matched ones was set"
+        );
+        let temperature = ["temperature".to_string()];
+        let split = hit(lookup(
+            &db,
+            &matching(&p, &temperature),
+            &read_with(json!({"temperature": 1})),
+        )
+        .unwrap());
+        assert_eq!(
+            (split.run.as_str(), split.of),
+            ("b", 1),
+            "once named, it does"
+        );
+    }
+
+    /// Takes the parameters off every answer, as a plane recorded before they were kept.
+    fn unkept(db: &Database) {
+        let handle = db.plane(plane().as_str()).unwrap();
+        let mut txn = handle.write().unwrap();
+        for node in handle.query().scan_label("Msg").nodes().unwrap() {
+            for edge in handle.neighbors(node.id, Dir::In, Some(NEXT)).unwrap() {
+                let null = dr_strange_core::PropDesc::new(PropValue::Null);
+                txn.set_edge_prop(edge.edge, "params", null).unwrap();
+            }
+        }
+        txn.commit().unwrap();
+    }
+
+    #[test]
+    fn an_answer_recorded_before_parameters_were_kept_is_served_under_any() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        record_with(
+            &db,
+            "old~1",
+            json!({"reasoning_effort": "low"}),
+            "yes",
+            "2026-12-10T10:00:00Z",
+        );
+        record_with(
+            &db,
+            "old~2",
+            json!({"reasoning_effort": "low"}),
+            "yes",
+            "2026-12-10T10:00:01Z",
+        );
+        unkept(&db);
+        let names = crate::config::Matched::default().0;
+        let high = read_with(json!({"reasoning_effort": "high"}));
+        let found = hit(lookup(&db, &matching(&p, &names), &high).unwrap());
+        assert_eq!((answered(&found), found.params.as_deref()), ("yes", None));
     }
 
     #[test]

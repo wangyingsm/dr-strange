@@ -543,6 +543,42 @@ async fn a_call_is_served_only_answers_recorded_for_the_model_it_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_call_is_served_only_answers_recorded_under_its_own_thinking_switch() {
+    let (upstream, seen) = stub_by(|body| {
+        let thinking = body["thinking"]["type"].as_str().unwrap_or("default");
+        let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": format!("thinking {thinking}")}}]});
+        ("application/json", answer.to_string())
+    });
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    let thinking = |t: &str| {
+        json!({"model": "m", "messages": [{"role": "user", "content": "q"}],
+            "thinking": {"type": t}, "temperature": 0})
+    };
+
+    post(&client, &url("record"), &thinking("enabled")).await;
+    post(&client, &url("record"), &thinking("disabled")).await;
+    let off = post(&client, &url("strict"), &thinking("disabled")).await;
+    assert_eq!(said(off).await, "thinking disabled");
+    let mut on = thinking("enabled");
+    on["temperature"] = json!(1);
+    let on = post(&client, &url("strict"), &on).await;
+    assert_eq!(
+        said(on).await,
+        "thinking enabled",
+        "temperature is not matched on"
+    );
+    let refused = post(&client, &url("strict"), &chat("q")).await;
+    assert_eq!(refused.status(), 422);
+    let why = refused.text().await.unwrap();
+    assert!(why.contains("no run asking with `{}`"), "{why}");
+    assert_eq!(seen.lock().unwrap().len(), 2, "none reached the provider");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_replayed_answer_is_recorded_as_a_copy_and_never_served_or_counted() {
     let asked = std::sync::atomic::AtomicUsize::new(0);
     let (upstream, seen) = stub_by(move |_| {
