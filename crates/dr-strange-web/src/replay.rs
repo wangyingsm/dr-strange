@@ -572,6 +572,9 @@ fn served(
     if let Some(model) = hit.model.and_then(|m| HeaderValue::from_str(&m).ok()) {
         headers.push((HeaderName::from_static("x-drsg-model"), model));
     }
+    if let Some(params) = hit.params.and_then(|p| HeaderValue::from_str(&p).ok()) {
+        headers.push((HeaderName::from_static("x-drsg-params"), params));
+    }
     let answer = serde_json::from_str::<Value>(&raw).map(|mut answer| {
         if recorded.whole.is_some() {
             let id = relay.threads().issue(call.format);

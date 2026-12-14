@@ -562,6 +562,11 @@ async fn a_call_is_served_only_answers_recorded_under_its_own_thinking_switch() 
     post(&client, &url("record"), &thinking("enabled")).await;
     post(&client, &url("record"), &thinking("disabled")).await;
     let off = post(&client, &url("strict"), &thinking("disabled")).await;
+    assert_eq!(
+        header(&off, "x-drsg-params").as_deref(),
+        Some(r#"{"thinking":{"type":"disabled"}}"#),
+        "the matched parameters it was recorded under"
+    );
     assert_eq!(said(off).await, "thinking disabled");
     let mut on = thinking("enabled");
     on["temperature"] = json!(1);
