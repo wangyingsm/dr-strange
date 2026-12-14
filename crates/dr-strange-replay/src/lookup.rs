@@ -1002,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_recorded_before_parameters_were_kept_is_served_under_any() {
+    fn an_answer_recorded_before_parameters_were_kept_is_served_under_any_until_stamped() {
         let db = Database::in_memory().unwrap();
         let p = plane();
         record_with(
@@ -1024,6 +1024,47 @@ mod tests {
         let high = read_with(json!({"reasoning_effort": "high"}));
         let found = hit(lookup(&db, &matching(&p, &names), &high).unwrap());
         assert_eq!((answered(&found), found.params.as_deref()), ("yes", None));
+
+        let set = [crate::stamp::parse_param("reasoning_effort=low").unwrap()];
+        let runs = ["prefix:old".to_string(), "gone".to_string()];
+        let preview =
+            crate::stamp::stamp_params(&db, &p, &runs, &set, fold::Mode::Preview).unwrap();
+        assert_eq!(
+            (preview.runs.len(), preview.answers, preview.applied),
+            (2, 2, false)
+        );
+        assert_eq!(preview.unknown, ["gone"]);
+        assert!(
+            hit(lookup(&db, &matching(&p, &names), &high).unwrap())
+                .params
+                .is_none(),
+            "a preview writes nothing"
+        );
+        let done = crate::stamp::stamp_params(&db, &p, &runs, &set, fold::Mode::Apply).unwrap();
+        assert!(
+            done.render(&p)
+                .starts_with(r#"stamped `reasoning_effort="low"` on 2 answer(s) of 2 run(s)"#),
+            "{}",
+            done.render(&p)
+        );
+        let refused = miss(lookup(&db, &matching(&p, &names), &high).unwrap());
+        assert!(
+            refused
+                .reason
+                .contains(r#"only `{"reasoning_effort":"low"}`"#),
+            "{}",
+            refused.reason
+        );
+        let low = hit(lookup(
+            &db,
+            &matching(&p, &names),
+            &read_with(json!({"reasoning_effort": "low"})),
+        )
+        .unwrap());
+        assert_eq!(
+            (low.runs, low.params.as_deref()),
+            (2, Some(r#"{"reasoning_effort":"low"}"#))
+        );
     }
 
     #[test]

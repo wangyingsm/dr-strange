@@ -4989,27 +4989,34 @@ pub fn replay_forget(
 pub struct RunStamp<'a> {
     /// The code plane, or the runs plane beside it.
     pub plane: &'a str,
-    /// The runs: names, keys, or `tree:<prefix>`.
+    /// The runs: names, keys, `tree:<prefix>` or `prefix:<name>`.
     pub runs: &'a [String],
     /// The commit, as written.
-    pub rev: &'a str,
+    pub rev: Option<&'a str>,
+    /// Parameter values for their answers, each `path=value`.
+    pub params: &'a [String],
     /// Whether to write it.
     pub apply: bool,
 }
 
-/// `replay stamp`: gives runs a commit by hand, resolved through the history.
+/// `replay stamp`: gives runs a commit, resolved through the history, or
+/// their answers parameter values, by hand.
 #[cfg(feature = "replay")]
 pub fn replay_stamp(db: &Database, stamp: &RunStamp<'_>, out: &mut dyn Write) -> Result<()> {
     use dr_strange_replay::{fold, rev};
     let plane = fold::RunsPlane::named(stamp.plane);
-    let sha = rev::resolve(db, &plane, stamp.rev)?;
+    let by_hand = dr_strange_replay::stamp::ByHand {
+        runs: stamp.runs.to_vec(),
+        rev: stamp.rev.map(|r| rev::resolve(db, &plane, r)).transpose()?,
+        params: stamp.params.to_vec(),
+    };
     let mode = if stamp.apply {
         fold::Mode::Apply
     } else {
         fold::Mode::Preview
     };
-    let stamped = dr_strange_replay::stamp::stamp(db, &plane, stamp.runs, &sha, mode)?;
-    out.write_all(stamped.render(&plane).as_bytes())?;
+    let stamped = dr_strange_replay::stamp::by_hand(db, &plane, &by_hand, mode)?;
+    out.write_all(stamped.as_bytes())?;
     Ok(())
 }
 
@@ -5703,7 +5710,8 @@ mod tests {
         let mut stamp = RunStamp {
             plane: "code",
             runs: &runs,
-            rev: "CAFE1234",
+            rev: Some("CAFE1234"),
+            params: &[],
             apply: false,
         };
         let dry = cap(|o| replay_stamp(&db, &stamp, o));
@@ -5715,9 +5723,19 @@ mod tests {
         cap(|o| replay_stamp(&db, &stamp, o));
         let listed = cap(|o| replay_runs(&db, "code", None, o));
         assert!(listed.contains("@ cafe1234 (by hand)"), "{listed}");
-        stamp.rev = "main";
+        stamp.rev = Some("main");
         let err = replay_stamp(&db, &stamp, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("code_git"), "{err}");
+        stamp.rev = None;
+        let err = replay_stamp(&db, &stamp, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("or both"), "{err}");
+        let params = ["thinking.type=disabled".to_string()];
+        stamp.params = &params;
+        let none = cap(|o| replay_stamp(&db, &stamp, o));
+        assert!(
+            none.starts_with("stamped `thinking.type=\"disabled\"` on 0 answer(s) of 1 run(s)"),
+            "an import kept no body to serve: {none}"
+        );
     }
 
     #[test]

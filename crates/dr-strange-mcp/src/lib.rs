@@ -1631,12 +1631,18 @@ struct StampReq {
     /// `myrepo_runs`.
     #[serde(default = "default_plane")]
     plane: String,
-    /// The runs, by the name `runs` lists, by key, or `tree:<prefix>` for
-    /// every run made on that working tree.
+    /// The runs, by the name `runs` lists, by key, `tree:<prefix>` for every
+    /// run made on that working tree, or `prefix:<name>` for every run whose
+    /// name starts with it.
     runs: Vec<String>,
     /// The commit: a sha, or a branch, tag or `HEAD~n` the repository's
     /// history plane resolves.
-    rev: String,
+    #[serde(default)]
+    rev: Option<String>,
+    /// Parameter values for the runs' answers, each `path=value`
+    /// (`thinking.type=disabled`), the value read as JSON where it is JSON.
+    #[serde(default)]
+    params: Vec<String>,
     /// Write the stamp; without it, only report what would be stamped.
     #[serde(default)]
     apply: bool,
@@ -2534,18 +2540,26 @@ fn forget_logic(db: &Database, req: ForgetReq) -> AnyResult<Value> {
     Ok(Value::String(forgotten.render(&plane)))
 }
 
-/// `stamp`: runs given a commit by hand.
+/// `stamp`: runs given a commit, or their answers parameter values, by hand.
 fn stamp_logic(db: &Database, req: StampReq) -> AnyResult<Value> {
     use dr_strange_replay::fold::{Mode, RunsPlane};
     let plane = RunsPlane::named(&req.plane);
-    let sha = dr_strange_replay::rev::resolve(db, &plane, &req.rev)?;
+    let by_hand = dr_strange_replay::stamp::ByHand {
+        rev: req
+            .rev
+            .as_deref()
+            .map(|r| dr_strange_replay::rev::resolve(db, &plane, r))
+            .transpose()?,
+        runs: req.runs,
+        params: req.params,
+    };
     let mode = if req.apply {
         Mode::Apply
     } else {
         Mode::Preview
     };
-    let stamped = dr_strange_replay::stamp::stamp(db, &plane, &req.runs, &sha, mode)?;
-    Ok(Value::String(stamped.render(&plane)))
+    let stamped = dr_strange_replay::stamp::by_hand(db, &plane, &by_hand, mode)?;
+    Ok(Value::String(stamped))
 }
 
 /// `compare`: two sets of runs against each other.
@@ -4188,8 +4202,12 @@ impl DrStrange {
         partial commit, edits made after the run. Runs are named as `runs` lists \
         them, by key, or `tree:<prefix>` for every run on that working tree; \
         `rev` is a sha, or a branch, tag or `HEAD~n` the repository's history \
-        resolves. A stamped run is marked `rev_by: hand`. Without `apply` it \
-        only reports what would be stamped.")]
+        resolves. A stamped run is marked `rev_by: hand`. `params` instead, or \
+        as well, gives the answers of runs recorded before requests' parameters \
+        were kept the values they were asked with (`thinking.type=disabled`), so \
+        a replay serves them only to calls asking with the same; `prefix:<name>` \
+        names every run whose name starts with it. Without `apply` it only \
+        reports what would be stamped.")]
     async fn stamp(
         &self,
         Parameters(req): Parameters<StampReq>,
@@ -6709,6 +6727,17 @@ mod runs_tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("repo_git"), "{err}");
+        let params =
+            from_value(jval!({"plane": "repo", "runs": [run], "params": ["n=1"]})).unwrap();
+        let params = text(stamp_logic(&db, params).unwrap());
+        assert!(params.starts_with("would stamp `n=1`"), "{params}");
+        let neither = from_value(jval!({"plane": "repo", "runs": [run]})).unwrap();
+        assert!(
+            stamp_logic(&db, neither)
+                .unwrap_err()
+                .to_string()
+                .contains("or both")
+        );
     }
 
     #[test]
