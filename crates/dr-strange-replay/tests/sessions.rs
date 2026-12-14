@@ -155,6 +155,32 @@ fn a_session_lists_its_own_runs_and_no_other() {
 }
 
 #[test]
+fn a_selector_narrows_a_listing_by_what_its_answers_were_asked_with() {
+    let (db, _) = executions();
+    let plane = RunsPlane::named(PLANE);
+    let select = |s: &str| dr_strange_replay::compare::Selector::parse(s).unwrap();
+    let kept = select("@temperature=0,served=replay");
+    let out = listing(
+        &db,
+        &Listing {
+            select: Some(&kept),
+            ..Listing::default()
+        },
+    );
+    assert!(out.contains(": 1 run(s) of 1 task(s)\n"), "{out}");
+    let none = select("@temperature=1");
+    let out = runs(
+        &plane.open(&db).unwrap(),
+        &Listing {
+            select: Some(&none),
+            ..Listing::default()
+        },
+    )
+    .unwrap();
+    assert!(out.contains(": 0 run(s) of 0 task(s)\n"), "{out}");
+}
+
+#[test]
 fn diverge_quotes_a_block_cut_short_whole_or_not_at_all() {
     let (db, _) = executions();
     let plane = RunsPlane::named(PLANE).open(&db).unwrap();

@@ -13,8 +13,10 @@
 use ahash::{AHashMap, AHashSet};
 use dr_strange_core::{Dir, NodeId, NodeRecord, PlaneHandle, PropValue};
 
+use crate::compare::Selector;
 use crate::error::Result;
 use crate::fold::{ENDS, NEXT, OF};
+use crate::path::Paths;
 
 /// Runs listed per task before the rest are only counted.
 const RUNS_SHOWN: usize = 20;
@@ -28,6 +30,8 @@ pub struct Listing<'a> {
     pub task: Option<&'a str>,
     /// Only runs of this declared name, or of every name it begins.
     pub session: Option<&'a str>,
+    /// Only runs this selector keeps.
+    pub select: Option<&'a Selector>,
     /// At most this many tasks.
     pub limit: Option<usize>,
 }
@@ -124,7 +128,7 @@ pub fn runs(plane: &PlaneHandle<'_>, ask: &Listing<'_>) -> Result<String> {
             "\n… {hidden} more task(s): raise the limit to list them\n"
         ));
     }
-    let narrowed = ask.task.is_some() || ask.session.is_some();
+    let narrowed = ask.task.is_some() || ask.session.is_some() || ask.select.is_some();
     out.push_str(if total == 0 && narrowed {
         "\nnext: `runs` with nothing narrowing it lists every task\n"
     } else if total == 0 {
@@ -142,6 +146,7 @@ fn selected(
     ask: &Listing<'_>,
     wanted: Option<&AHashSet<String>>,
 ) -> Result<(ByTask, Texts)> {
+    let mut paths = Paths::new(plane);
     let mut by_task = ByTask::new();
     let mut texts = Texts::new();
     for node in plane.query().scan_label("Run").nodes()? {
@@ -155,6 +160,11 @@ fn selected(
         else {
             continue;
         };
+        if let Some(select) = ask.select
+            && !select.lists(plane, &mut paths, &node, of.node)?
+        {
+            continue;
+        }
         if !texts.contains_key(&of.node) {
             let Some(task) = plane.node(of.node)? else {
                 continue;
@@ -189,6 +199,9 @@ fn described(name: &str, ask: &Listing<'_>, wanted: Option<&AHashSet<String>>) -
     let mut out = format!("`{name}`");
     if let (Some(asked), Some(names)) = (ask.session, wanted) {
         out.push_str(&format!(" · {}", named(asked, names)));
+    }
+    if let Some(select) = ask.select {
+        out.push_str(&format!(" · selected by `{}`", select.written()));
     }
     if let Some(task) = ask.task {
         out.push_str(&format!(" · tasks matching `{task}`"));

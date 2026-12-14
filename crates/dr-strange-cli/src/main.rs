@@ -1024,6 +1024,10 @@ enum ReplayCmd {
         /// declared name it begins.
         #[arg(long)]
         session: Option<String>,
+        /// Only the runs this selector keeps, written as a side of
+        /// `replay compare` is (`model=…`, `@thinking.type=disabled`, …).
+        #[arg(long)]
+        select: Option<String>,
         /// At most this many tasks.
         #[arg(long)]
         limit: Option<usize>,
@@ -2476,14 +2480,16 @@ fn run_replay_read(
             plane,
             task,
             session,
+            select,
             limit,
         } => {
             let listing = dr_strange_replay::runs::Listing {
                 task: task.as_deref(),
                 session: session.as_deref(),
+                select: None,
                 limit,
             };
-            commands::replay_runs(db, &plane, listing, out)
+            commands::replay_runs(db, &plane, listing, select.as_deref(), out)
         }
         ReplayCmd::Diverge {
             task,

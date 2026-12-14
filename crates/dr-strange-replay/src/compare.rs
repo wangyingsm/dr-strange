@@ -157,6 +157,38 @@ impl Selector {
         })
     }
 
+    /// The selector as written.
+    pub fn written(&self) -> &str {
+        &self.written
+    }
+
+    /// Whether a listing keeps `run`, a run of `task`: every filter admits it,
+    /// and a replayed run is left out only when `served=` says so.
+    pub(crate) fn lists(
+        &self,
+        plane: &PlaneHandle<'_>,
+        paths: &mut Paths<'_, '_>,
+        run: &NodeRecord,
+        task: NodeId,
+    ) -> Result<bool> {
+        let asks_params = self.filters.iter().any(|f| matches!(f, Filter::Param(..)));
+        if !asks_params && self.served().is_none() {
+            return Ok(self.matches(run, &[]));
+        }
+        let path = paths.of_run(run.external_key.clone().unwrap_or_default(), task)?;
+        if let Some(served) = self.served()
+            && served != crate::path::replayed(plane, run, &path)?
+        {
+            return Ok(false);
+        }
+        let params = if asks_params {
+            crate::path::params(plane, &path)?
+        } else {
+            Vec::new()
+        };
+        Ok(self.matches(run, &params))
+    }
+
     /// The selector with each `rev=` and `base=` resolved to the commit it names in the
     /// history beside `plane`.
     pub fn resolved(mut self, db: &Database, plane: &RunsPlane) -> Result<Self> {

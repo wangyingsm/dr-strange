@@ -4823,16 +4823,26 @@ pub fn replay_import(
     Ok(())
 }
 
-/// The runs in `plane` (a code plane or its runs plane) that `listing`
-/// keeps, listed as it says.
+/// The runs in `plane` (a code plane or its runs plane) that `listing` and
+/// the selector `select` keep, listed as `listing` says.
 #[cfg(feature = "replay")]
 pub fn replay_runs(
     db: &Database,
     plane: &str,
     listing: dr_strange_replay::runs::Listing<'_>,
+    select: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let plane = dr_strange_replay::fold::RunsPlane::named(plane).open(db)?;
+    use dr_strange_replay::compare::Selector;
+    let runs = dr_strange_replay::fold::RunsPlane::named(plane);
+    let select = select
+        .map(|s| Selector::parse(s)?.resolved(db, &runs))
+        .transpose()?;
+    let plane = runs.open(db)?;
+    let listing = dr_strange_replay::runs::Listing {
+        select: select.as_ref(),
+        ..listing
+    };
     out.write_all(dr_strange_replay::runs::runs(&plane, &listing)?.as_bytes())?;
     Ok(())
 }
@@ -5688,7 +5698,7 @@ mod tests {
         assert!(dry.contains("no run named `nope`"), "{dry}");
         let done = cap(|o| replay_forget(&db, "code", &names[..1], true, o));
         assert!(done.starts_with("forgot 1 run(s)"), "{done}");
-        let listed = cap(|o| replay_runs(&db, "code", Default::default(), o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), None, o));
         assert!(listed.contains("2 run(s)"), "{listed}");
     }
 
@@ -5729,7 +5739,7 @@ mod tests {
         );
         stamp.apply = true;
         cap(|o| replay_stamp(&db, &stamp, o));
-        let listed = cap(|o| replay_runs(&db, "code", Default::default(), o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), None, o));
         assert!(listed.contains("@ cafe1234 (by hand)"), "{listed}");
         stamp.rev = Some("main");
         let err = replay_stamp(&db, &stamp, &mut Vec::new()).unwrap_err();
@@ -5776,20 +5786,33 @@ mod tests {
             again.starts_with("0 run(s) added, 3 already present: 0 node(s), 0 edge(s)"),
             "{again}"
         );
-        let listed = cap(|o| replay_runs(&db, "code", Default::default(), o));
+        let listed = cap(|o| replay_runs(&db, "code", Default::default(), None, o));
         assert!(
             listed.starts_with("`code_runs`: 3 run(s) of 1 task(s)"),
             "{listed}"
         );
         let split = cap(|o| replay_diverge(&db, "code", "data", Default::default(), o));
         assert!(split.contains("2 branches at the environment"), "{split}");
+        let none = cap(|o| replay_runs(&db, "code", Default::default(), Some("served=replay"), o));
+        assert!(none.contains(": 0 run(s) of 0 task(s)"), "{none}");
+        assert!(
+            replay_runs(
+                &db,
+                "code",
+                Default::default(),
+                Some("model"),
+                &mut Vec::new()
+            )
+            .is_err(),
+            "a selector without `=` is refused"
+        );
     }
 
     #[test]
     #[cfg(feature = "replay")]
     fn replay_runs_on_a_plane_with_none_says_how_to_import() {
         let db = Database::in_memory().unwrap();
-        let err = replay_runs(&db, "code", Default::default(), &mut Vec::new()).unwrap_err();
+        let err = replay_runs(&db, "code", Default::default(), None, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("drsg replay import"), "{err}");
     }
 
