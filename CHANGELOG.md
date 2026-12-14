@@ -20,6 +20,20 @@ All notable changes to Dr Strange are documented here. The format is based on
   `--full` widen its excerpts, and `--no-text` on `runs`, `diverge` and `diff`
   leaves every message's text out. The MCP verbs take the same options, and
   `diff` and `show` are new verbs (#160).
+- Replay reads pictures, sound, video and files in every wire format: Anthropic
+  `image` and `document`, OpenAI `image_url`, `input_audio` and `file`,
+  Responses `input_image` and `input_file`, Gemini `inlineData` and `fileData`.
+  Each is kept with its media type and its bytes or link, and keys as it did
+  before. A picture a tool returned is kept beside the tool's text instead of
+  written into it as JSON, and a replayed tool result serves it back as an MCP
+  image. `show`, `diverge`, `diff`, `runs` and the Runs view name each part by
+  type, size and digest (`[image/png 412 KB sha:3f9a…]`), never its bytes.
+
+### Changed
+
+- A tool result that carried a picture or a file keys differently from before,
+  since the picture is no longer part of its text: a call recorded with one
+  misses until it is recorded again. Every other message keys as before.
 
 ### Fixed
 

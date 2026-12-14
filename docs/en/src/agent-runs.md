@@ -55,6 +55,23 @@ served a different tool is not the model answering differently — the
 distinction this plane exists to draw, since a change to an agent is judged
 against the spread of its runs, not against one of them.
 
+### Pictures, sound and video
+
+A picture, a sound, a video or a file in a message is read the same way in
+every wire format: Anthropic `image` and `document`, OpenAI `image_url`,
+`input_audio` and `file`, Responses `input_image` and `input_file`, and Gemini
+`inlineData` and `fileData`. It is kept with its media type, and with its bytes
+when the message carries them or its URL or file id when it names them. The
+bytes are part of the message's key, so a run shown a different screenshot is a
+different conversation and replay does not serve it the first one's answer. A
+picture a tool returned, such as a computer-use screenshot or an MCP image
+result, is kept beside the tool's text rather than written into it. A replayed
+tool result serves it back as an image. `show`, `diverge`, `diff`, `runs` and
+the Runs view name each part by its type, size and digest, as
+`[image/png 412 KB sha:3f9a…]`, or by its link, and never print its bytes. An
+answer is served as the body that was recorded, so a picture or a sound the
+model produced is served back byte for byte.
+
 ## Checks
 
 What makes a run good is yours to say, in `[[replay.check]]`. `final_matches`

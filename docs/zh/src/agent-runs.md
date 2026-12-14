@@ -42,6 +42,19 @@ Claude Code 会录下运行（导入所读取的 `index.jsonl` 需要 2.1.274 �
 这个平面要划出的区分：对智能体的一次改动，要拿它各次运行的离散程度来评判，而不是
 拿其中某一次。
 
+### 图片、声音与视频
+
+消息中的图片、声音、视频或文件，在每种线上格式中都按同一方式读取：Anthropic 的
+`image` 与 `document`，OpenAI 的 `image_url`、`input_audio` 与 `file`，Responses 的
+`input_image` 与 `input_file`，以及 Gemini 的 `inlineData` 与 `fileData`。保存时
+带上它的媒体类型；消息携带其字节时保存字节，只给出 URL 或文件 id 时保存该链接。字节
+计入消息的键，因此看到另一张截图的运行是另一段对话，回放不会把前一段的回答提供给它。
+工具返回的图片，例如 computer use 的截图或 MCP 的图片结果，保存在该工具的文本旁边，
+而不是写进文本中。回放的工具结果会把它作为图片返回。`show`、`diverge`、`diff`、
+`runs` 与 Runs 视图按类型、大小和摘要指名每个部分，形如
+`[image/png 412 KB sha:3f9a…]`，或按其链接指名，从不打印其字节。回答按录制下的
+请求体原样提供，因此模型生成的图片或声音会逐字节原样返回。
+
 ## 检查
 
 一次运行是否合格，由你在 `[[replay.check]]` 中规定。`final_matches` 在最终回答匹配
