@@ -127,7 +127,7 @@ Completions）、`responses`（OpenAI Responses）或 `gemini`；`{policy}` 为 
 的请求头——提供方的密钥与版本请求头、`content-type`、`accept`、`user-agent`——会发往
 `[replay.upstream]` 指定的提供方；返回的是 `content-type`、`request-id`、
 `x-request-id` 与 `retry-after`，另加 `x-drsg-served`（`live` 或 `replay`）、
-已知时的 `x-drsg-run`，以及重放的回答所带的 `x-drsg-replayed-from`（提供该回答的运行）与 `x-drsg-model`（其应答所报告的模型）。任何格式都不读取的调用（例如 `count_tokens`）照样中继，但不录制。
+已知时的 `x-drsg-run`，以及重放的回答所带的 `x-drsg-replayed-from`（提供该回答的运行）、`x-drsg-model`（其应答所报告的模型）与 `x-drsg-params`（录制时 `[replay] match` 所列参数的取值，JSON）。任何格式都不读取的调用（例如 `count_tokens`）照样中继，但不录制。
 提供方自己的状态码原样中继；**422** 表示 `strict` 或固定运行的调用没有录制的回答，以该格式自身的
 错误形状返回（不用 409，因为每个官方 SDK 都会重试 409）；**502** 表示提供方没有应答；**504** 表示提供方未在
 `[replay] upstream_timeout_secs`（未设定时为 600 秒）内应答，消息会指明该配置项。

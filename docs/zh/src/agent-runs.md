@@ -119,6 +119,21 @@ $ GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:7700/replay/myrepo/record/gemini pytho
 重放的回答带有 `x-drsg-replayed-from`，即提供该回答的运行，以及 `x-drsg-model`，即
 应答所报告的作答模型；`x-drsg-run` 则是这次调用自身被录制成的运行。
 
+录制还按请求参数匹配。每个回答都保存其请求体中对话之外的字段——`thinking`、
+`reasoning_effort`、`temperature`、`max_tokens` 等，但不含 `stream`、`metadata` 与
+`user`——`replay` 与 `strict` 只把回答返回给这样的调用：对 `[replay] match` 列出的每个
+参数，其取值与录制时相同，或同样未设置。默认即思考开关与推理强度（`thinking`、
+`reasoning_effort`、`reasoning.effort`、`output_config.effort`、
+`generationConfig.thinkingConfig`），因为它们对回答的影响不亚于模型本身：关闭思考的调用
+永远不会得到开启思考时录制的回答；某个状态上若只有其他取值下的回答，即为未命中，拒绝信息
+会列出已录制的取值。`match = ["temperature", …]` 可指定其他参数，用 `.` 进入对象；未列出
+的参数从不拆分回答，固定运行跨越参数，正如它跨越模型。drsg 3.2 之前录制的回答没有保存
+参数，在任何取值下都会被返回；`replay stamp <run>… --param thinking.type=disabled --apply`
+为所指定运行的回答补上当时请求的取值，无需重新录制即可修正早先录制的平面，
+`prefix:<name>` 指定同一声明名称下的全部运行。重放的回答带有 `x-drsg-params`，即其录制时
+所匹配参数的取值（JSON）；在 `compare` 中，`@thinking.type=disabled` 选中每个回答都以该
+取值请求的运行。
+
 重放的调用同样会被录制，以便 `diverge` 指出重放的智能体在何处离开了录制，但它只是
 副本：它的回答及其运行都标记为 `served: replay`。无论哪种策略或固定方式，副本都不会被
 返回，也不会在某个状态上被计数，因此重放一份录制不会加强它所返回的回答；只有副本到达过

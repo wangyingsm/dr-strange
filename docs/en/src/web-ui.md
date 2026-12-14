@@ -259,8 +259,9 @@ replays** draws them, marked `replay`.
 
 **Compare** sets two groups of runs against each other, as `replay compare`
 does: each side is written as `key=value` filters joined by `,` (`model=…`,
-`since=…`, `rev=…`, `dirty=true`), an empty side is every run but the replayed
-ones, which `served=replay` selects, and the picked
+`since=…`, `rev=…`, `dirty=true`, or `@thinking.type=disabled` for a request
+parameter every answer was asked with), an empty side is every run but the
+replayed ones, which `served=replay` selects, and the picked
 task narrows both. It shows each check's and each calibrated judge's pass rates
 with Fisher's exact test, the judges left out and why, each task's first fork —
 what changed there, and what each branch led to, with the checks whose rates

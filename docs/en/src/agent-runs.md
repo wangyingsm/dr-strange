@@ -157,6 +157,28 @@ or runs a tool. A replayed answer carries `x-drsg-replayed-from`, the run it
 was served from, and `x-drsg-model`, the model that answered as its response
 reported it; `x-drsg-run` names the run the call itself is recorded as.
 
+A recording is matched on the request's parameters too. Each answer keeps the
+fields of its request body other than the conversation — `thinking`,
+`reasoning_effort`, `temperature`, `max_tokens` and the rest, but not `stream`,
+`metadata` or `user` — and `replay` and `strict` serve an answer only to a call
+that sets each parameter `[replay] match` lists as the recording did, or leaves
+it unset alike. By default that is the thinking switch and the effort
+(`thinking`, `reasoning_effort`, `reasoning.effort`, `output_config.effort`,
+`generationConfig.thinkingConfig`), since each changes an answer as much as the
+model does: a call with thinking off is never served an answer recorded with it
+on, and a state where only answers under other values stand is a miss, its
+refusal naming the values that were recorded. `match = ["temperature", …]`
+names others, a `.` stepping into an object; a parameter not listed never
+splits the answers, and a pin crosses parameters as it crosses models. An
+answer recorded before drsg 3.2 kept none and is served under any values;
+`replay stamp <run>… --param thinking.type=disabled --apply` gives the answers
+of the runs it names the values they were asked with, so a plane recorded
+earlier can be put right without recording it again, and `prefix:<name>` names
+every run of one declared name. A replayed answer carries `x-drsg-params`, the
+matched values it was recorded under, as JSON, and in `compare`
+`@thinking.type=disabled` selects the runs whose every answer was asked with
+that value.
+
 A replayed call is recorded too, so that `diverge` shows where a replayed agent
 left the recording, but as a copy: its answer, and its run, are marked
 `served: replay`. A copy is never served and never counted at a state, under

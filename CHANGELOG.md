@@ -6,8 +6,30 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- A replay no longer serves an answer recorded with thinking on to a call with
+  it off, or the other way round. Each recorded answer keeps its request's
+  parameters, every field of the body but the conversation, and `replay` and
+  `strict` serve it only to a call asking with the same values of the
+  parameters `[replay] match` lists: the thinking switch and the effort by
+  default (`thinking`, `reasoning_effort`, `reasoning.effort`,
+  `output_config.effort`, `generationConfig.thinkingConfig`). A state where only
+  answers under other values stand is a miss, and `strict`'s refusal names the
+  values recorded. An answer recorded before parameters were kept is served
+  under any, as before, and a pin crosses parameters as it crosses models
+  (#158).
+
 ### Added
 
+- `replay stamp --param <path=value>` (and `params` on the MCP `stamp` tool)
+  gives the answers of runs recorded earlier the values they were asked with,
+  so a plane can be put right without recording it again; `--rev` is optional
+  once a parameter is given, and `prefix:<name>` names every run of a declared
+  name (#158).
+- A replayed answer carries `x-drsg-params`, the matched parameters it was
+  recorded under, and `compare` selects on them with `@path=value`
+  (`@thinking.type=disabled`) (#158).
 - `[replay] upstream_timeout_secs` sets how long the relay waits for a provider
   to answer one call (600 s, as before, when unset), and
   `anthropic_timeout_secs`, `openai_timeout_secs` and `gemini_timeout_secs`
