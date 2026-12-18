@@ -152,6 +152,17 @@ pub struct Call<'a> {
     pub served: Served,
     /// The run a replayed answer was served from.
     pub replayed_from: Option<&'a str>,
+    /// The call ids the wire carried, which tell apart conversations that say the same.
+    pub wire: Wire<'a>,
+}
+
+/// The raw call ids of one call: those its request carried and those its answer issued.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Wire<'a> {
+    /// The ids the request carried.
+    pub asked: &'a [String],
+    /// The ids the answer issued.
+    pub answered: &'a [String],
 }
 
 /// Where calls are folded, and under what rules.
@@ -187,6 +198,8 @@ pub struct Appended {
 }
 
 const KIND: &str = "run";
+/// A run's property holding every raw call id its answers issued, space-separated.
+const WIRE_IDS: &str = "wire_ids";
 
 /// Where a call joins the plane: after which message, of which run.
 struct Joint<'r> {
@@ -212,10 +225,15 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     let messages = &call.request.messages;
     let chain = chain(messages);
     let runs = live_runs(&handle, rec.source, rec.declared)?;
+    let carries = |r: &NodeRecord| {
+        let ids = runs::text(r, WIRE_IDS);
+        ids.split(' ')
+            .any(|id| !id.is_empty() && call.wire.asked.iter().any(|a| a == id))
+    };
     let found = (1..=messages.len()).rev().find_map(|k| {
         runs.iter()
             .filter(|r| runs::text(r, "tail") == chain[k].as_str())
-            .max_by_key(|r| runs::text(r, "ended"))
+            .max_by_key(|r| (carries(r), runs::text(r, "ended")))
             .map(|r| (k, r))
     });
     let run_name = match found {
@@ -439,6 +457,12 @@ impl Summary<'_> {
             ("env", s(&self.joint.env)),
             ("tail", s(self.tail.as_str())),
         ]);
+        let mut ids = before.map(|r| runs::text(r, WIRE_IDS)).unwrap_or_default();
+        for id in self.call.wire.answered {
+            ids.push(' ');
+            ids.push_str(id);
+        }
+        p.extend(props([(WIRE_IDS, s(ids.trim()))]));
         p.extend(usage(total));
         p.extend(props([(
             "replayed_calls",
@@ -587,9 +611,20 @@ mod tests {
     /// and served as `served`.
     fn call_as(
         db: &Database,
+        who: (Source, Option<&str>),
+        convo: Value,
+        how: (&str, &str, Served),
+    ) -> Appended {
+        call_wired(db, who, convo, how, Wire::default())
+    }
+
+    /// [`call_as`], its request having carried and its answer issued the raw call ids `wire` names.
+    fn call_wired(
+        db: &Database,
         (source, declared): (Source, Option<&str>),
         convo: Value,
         (answer, at, served): (&str, &str, Served),
+        wire: Wire<'_>,
     ) -> Appended {
         let mut ids = CallIds::default();
         let noise = Noise::none();
@@ -622,6 +657,7 @@ mod tests {
             at,
             served,
             replayed_from: (served == Served::Replay).then_some("earlier"),
+            wire,
         };
         append(db, &rec, &call).unwrap()
     }
@@ -970,5 +1006,55 @@ mod tests {
         assert_eq!(base("exp~2"), "exp");
         assert_eq!(base("exp~x"), "exp~x");
         assert_eq!(base("exp"), "exp");
+    }
+
+    #[test]
+    fn a_call_continues_the_run_whose_answers_issued_the_ids_it_carries() {
+        let db = Database::in_memory().unwrap();
+        let who = (Source::PROXY, Some("x"));
+        let first = [user("hi")];
+        let issued = |id: &str| vec![id.to_string()];
+        let (a, b) = (issued("call_a"), issued("call_b"));
+        let one = call_wired(
+            &db,
+            who,
+            json!(first),
+            ("hello", "2026-12-18T00:00:01Z", Served::Live),
+            Wire {
+                asked: &[],
+                answered: &a,
+            },
+        );
+        let two = call_wired(
+            &db,
+            who,
+            json!(first),
+            ("hello", "2026-12-18T00:00:02Z", Served::Live),
+            Wire {
+                asked: &[],
+                answered: &b,
+            },
+        );
+        assert_ne!(one.run, two.run, "the same words, two runs");
+        let next = json!([user("hi"), {"role": "assistant", "content": "hello"}, user("more")]);
+        let carried = call_wired(
+            &db,
+            who,
+            next.clone(),
+            ("ok", "2026-12-18T00:00:03Z", Served::Live),
+            Wire {
+                asked: &a,
+                answered: &[],
+            },
+        );
+        assert_eq!(
+            carried.run, one.run,
+            "the run that issued call_a, though the other ended later"
+        );
+        let bare = call(&db, Some("x"), next, "ok", "2026-12-18T00:00:04Z");
+        assert_eq!(
+            bare.run, two.run,
+            "with no ids to go by, the run still ending there"
+        );
     }
 }

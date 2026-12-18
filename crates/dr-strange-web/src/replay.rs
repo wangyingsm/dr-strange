@@ -38,7 +38,7 @@ use dr_strange_net::{Destination, Network, NetworkConfig};
 use dr_strange_replay::canon::CallIds;
 use dr_strange_replay::config::{Config, ReplayedUsage, UpstreamTimeout};
 use dr_strange_replay::fold::{RunsPlane, Source};
-use dr_strange_replay::live::{self, Call, Format, Recorder, Served};
+use dr_strange_replay::live::{self, Call, Format, Recorder, Served, Wire};
 use dr_strange_replay::lookup::{self, Ask, Lookup, Miss, Pin};
 use dr_strange_replay::mirror::{Dialect, Mirror};
 use dr_strange_replay::noise::Noise;
@@ -737,7 +737,13 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
     let mut ids = r.ids.clone();
     let folded = (|| -> anyhow::Result<String> {
         let body: Value = serde_json::from_slice(raw)?;
+        let asked: Vec<String> = r.ids.raw().map(str::to_string).collect();
         let response = r.format.response(&body, &mut ids, &r.noise)?;
+        let answered: Vec<String> = ids
+            .raw()
+            .filter(|id| !asked.iter().any(|a| a == id))
+            .map(str::to_string)
+            .collect();
         let raw = String::from_utf8_lossy(raw);
         let signatures = Signatures::new(state.relay.options.config.signature.clone());
         let declared = state.relay.declared(&r.route);
@@ -765,6 +771,10 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
                 at: &at,
                 served: r.served,
                 replayed_from: r.source.as_deref(),
+                wire: Wire {
+                    asked: &asked,
+                    answered: &answered,
+                },
             },
         )?;
         let pinned = match &r.policy {

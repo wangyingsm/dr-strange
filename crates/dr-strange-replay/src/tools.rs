@@ -378,6 +378,7 @@ mod tests {
             at: &at,
             served: Served::Live,
             replayed_from: None,
+            wire: Default::default(),
         };
         append(db, &rec, &call).unwrap().answer
     }

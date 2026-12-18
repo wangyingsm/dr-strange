@@ -111,6 +111,7 @@ fn record(db: &Database, format: Format, name: &str, data: &str) -> String {
         at: "2026-12-14T00:00:00Z",
         served: Served::Live,
         replayed_from: None,
+        wire: Default::default(),
     };
     append(db, &rec, &call).unwrap().key
 }

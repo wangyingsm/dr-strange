@@ -646,6 +646,7 @@ mod tests {
                 at,
                 served,
                 replayed_from: None,
+                wire: Default::default(),
             },
         )
         .unwrap();

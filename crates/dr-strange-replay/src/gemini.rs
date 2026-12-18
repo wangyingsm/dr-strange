@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use crate::canon::{Block, CallIds, Message, Role, sorted_json};
+use crate::canon::{Block, CallIds, MADE_UP_ID, Message, Role, sorted_json};
 use crate::error::{Error, Result};
 use crate::noise::Noise;
 use crate::wire::{Params, Request, Response, Usage};
@@ -179,7 +179,7 @@ fn parts(turn: &Value, calls: &mut Calls, ids: &mut CallIds, noise: &Noise) -> R
             let name = str_of(call, "name")?;
             let raw = match call.get("id").and_then(Value::as_str) {
                 Some(id) => id.to_string(),
-                None => format!("gemini-call-{}", ids.len()),
+                None => format!("{MADE_UP_ID}{}", ids.len()),
             };
             calls.pending.push((name.to_string(), raw.clone()));
             calls.answered.push(false);

@@ -54,6 +54,9 @@ impl CallId {
     }
 }
 
+/// The prefix of an id made up for a call the wire gave none, which tells no conversation apart.
+pub const MADE_UP_ID: &str = "drsg-made-up-";
+
 /// The positional ids one conversation has handed out, by the id the wire carried.
 #[derive(Debug, Default, Clone)]
 pub struct CallIds(AHashMap<String, CallId>);
@@ -66,6 +69,14 @@ impl CallIds {
             .entry(raw.to_string())
             .or_insert_with(|| CallId(format!("c{next}")))
             .clone()
+    }
+
+    /// The ids the wire carried, in no particular order; none made up.
+    pub fn raw(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .keys()
+            .map(String::as_str)
+            .filter(|id| !id.starts_with(MADE_UP_ID))
     }
 
     /// How many distinct ids have been seen.
@@ -502,5 +513,14 @@ mod tests {
     fn sorted_json_sorts_nested_objects_and_keeps_array_order() {
         let v = json!({"b": [3, {"z": 1, "y": "q\""}], "a": null});
         assert_eq!(sorted_json(&v), r#"{"a":null,"b":[3,{"y":"q\"","z":1}]}"#);
+    }
+
+    #[test]
+    fn a_made_up_call_id_is_positioned_but_never_handed_out_as_the_wires() {
+        let mut ids = CallIds::default();
+        ids.position("call_x");
+        ids.position(&format!("{MADE_UP_ID}1"));
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids.raw().collect::<Vec<_>>(), ["call_x"]);
     }
 }

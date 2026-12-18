@@ -61,6 +61,7 @@ fn ask(
         at: &at,
         served: served.0,
         replayed_from: served.1,
+        wire: Default::default(),
     };
     append(db, &rec, &call).unwrap().key
 }
