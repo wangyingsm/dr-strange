@@ -179,6 +179,8 @@ pub(crate) struct LastAnswer {
     pub(crate) answer: String,
     /// The key of the run it was recorded into.
     pub(crate) run: String,
+    /// That run's name.
+    pub(crate) name: String,
     /// The run a replayed answer came from, or the one pinned.
     pub(crate) source: Option<String>,
     /// The policy it was asked under.
@@ -385,7 +387,8 @@ impl Relay {
     }
 
     /// Opens `last` with its tool `calls`, `sent` once the agent has it,
-    /// returning its number on the plane.
+    /// closing its run's earlier answers and those of the run it was replayed
+    /// from; returns its number on the plane.
     fn remember(
         &self,
         plane: &str,
@@ -395,6 +398,11 @@ impl Relay {
     ) -> u64 {
         let mut channels = self.channels();
         let c = channels.entry(plane.to_string()).or_default();
+        // A run that asks the model again, or is being replayed, will make no more of its earlier calls.
+        let done = |o: &Open| o.last.run == last.run || last.source.as_ref() == Some(&o.last.name);
+        for o in c.open.iter_mut().filter(|o| done(o)) {
+            o.calls.clear();
+        }
         let seq = c.next;
         c.next += 1;
         c.open.push_back(Open {
@@ -1217,6 +1225,7 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<(String, u64)> {
             LastAnswer {
                 answer: done.answer,
                 run: done.key,
+                name: done.run.clone(),
                 source: pinned.or_else(|| r.source.clone()),
                 policy: r.policy.clone(),
             },
@@ -1463,6 +1472,7 @@ mod tests {
         LastAnswer {
             answer: format!("msg:{run}"),
             run: format!("run:proxy:{run}"),
+            name: run.to_string(),
             source: None,
             policy,
         }
@@ -1709,5 +1719,26 @@ mod tests {
         );
         let (own, _) = relay.binding("p", ["call_b"].into_iter());
         assert_eq!(own.as_deref(), Some("group~2"));
+    }
+
+    #[test]
+    fn no_call_goes_to_a_run_that_moved_on_or_is_being_replayed() {
+        let relay = relay();
+        relay.remember("p", last("a", Policy::Record), read("x"), true);
+        relay.remember("p", last("a", Policy::Record), Vec::new(), true);
+        relay.remember("p", last("b", Policy::Record), read("x"), true);
+        let replayed = LastAnswer {
+            source: Some("b".into()),
+            ..last("c", Policy::Replay)
+        };
+        relay.remember("p", replayed, read("x"), true);
+        assert_eq!(claim(&relay, "x", None).last.run, "run:proxy:c");
+        assert_eq!(
+            relay
+                .claim("p", reading(&json!({"path": "x"})), None)
+                .map(|c| c.last.run),
+            None,
+            "a moved on, and b is being replayed"
+        );
     }
 }
