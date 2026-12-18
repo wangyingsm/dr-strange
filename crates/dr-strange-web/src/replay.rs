@@ -46,7 +46,7 @@ use dr_strange_replay::noise::Noise;
 use dr_strange_replay::rev::Stamper;
 use dr_strange_replay::sig::Signatures;
 use dr_strange_replay::thread::{self, Threaded, Threads};
-use dr_strange_replay::tools::{self, ToolCall};
+use dr_strange_replay::tools::{self, At, ToolAnswer, ToolCall};
 use dr_strange_replay::{claude_code, sse, wire};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -92,6 +92,45 @@ struct Channels {
     taken: AHashSet<String>,
     /// The run each MCP session's calls were claimed for.
     sessions: AHashMap<String, String>,
+    /// Live tool results kept under the answer their call was claimed for,
+    /// until the agent's next call says whose they were.
+    filed: VecDeque<Filed>,
+}
+
+/// A tool call and the result it got.
+#[derive(Debug, Clone)]
+pub(crate) struct Kept {
+    /// The server's name.
+    pub(crate) server: String,
+    /// The tool.
+    pub(crate) tool: String,
+    /// Its arguments.
+    pub(crate) args: Value,
+    /// The `tools/call` result.
+    pub(crate) result: Value,
+}
+
+impl Kept {
+    fn call(&self) -> ToolCall<'_> {
+        ToolCall {
+            server: &self.server,
+            tool: &self.tool,
+            args: &self.args,
+        }
+    }
+}
+
+/// A live tool result, and where it was kept.
+#[derive(Debug, Clone)]
+pub(crate) struct Filed {
+    /// The call and its result.
+    pub(crate) kept: Kept,
+    /// The answer it was kept under.
+    pub(crate) answer: String,
+    /// The run it was kept under.
+    pub(crate) run: String,
+    /// When it was answered.
+    pub(crate) when: String,
 }
 
 /// An answer an agent got, and the tool calls it still has open.
@@ -212,6 +251,50 @@ impl Relay {
             c.sessions.insert(s.to_string(), last.run.clone());
         }
         Some(last)
+    }
+
+    /// Remembers a live tool result kept under the answer its call was claimed for.
+    pub(crate) fn file(&self, plane: &str, filed: Filed) {
+        let mut channels = self.channels();
+        let kept = &mut channels.entry(plane.to_string()).or_default().filed;
+        kept.push_back(filed);
+        while kept.len() > OPEN_ANSWERS {
+            kept.pop_front();
+        }
+    }
+
+    /// The live results `request` hands back that were kept elsewhere than
+    /// under `run`'s last answer, taken off the list, each with that answer.
+    fn misfiled(&self, plane: &str, run: &str, request: &wire::Request) -> Vec<(Filed, String)> {
+        let returned = tools::returned(request);
+        if returned.is_empty() {
+            return Vec::new();
+        }
+        let mut channels = self.channels();
+        let Some(c) = channels.get_mut(plane) else {
+            return Vec::new();
+        };
+        let Some(asked) = c.open.iter().rev().find(|o| o.last.run == run) else {
+            return Vec::new();
+        };
+        let answer = asked.last.answer.clone();
+        let mut out = Vec::new();
+        for r in &returned {
+            let Some(i) = c
+                .filed
+                .iter()
+                .position(|f| r.is(f.kept.call(), &f.kept.result))
+            else {
+                continue;
+            };
+            let Some(f) = c.filed.remove(i) else {
+                continue;
+            };
+            if f.answer != answer || f.run != run {
+                out.push((f, answer.clone()));
+            }
+        }
+        out
     }
 
     /// Opens `last` with its tool `calls`.
@@ -955,6 +1038,25 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
         if let (Policy::PinPrefix(_), Some(from)) = (&r.policy, &r.source) {
             state.relay.bind(&r.route, &answered, from);
         }
+        for (f, answer) in state.relay.misfiled(&r.route, &done.key, &r.request) {
+            let from = At {
+                answer: &f.answer,
+                run: Some(&f.run),
+                pin: None,
+            };
+            let to = At {
+                answer: &answer,
+                run: Some(&done.key),
+                pin: None,
+            };
+            let answered = ToolAnswer {
+                result: &f.kept.result,
+                when: &f.when,
+            };
+            if let Err(e) = tools::refile(&r.db, &r.plane, from, to, f.kept.call(), answered) {
+                tracing::warn!(plane = %r.route, error = %e, "a tool result was not moved to its agent's run");
+            }
+        }
         let pinned = match &r.policy {
             Policy::Pin(run) => Some(run.clone()),
             _ => None,
@@ -1315,6 +1417,61 @@ mod tests {
             claim(&relay, "x", Some("s1")).run,
             "run:proxy:a",
             "a new run declared, the sessions are let go"
+        );
+    }
+
+    /// A request handing `said` back to a `read` of `path`.
+    fn handing_back(path: &str, said: &str) -> wire::Request {
+        let body = json!({"model": "m", "messages": [
+            {"role": "user", "content": "read it"},
+            {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function",
+                "function": {"name": "mcp__fs__read", "arguments": format!("{{\"path\":\"{path}\"}}")}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": said}]});
+        Format::OpenAi
+            .request(&body, &mut CallIds::default(), &Noise::none())
+            .unwrap()
+    }
+
+    fn result(said: &str) -> Value {
+        json!({"content": [{"type": "text", "text": said}]})
+    }
+
+    fn kept(path: &str, said: &str) -> Kept {
+        Kept {
+            server: "fs".into(),
+            tool: "read".into(),
+            args: json!({"path": path}),
+            result: result(said),
+        }
+    }
+
+    #[test]
+    fn a_result_another_agent_hands_back_is_moved_to_that_agents_answer() {
+        let relay = relay();
+        let filed = |run: &str, said: &str| Filed {
+            kept: kept("x", said),
+            answer: format!("msg:{run}"),
+            run: format!("run:proxy:{run}"),
+            when: "t".into(),
+        };
+        relay.file("p", filed("a", "for b"));
+        relay.file("p", filed("b", "for b, too"));
+        relay.remember("p", last("b", Policy::Record), read("x"));
+        let moved = relay.misfiled("p", "run:proxy:b", &handing_back("x", "for b"));
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].0.run, "run:proxy:a");
+        assert_eq!(moved[0].1, "msg:b");
+        assert!(
+            relay
+                .misfiled("p", "run:proxy:b", &handing_back("x", "for b"))
+                .is_empty(),
+            "taken off the list"
+        );
+        assert!(
+            relay
+                .misfiled("p", "run:proxy:b", &handing_back("x", "for b, too"))
+                .is_empty(),
+            "kept where it belongs: taken off, nothing to move"
         );
     }
 }

@@ -18,12 +18,13 @@ use dr_strange_core::{
 };
 use serde_json::{Value, json};
 
-use crate::canon::{NodeKey, sorted_json};
+use crate::canon::{Block, CallId, NodeKey, Role, sorted_json};
 use crate::error::Result;
 use crate::fold::{NEXT, RunsPlane, open_or_create, props, s};
 use crate::live::run_name;
 use crate::lookup::Pin;
 use crate::media::Media;
+use crate::wire::Request;
 
 /// The edge from an answer to a tool result it called for.
 pub const CALLED: &str = "CALLED";
@@ -254,6 +255,117 @@ pub fn names_tool(name: &str, call: ToolCall<'_>) -> bool {
         return false;
     };
     prefix.ends_with(['_', '.', '-', '/']) && prefix.contains(call.server)
+}
+
+/// One tool result a request hands back, beside the call it answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Returned {
+    /// The tool's name, as the agent gave it to the model.
+    pub name: String,
+    /// The call's input, as [`sorted_json`].
+    pub input: String,
+    /// The result's text, as the request carried it.
+    pub content: String,
+}
+
+impl Returned {
+    /// Whether this is `call`'s answer `result`.
+    pub fn is(&self, call: ToolCall<'_>, result: &Value) -> bool {
+        let said: String = result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        self.answers(call) && squeezed(&said) == squeezed(&self.content)
+    }
+
+    /// Whether this answers `call`, whatever the result.
+    pub fn answers(&self, call: ToolCall<'_>) -> bool {
+        names_tool(&self.name, call) && self.input == sorted_json(call.args)
+    }
+}
+
+/// The tool results `request` hands back to the calls of its last answer.
+pub fn returned(request: &Request) -> Vec<Returned> {
+    let messages = &request.messages;
+    let Some(asked) = messages.iter().rposition(|m| m.role == Role::Assistant) else {
+        return Vec::new();
+    };
+    let uses: Vec<(&CallId, &str, &str)> = messages[asked]
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::ToolUse { call, name, input } => Some((call, name.as_str(), input.as_str())),
+            _ => None,
+        })
+        .collect();
+    messages[asked + 1..]
+        .iter()
+        .flat_map(|m| &m.blocks)
+        .filter_map(|b| match b {
+            Block::ToolResult { call, content, .. } => {
+                let (_, name, input) = uses.iter().find(|(c, _, _)| *c == call)?;
+                Some(Returned {
+                    name: (*name).to_string(),
+                    input: (*input).to_string(),
+                    content: content.clone(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn squeezed(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// Moves `call`'s answer `answered`, kept under `from`, to the answer `to`
+/// names; `false` when `from` holds no such result.
+pub fn refile(
+    db: &Database,
+    plane: &RunsPlane,
+    from: At<'_>,
+    to: At<'_>,
+    call: ToolCall<'_>,
+    answered: ToolAnswer<'_>,
+) -> Result<bool> {
+    let handle = open_or_create(db, plane)?;
+    let key = NodeKey::of(
+        "tool",
+        &[
+            from.answer,
+            call.server,
+            call.tool,
+            &sorted_json(call.args),
+            &answered.result.to_string(),
+        ],
+    );
+    let Some(node) = handle.node_by_key(key.as_str())? else {
+        return Ok(false);
+    };
+    let run = from.run.unwrap_or_default();
+    let called = handle.neighbors(node.id, Dir::In, Some(CALLED))?;
+    let mut moved = None;
+    for n in &called {
+        if let Some(edge) = handle.edge(n.edge)?
+            && text(&edge.properties, "run") == run
+        {
+            moved = Some(n.edge);
+            break;
+        }
+    }
+    let Some(edge) = moved else {
+        return Ok(false);
+    };
+    let mut txn = handle.write()?;
+    txn.delete_edge(edge)?;
+    if called.len() == 1 {
+        txn.delete_node(node.id)?;
+    }
+    txn.commit()?;
+    record(db, plane, to, call, answered)
 }
 
 /// Keeps a server's `initialize` result and its `tools/list` result.
@@ -640,5 +752,86 @@ mod tests {
             (init["v"].as_i64(), tools["tools"][0].as_i64()),
             (Some(2), Some(1))
         );
+    }
+
+    #[test]
+    fn the_results_a_request_hands_back_are_read_beside_the_calls_they_answer() {
+        let body = json!({"model": "m", "messages": [{"role": "user", "content": "read a"}, asked(),
+            {"role": "tool", "tool_call_id": "call_1", "content": "  A\n!  "}]});
+        let request = openai::request(&body, &mut CallIds::default(), &Noise::none()).unwrap();
+        let back = returned(&request);
+        let a = json!({"path": "a"});
+        assert_eq!(
+            back,
+            vec![Returned {
+                name: "mcp__fs__read".into(),
+                input: sorted_json(&a),
+                content: "A\n!".into(),
+            }]
+        );
+        let said = |text: &str| json!({"content": [{"type": "text", "text": text}]});
+        assert!(back[0].is(read(&a), &said("A !")), "whitespace aside");
+        assert!(!back[0].is(read(&a), &said("B")));
+        assert!(!back[0].answers(read(&json!({"path": "b"}))));
+        let opening = json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]});
+        let opening = openai::request(&opening, &mut CallIds::default(), &Noise::none()).unwrap();
+        assert!(returned(&opening).is_empty());
+    }
+
+    #[test]
+    fn a_result_is_moved_from_the_answer_it_was_kept_under_to_another() {
+        let db = Database::in_memory().unwrap();
+        let plane = RunsPlane::of("agent");
+        let mine = append_call(
+            &db,
+            "one",
+            json!([{"role": "user", "content": "read for one"}]),
+            asked(),
+        );
+        let theirs = append_call(
+            &db,
+            "two",
+            json!([{"role": "user", "content": "read for two"}]),
+            asked(),
+        );
+        let args = json!({"path": "a"});
+        let result = json!({"content": [{"type": "text", "text": "A!"}]});
+        let answered = ToolAnswer {
+            result: &result,
+            when: "2026-12-18T00:00:00Z",
+        };
+        let at = |answer, run| At {
+            answer,
+            run: Some(run),
+            pin: None,
+        };
+        let kept_under = at(&mine, "run:proxy:one");
+        assert!(record(&db, &plane, kept_under, read(&args), answered).unwrap());
+        let moved = refile(
+            &db,
+            &plane,
+            kept_under,
+            at(&theirs, "run:proxy:two"),
+            read(&args),
+            answered,
+        );
+        assert!(moved.unwrap());
+        assert_eq!(lookup(&db, &plane, kept_under, read(&args)).unwrap(), None);
+        let hit = lookup(&db, &plane, at(&theirs, "two"), read(&args))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (hit.result, hit.run.as_str(), hit.derived),
+            (result.clone(), "two", false)
+        );
+        let again = refile(
+            &db,
+            &plane,
+            kept_under,
+            at(&theirs, "run:proxy:two"),
+            read(&args),
+            answered,
+        );
+        assert!(!again.unwrap(), "nothing left to move");
     }
 }

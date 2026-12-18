@@ -29,7 +29,7 @@ use axum::routing::post;
 use dr_strange_replay::tools::{self, At, ToolAnswer, ToolCall};
 use serde_json::{Value, json};
 
-use crate::replay::{LastAnswer, Policy, guard, refuse, runs_plane};
+use crate::replay::{Filed, Kept, LastAnswer, Policy, guard, refuse, runs_plane};
 use crate::server::{AppState, MAX_BODY};
 
 /// The tool route.
@@ -84,29 +84,7 @@ fn answer(state: &AppState, plane: &str, server: &str, body: &Value) -> Result<V
             tools::lookup(&db, &runs, at, call).map_err(failed)
         }),
         Some("result") => {
-            let ticket = field("ticket");
-            let (Some(answer), Some(run)) = (ticket["answer"].as_str(), ticket["run"].as_str())
-            else {
-                return Err("a result needs the `ticket` its call was given".into());
-            };
-            let at = At {
-                answer,
-                run: Some(run),
-                pin: None,
-            };
-            let when = dr_strange_core::time::epoch_ms_to_rfc3339(crate::replay::now_ms());
-            let result = field("result");
-            let kept = tools::record(
-                &db,
-                &runs,
-                at,
-                call,
-                ToolAnswer {
-                    result: &result,
-                    when: &when,
-                },
-            )
-            .map_err(failed)?;
+            let kept = keep(state, plane, &field("ticket"), call, &field("result"))?;
             Ok(json!({"recorded": kept}))
         }
         Some("server") => {
@@ -170,6 +148,53 @@ pub(crate) fn decide(
             "why": format!("no recorded result for `{}` on `{}` at this answer; a strict or pinned replay does not run tools", call.tool, call.server),
         })),
         None => Ok(forward("no recorded result at this answer")),
+    }
+}
+
+/// Keeps a live `result` under the answer `ticket` names, and remembers
+/// where, so the agent's next call can move it to its own run.
+pub(crate) fn keep(
+    state: &AppState,
+    plane: &str,
+    ticket: &Value,
+    call: ToolCall<'_>,
+    result: &Value,
+) -> Result<bool, String> {
+    let (Some(answer), Some(run)) = (ticket["answer"].as_str(), ticket["run"].as_str()) else {
+        return Err("a result needs the `ticket` its call was given".into());
+    };
+    let (db, runs) = runs_plane(state, plane);
+    let at = At {
+        answer,
+        run: Some(run),
+        pin: None,
+    };
+    let when = dr_strange_core::time::epoch_ms_to_rfc3339(crate::replay::now_ms());
+    let answered = ToolAnswer {
+        result,
+        when: &when,
+    };
+    let recorded = tools::record(&db, &runs, at, call, answered).map_err(|e| e.to_string())?;
+    if recorded {
+        state.relay.file(
+            plane,
+            Filed {
+                kept: kept(call, result),
+                answer: answer.to_string(),
+                run: run.to_string(),
+                when,
+            },
+        );
+    }
+    Ok(recorded)
+}
+
+fn kept(call: ToolCall<'_>, result: &Value) -> Kept {
+    Kept {
+        server: call.server.to_string(),
+        tool: call.tool.to_string(),
+        args: call.args.clone(),
+        result: result.clone(),
     }
 }
 
