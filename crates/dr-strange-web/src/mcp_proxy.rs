@@ -117,6 +117,7 @@ fn answer(state: &Arc<AppState>, msg: &Message) -> Response {
     else {
         return whole(state, msg).map_or_else(|why| bad_gateway(&why), |(r, _)| r);
     };
+    state.relay.tooled(&msg.plane);
     let (db, runs) = runs_plane(state, &msg.plane);
     let failed = |e: dr_strange_replay::Error| e.to_string();
     match method {

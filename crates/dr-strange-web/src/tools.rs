@@ -68,6 +68,7 @@ async fn op(
 
 /// One op's answer, or why it cannot be had.
 fn answer(state: &AppState, plane: &str, server: &str, body: &Value) -> Result<Value, String> {
+    state.relay.tooled(plane);
     let (db, runs) = runs_plane(state, plane);
     let field = |key: &str| body.get(key).cloned().unwrap_or(Value::Null);
     let tool = body.get("tool").and_then(Value::as_str).unwrap_or_default();

@@ -24,8 +24,8 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use ahash::{AHashMap, AHashSet};
 use axum::Router;
@@ -74,6 +74,8 @@ pub(crate) struct Relay {
     mirrors: Mutex<AHashMap<(String, Dialect), Mirror>>,
     threads: Mutex<Threads>,
     channels: Mutex<AHashMap<String, Channels>>,
+    /// Told whenever a tool call is claimed, for answers held back until then.
+    claimed: Condvar,
     /// Per plane, held from a `pin-prefix:` lookup until its answer is bound,
     /// so two channels never take one run.
     pinning: Mutex<AHashMap<String, Arc<Mutex<()>>>>,
@@ -84,6 +86,10 @@ pub(crate) struct Relay {
 struct Channels {
     /// The latest answers, oldest first.
     open: VecDeque<Open>,
+    /// The number the next answer is given.
+    next: u64,
+    /// Whether a tool server's traffic reached the plane through the relay.
+    tooled: bool,
     /// The recorded run each raw call id was served from, under `pin-prefix:`.
     bound: AHashMap<String, String>,
     /// Raw call ids answers from more than one run issued, which tell no channel apart.
@@ -136,11 +142,20 @@ pub(crate) struct Filed {
 /// An answer an agent got, and the tool calls it still has open.
 #[derive(Debug)]
 struct Open {
+    /// Its number on the plane, in the order the answers were given.
+    seq: u64,
+    /// When it was given.
+    at: Instant,
     /// The answer.
     last: LastAnswer,
     /// Its tool calls not yet made, as tool and sorted input.
     calls: Vec<(String, String)>,
+    /// Whether the agent has it: a replayed answer is not until its hold ends.
+    sent: bool,
 }
+
+/// How long a replayed answer waits for an older one's identical tool call to be made first.
+const HOLD: Duration = Duration::from_secs(3);
 
 /// How many answers a plane keeps open for tool calls to find.
 const OPEN_ANSWERS: usize = 256;
@@ -175,6 +190,7 @@ impl Relay {
             mirrors: Mutex::new(AHashMap::new()),
             threads: Mutex::new(Threads::default()),
             channels: Mutex::new(AHashMap::new()),
+            claimed: Condvar::new(),
             pinning: Mutex::new(AHashMap::new()),
         })
     }
@@ -198,11 +214,17 @@ impl Relay {
         &self.network
     }
 
+    fn channels(&self) -> MutexGuard<'_, AHashMap<String, Channels>> {
+        self.channels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The answer `plane`'s agents last got.
     pub(crate) fn last(&self, plane: &str) -> Option<LastAnswer> {
         self.channels()
             .get(plane)
-            .and_then(|c| c.open.back())
+            .and_then(|c| c.open.iter().rev().find(|o| o.sent))
             .map(|o| o.last.clone())
     }
 
@@ -225,7 +247,7 @@ impl Relay {
         let mut channels = self.channels();
         let c = channels.get_mut(plane)?;
         let open: Vec<usize> = (0..c.open.len())
-            .filter(|&i| c.open[i].calls.iter().any(asks))
+            .filter(|&i| c.open[i].sent && c.open[i].calls.iter().any(asks))
             .collect();
         let run = |i: usize| c.open[i].last.run.as_str();
         let own = session.and_then(|s| c.sessions.get(s)).map(String::as_str);
@@ -250,7 +272,25 @@ impl Relay {
         if let Some(s) = session {
             c.sessions.insert(s.to_string(), last.run.clone());
         }
+        drop(channels);
+        self.claimed.notify_all();
         Some(last)
+    }
+
+    /// The lock a `pin-prefix:` call on `plane` holds from its lookup until its answer is bound.
+    fn pinning(&self, plane: &str) -> Arc<Mutex<()>> {
+        self.pinning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(plane.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Notes that a tool server's traffic reaches `plane` through the relay,
+    /// so its replayed answers may be held back for a tool call.
+    pub(crate) fn tooled(&self, plane: &str) {
+        self.channels().entry(plane.to_string()).or_default().tooled = true;
     }
 
     /// Remembers a live tool result kept under the answer its call was claimed for.
@@ -297,30 +337,79 @@ impl Relay {
         out
     }
 
-    /// Opens `last` with its tool `calls`.
-    fn remember(&self, plane: &str, last: LastAnswer, calls: Vec<(String, String)>) {
+    /// Opens `last` with its tool `calls`, `sent` once the agent has it,
+    /// returning its number on the plane.
+    fn remember(
+        &self,
+        plane: &str,
+        last: LastAnswer,
+        calls: Vec<(String, String)>,
+        sent: bool,
+    ) -> u64 {
         let mut channels = self.channels();
         let c = channels.entry(plane.to_string()).or_default();
-        c.open.push_back(Open { last, calls });
+        let seq = c.next;
+        c.next += 1;
+        c.open.push_back(Open {
+            seq,
+            at: Instant::now(),
+            last,
+            calls,
+            sent,
+        });
         while c.open.len() > OPEN_ANSWERS {
             c.open.pop_front();
         }
+        seq
     }
 
-    fn channels(&self) -> MutexGuard<'_, AHashMap<String, Channels>> {
-        self.channels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The lock a `pin-prefix:` call on `plane` holds from its lookup until its answer is bound.
-    fn pinning(&self, plane: &str) -> Arc<Mutex<()>> {
-        self.pinning
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(plane.to_string())
-            .or_default()
-            .clone()
+    /// Holds back the replayed answer numbered `seq`, asked for at `asked`,
+    /// while an answer given to another replayed run since then still has one
+    /// of its tool calls open, so that agent's identical call is made, and
+    /// told apart, first; then marks it sent.
+    fn hold(&self, plane: &str, seq: u64, asked: Instant) {
+        let waiting = |channels: &mut AHashMap<String, Channels>| {
+            let Some(c) = channels.get(plane).filter(|c| c.tooled) else {
+                return false;
+            };
+            let Some(mine) = c.open.iter().find(|o| o.seq == seq) else {
+                return false;
+            };
+            c.open.iter().take_while(|o| o.seq < seq).any(|o| {
+                o.last.run != mine.last.run
+                    && o.last.policy != Policy::Record
+                    && o.at >= asked
+                    && o.calls.iter().any(|call| mine.calls.contains(call))
+            })
+        };
+        let started = Instant::now();
+        let guard = self.channels();
+        let (guard, timed_out) = self
+            .claimed
+            .wait_timeout_while(guard, HOLD, waiting)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut channels = guard;
+        if let Some(o) = channels
+            .get_mut(plane)
+            .and_then(|c| c.open.iter_mut().find(|o| o.seq == seq))
+        {
+            o.sent = true;
+        }
+        drop(channels);
+        let held = started.elapsed();
+        if held >= Duration::from_millis(1) {
+            tracing::debug!(
+                plane,
+                held_ms = held.as_millis(),
+                "a replayed answer was held back"
+            );
+        }
+        if timed_out.timed_out() {
+            tracing::warn!(
+                plane,
+                "a replayed answer was held back the whole time; another agent's identical tool call never came"
+            );
+        }
     }
 
     /// Binds the raw call ids an answer served from `run` issued to that run.
@@ -677,6 +766,7 @@ impl IntoResponse for Reply {
 
 /// Answers one call: from the plane, from the model, or with a refusal.
 fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
+    let asked = Instant::now();
     let relay = &state.relay;
     let Some(model) = recordable(&incoming) else {
         return Reply::Whole(forward(relay, &incoming).unwrap_or_else(|e| e));
@@ -728,7 +818,7 @@ fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
         source: None,
     };
     let pinning = matches!(call.policy, Policy::PinPrefix(_)).then(|| relay.pinning(&call.plane));
-    let _bound = pinning.as_deref().map(|lock| {
+    let bound = pinning.as_deref().map(|lock| {
         lock.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     });
@@ -737,7 +827,12 @@ fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
             Ok(Some(hit)) => {
                 recorded.served = Served::Replay;
                 recorded.source = Some(hit.run.clone());
-                return Reply::Whole(served(state, &recorded, call, hit, streamed));
+                let (out, seq) = served(state, &recorded, call, hit, streamed);
+                drop(bound);
+                if let Some(seq) = seq {
+                    relay.hold(&call.plane, seq, asked);
+                }
+                return Reply::Whole(out);
             }
             Ok(None) => {}
             Err(refusal) => return Reply::Whole(refusal),
@@ -754,7 +849,7 @@ fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
         Err(failed) => return Reply::Whole(failed),
     };
     if out.status.is_success() {
-        let run = record(state, &recorded, &out.body);
+        let run = record(state, &recorded, &out.body).map(|(run, _)| run);
         if let Ok(answer) = serde_json::from_slice::<Value>(&out.body) {
             let id = call.format.response_id(&answer).unwrap_or_default();
             keep(relay, &recorded, &id, &answer, false);
@@ -791,18 +886,19 @@ fn made_whole(
 
 /// A recorded answer served: recorded as a run of its own, under an id of
 /// the relay's own when its format is threaded, whole or as a stream, its
-/// usage zeroed when `[replay] replayed_usage` says so.
+/// usage zeroed when `[replay] replayed_usage` says so; with the answer's
+/// number on the plane, when it was recorded.
 fn served(
     state: &Arc<AppState>,
     recorded: &Recorded,
     call: &Incoming,
     hit: lookup::Hit,
     streamed: Option<bool>,
-) -> Outgoing {
+) -> (Outgoing, Option<u64>) {
     let raw = hit.raw;
     let relay = &state.relay;
-    let run = record(state, recorded, raw.as_bytes());
-    let mut headers = told(run.as_deref(), Served::Replay);
+    let folded = record(state, recorded, raw.as_bytes());
+    let mut headers = told(folded.as_ref().map(|(run, _)| run.as_str()), Served::Replay);
     if let Some(from) = recorded
         .source
         .as_deref()
@@ -842,11 +938,13 @@ fn served(
             raw.into_bytes()
         }
     };
-    Outgoing {
+    let seq = folded.map(|(_, seq)| seq);
+    let out = Outgoing {
         status: StatusCode::OK,
         headers,
         body,
-    }
+    };
+    (out, seq)
 }
 
 /// A continue of an answer the relay does not hold: a strict or pinned
@@ -980,11 +1078,12 @@ struct Recorded {
     source: Option<String>,
 }
 
-/// Folds an answer into its run, remembering it as the plane's last; a
-/// failure is logged, never the caller's.
-fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
+/// Folds an answer into its run, remembering it as the plane's last: the
+/// run's name and the answer's number on the plane. A failure is logged,
+/// never the caller's.
+fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<(String, u64)> {
     let mut ids = r.ids.clone();
-    let folded = (|| -> anyhow::Result<String> {
+    let folded = (|| -> anyhow::Result<(String, u64)> {
         let body: Value = serde_json::from_slice(raw)?;
         let asked: Vec<String> = r.ids.raw().map(str::to_string).collect();
         let response = r.format.response(&body, &mut ids, &r.noise)?;
@@ -1061,7 +1160,7 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
             Policy::Pin(run) => Some(run.clone()),
             _ => None,
         };
-        state.relay.remember(
+        let seq = state.relay.remember(
             &r.route,
             LastAnswer {
                 answer: done.answer,
@@ -1070,8 +1169,9 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
                 policy: r.policy.clone(),
             },
             calls,
+            r.served != Served::Replay,
         );
-        Ok(done.run)
+        Ok((done.run, seq))
     })();
     match folded {
         Ok(run) => Some(run),
@@ -1333,91 +1433,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_tool_call_goes_to_the_latest_answer_that_asked_for_it() {
-        let relay = relay();
-        let x = json!({"path": "x"});
-        relay.remember("p", last("a", Policy::Record), read("x"));
-        relay.remember("p", last("b", Policy::Record), read("x"));
-        relay.remember("p", last("c", Policy::Record), read("y"));
-        let claimed =
-            |relay: &Relay, args: &Value| relay.claim("p", reading(args), None).map(|l| l.run);
-        assert_eq!(
-            claimed(&relay, &x).as_deref(),
-            Some("run:proxy:b"),
-            "not c, the latest answer"
-        );
-        assert_eq!(
-            claimed(&relay, &x).as_deref(),
-            Some("run:proxy:a"),
-            "b's call was made"
-        );
-        assert_eq!(claimed(&relay, &x), None, "no answer has it open");
-        relay.remember(
-            "p",
-            last("d", Policy::Record),
-            vec![("mcp__fs__read".into(), sorted_json(&x))],
-        );
-        assert_eq!(
-            claimed(&relay, &x).as_deref(),
-            Some("run:proxy:d"),
-            "named for the model with its server"
-        );
-    }
-
-    #[test]
-    fn a_call_id_answers_from_two_runs_issued_binds_neither() {
-        let relay = relay();
-        relay.bind("p", &["call_0".into(), "call_a".into()], "group");
-        relay.bind("p", &["call_0".into(), "call_b".into()], "group~2");
-        let (own, avoid) = relay.binding("p", ["call_0"].into_iter());
-        assert_eq!(own, None, "issued by both");
-        assert_eq!(avoid.len(), 2);
-        relay.bind("p", &["call_0".into()], "group");
-        assert_eq!(
-            relay.binding("p", ["call_0"].into_iter()).0,
-            None,
-            "and stays so"
-        );
-        let (own, _) = relay.binding("p", ["call_b"].into_iter());
-        assert_eq!(own.as_deref(), Some("group~2"));
-    }
-
     fn claim(relay: &Relay, path: &str, session: Option<&str>) -> LastAnswer {
         relay
             .claim("p", reading(&json!({"path": path})), session)
             .unwrap()
-    }
-
-    #[test]
-    fn a_session_keeps_to_its_own_run_and_a_new_one_avoids_runs_others_hold() {
-        let relay = relay();
-        relay.remember("p", last("a", Policy::Record), read("x"));
-        relay.remember("p", last("b", Policy::Record), read("x"));
-        assert_eq!(claim(&relay, "x", Some("s1")).run, "run:proxy:b");
-        assert_eq!(claim(&relay, "x", Some("s2")).run, "run:proxy:a");
-
-        relay.remember("p", last("a", Policy::Record), read("x"));
-        relay.remember("p", last("b", Policy::Record), read("x"));
-        assert_eq!(
-            claim(&relay, "x", Some("s2")).run,
-            "run:proxy:a",
-            "s2's run, though b's answer is later"
-        );
-
-        relay.remember("p", last("c", Policy::Record), read("x"));
-        relay.remember("p", last("a", Policy::Record), read("x"));
-        assert_eq!(
-            claim(&relay, "x", Some("s3")).run,
-            "run:proxy:c",
-            "b and a are held by other sessions"
-        );
-        relay.unbind("p");
-        assert_eq!(
-            claim(&relay, "x", Some("s1")).run,
-            "run:proxy:a",
-            "a new run declared, the sessions are let go"
-        );
     }
 
     /// A request handing `said` back to a `read` of `path`.
@@ -1446,6 +1465,142 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_call_goes_to_the_latest_answer_that_asked_for_it() {
+        let relay = relay();
+        let x = json!({"path": "x"});
+        relay.remember("p", last("a", Policy::Record), read("x"), true);
+        relay.remember("p", last("b", Policy::Record), read("x"), true);
+        relay.remember("p", last("c", Policy::Record), read("y"), true);
+        let claimed =
+            |relay: &Relay, args: &Value| relay.claim("p", reading(args), None).map(|l| l.run);
+        assert_eq!(
+            claimed(&relay, &x).as_deref(),
+            Some("run:proxy:b"),
+            "not c, the latest answer"
+        );
+        assert_eq!(
+            claimed(&relay, &x).as_deref(),
+            Some("run:proxy:a"),
+            "b's call was made"
+        );
+        assert_eq!(claimed(&relay, &x), None, "no answer has it open");
+        relay.remember(
+            "p",
+            last("d", Policy::Record),
+            vec![("mcp__fs__read".into(), sorted_json(&x))],
+            true,
+        );
+        assert_eq!(
+            claimed(&relay, &x).as_deref(),
+            Some("run:proxy:d"),
+            "named for the model with its server"
+        );
+    }
+
+    #[test]
+    fn a_session_keeps_to_its_own_run_and_a_new_one_avoids_runs_others_hold() {
+        let relay = relay();
+        relay.remember("p", last("a", Policy::Record), read("x"), true);
+        relay.remember("p", last("b", Policy::Record), read("x"), true);
+        let first = claim(&relay, "x", Some("s1"));
+        assert_eq!(first.run, "run:proxy:b", "the latest");
+        let second = claim(&relay, "x", Some("s2"));
+        assert_eq!(second.run, "run:proxy:a");
+
+        relay.remember("p", last("a", Policy::Record), read("x"), true);
+        relay.remember("p", last("b", Policy::Record), read("x"), true);
+        let own = claim(&relay, "x", Some("s2"));
+        assert_eq!(
+            own.run, "run:proxy:a",
+            "s2's run, though b's answer is later"
+        );
+
+        relay.remember("p", last("c", Policy::Record), read("x"), true);
+        relay.remember("p", last("a", Policy::Record), read("x"), true);
+        let fresh = claim(&relay, "x", Some("s3"));
+        assert_eq!(
+            fresh.run, "run:proxy:c",
+            "b and a are held by other sessions"
+        );
+        assert!(
+            relay
+                .claim("p", reading(&json!({"path": "y"})), None)
+                .is_none()
+        );
+        relay.remember(
+            "p",
+            last("d", Policy::Record),
+            vec![("mcp__fs__read".into(), sorted_json(&json!({"path": "z"})))],
+            true,
+        );
+        let prefixed = claim(&relay, "z", None);
+        assert_eq!(
+            prefixed.run, "run:proxy:d",
+            "named for the model with its server"
+        );
+    }
+
+    #[test]
+    fn a_replayed_answer_waits_until_an_older_agents_identical_call_is_made() {
+        let relay = Arc::new(relay());
+        relay.tooled("p");
+        let asked = Instant::now();
+        relay.remember("p", last("a", Policy::Replay), read("x"), true);
+        let seq = relay.remember("p", last("b", Policy::Replay), read("x"), false);
+        let held = {
+            let relay = relay.clone();
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                relay.hold("p", seq, asked);
+                started.elapsed()
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            claim(&relay, "x", None).run,
+            "run:proxy:a",
+            "not the held answer, though it is the latest"
+        );
+        let waited = held.join().unwrap();
+        assert!(
+            waited >= Duration::from_millis(150) && waited < HOLD,
+            "{waited:?}"
+        );
+        assert_eq!(
+            claim(&relay, "x", None).run,
+            "run:proxy:b",
+            "sent once let go"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_held_only_for_a_shared_call_given_to_another_replay_while_it_waited() {
+        let quick = |relay: &Relay, seq: u64, asked: Instant| {
+            let started = Instant::now();
+            relay.hold("p", seq, asked);
+            assert!(started.elapsed() < Duration::from_millis(100));
+        };
+        let untooled = relay();
+        let asked = Instant::now();
+        untooled.remember("p", last("a", Policy::Replay), read("x"), true);
+        let seq = untooled.remember("p", last("b", Policy::Replay), read("x"), true);
+        quick(&untooled, seq, asked);
+
+        let relay = relay();
+        relay.tooled("p");
+        relay.remember("p", last("a", Policy::Replay), read("x"), true);
+        let asked = Instant::now();
+        let seq = relay.remember("p", last("b", Policy::Replay), read("x"), true);
+        quick(&relay, seq, asked);
+
+        let asked = Instant::now();
+        relay.remember("p", last("c", Policy::Record), read("x"), true);
+        relay.remember("p", last("d", Policy::Replay), read("y"), true);
+        let seq = relay.remember("p", last("e", Policy::Replay), read("x"), true);
+        quick(&relay, seq, asked);
+    }
+
+    #[test]
     fn a_result_another_agent_hands_back_is_moved_to_that_agents_answer() {
         let relay = relay();
         let filed = |run: &str, said: &str| Filed {
@@ -1456,7 +1611,7 @@ mod tests {
         };
         relay.file("p", filed("a", "for b"));
         relay.file("p", filed("b", "for b, too"));
-        relay.remember("p", last("b", Policy::Record), read("x"));
+        relay.remember("p", last("b", Policy::Record), read("x"), true);
         let moved = relay.misfiled("p", "run:proxy:b", &handing_back("x", "for b"));
         assert_eq!(moved.len(), 1);
         assert_eq!(moved[0].0.run, "run:proxy:a");
@@ -1473,5 +1628,23 @@ mod tests {
                 .is_empty(),
             "kept where it belongs: taken off, nothing to move"
         );
+    }
+
+    #[test]
+    fn a_call_id_answers_from_two_runs_issued_binds_neither() {
+        let relay = relay();
+        relay.bind("p", &["call_0".into(), "call_a".into()], "group");
+        relay.bind("p", &["call_0".into(), "call_b".into()], "group~2");
+        let (own, avoid) = relay.binding("p", ["call_0"].into_iter());
+        assert_eq!(own, None, "issued by both");
+        assert_eq!(avoid.len(), 2);
+        relay.bind("p", &["call_0".into()], "group");
+        assert_eq!(
+            relay.binding("p", ["call_0"].into_iter()).0,
+            None,
+            "and stays so"
+        );
+        let (own, _) = relay.binding("p", ["call_b"].into_iter());
+        assert_eq!(own.as_deref(), Some("group~2"));
     }
 }
