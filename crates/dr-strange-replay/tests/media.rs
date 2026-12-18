@@ -132,6 +132,7 @@ fn find(db: &Database, format: Format, data: &str) -> Lookup {
         pin: None,
         model: request.model.as_deref(),
         params: &[],
+        claim: Default::default(),
     };
     lookup(db, &ask, &request).unwrap()
 }

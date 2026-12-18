@@ -49,6 +49,17 @@ pub struct Ask<'a> {
     /// The request parameters, by path, that without a pin only answers
     /// recorded under the call's own values are served for.
     pub params: &'a [String],
+    /// Which recorded run the call's channel is bound to, and which other channels hold.
+    pub claim: Claim<'a>,
+}
+
+/// A live channel's hold on the recorded runs, under a pin.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Claim<'a> {
+    /// The run this channel was served from before, served again where it answered.
+    pub prefer: Option<&'a str>,
+    /// Runs other channels were served from, not served while another answered.
+    pub avoid: &'a [String],
 }
 
 /// The recorded runs a pinned replay serves from.
@@ -220,12 +231,14 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         Err(reason) => return unserved(&reason),
     };
     let of: usize = answers.iter().map(|a| a.edges.len()).sum();
-    let pick = answers
-        .iter()
-        .filter_map(|a| a.latest_in(ask.format).map(|e| (a, e)))
-        .max_by(|(a, x), (b, y)| {
-            (a.edges.len(), str_prop(x, "at")).cmp(&(b.edges.len(), str_prop(y, "at")))
-        });
+    let pick = claimed(&answers, ask).or_else(|| {
+        answers
+            .iter()
+            .filter_map(|a| a.latest_in(ask.format).map(|e| (a, e)))
+            .max_by(|(a, x), (b, y)| {
+                (a.edges.len(), str_prop(x, "at")).cmp(&(b.edges.len(), str_prop(y, "at")))
+            })
+    });
     let Some((answer, edge)) = pick else {
         let Some(pin) = ask.pin else {
             return unserved(&format!(
@@ -259,6 +272,36 @@ pub fn lookup(db: &Database, ask: &Ask<'_>, request: &Request) -> Result<Lookup>
         model: Some(str_prop(edge, "model")).filter(|m| !m.is_empty()),
         params: recorded_params(edge).map(|p| p.pick(ask.params).to_json()),
     }))
+}
+
+/// The answer a channel's claim picks: its own run's, else one no other
+/// channel holds; `None` when the claim decides nothing.
+fn claimed<'a>(answers: &'a [Answer], ask: &Ask<'_>) -> Option<(&'a Answer, &'a EdgeRecord)> {
+    let claim = ask.claim;
+    if claim.prefer.is_none() && claim.avoid.is_empty() {
+        return None;
+    }
+    let edges = || {
+        answers.iter().flat_map(|a| {
+            a.edges
+                .iter()
+                .filter(|e| str_prop(e, "format") == ask.format.as_str() && servable(e))
+                .map(move |e| (a, e))
+        })
+    };
+    let run = |e: &EdgeRecord| run_name(&run_of(e));
+    if let Some(own) = claim.prefer
+        && let Some(hit) = edges()
+            .filter(|(_, e)| run(e) == own)
+            .max_by_key(|(_, e)| str_prop(e, "at"))
+    {
+        return Some(hit);
+    }
+    edges()
+        .filter(|(_, e)| !claim.avoid.contains(&run(e)))
+        .min_by(|(a, x), (b, y)| {
+            (b.edges.len(), str_prop(x, "at")).cmp(&(a.edges.len(), str_prop(y, "at")))
+        })
 }
 
 /// How far a call's messages reach from one recorded environment.
@@ -659,6 +702,7 @@ mod tests {
             pin: pin.map(Pin::Run),
             model: None,
             params: &[],
+            claim: Default::default(),
         }
     }
 
@@ -669,6 +713,7 @@ mod tests {
             pin: Some(Pin::Prefix(prefix)),
             model: None,
             params: &[],
+            claim: Default::default(),
         }
     }
 
@@ -853,6 +898,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_claim_serves_its_own_run_else_the_earliest_answer_no_other_channel_holds() {
+        let db = Database::in_memory().unwrap();
+        let p = plane();
+        let q = json!([user("q")]);
+        record(&db, "b", q.clone(), "yes", "2026-12-10T10:00:00Z");
+        record(&db, "b", q.clone(), "no", "2026-12-10T10:00:01Z");
+        record(&db, "b", q.clone(), "yes", "2026-12-10T10:00:02Z");
+        let q = read(&q);
+        let claiming = |claim| Ask {
+            claim,
+            ..prefixed(&p, "b")
+        };
+        let served = |claim| {
+            let found = hit(lookup(&db, &claiming(claim), &q).unwrap());
+            (answered(&found).to_string(), found.run)
+        };
+        let own = Claim {
+            prefer: Some("b~2"),
+            avoid: &[],
+        };
+        assert_eq!(served(own), ("no".into(), "b~2".into()));
+        let taken = ["b".to_string(), "b~3".to_string()];
+        let free = Claim {
+            prefer: None,
+            avoid: &taken,
+        };
+        assert_eq!(
+            served(free),
+            ("no".into(), "b~2".into()),
+            "the one run left"
+        );
+        let taken = ["b~2".to_string()];
+        let first = Claim {
+            prefer: None,
+            avoid: &taken,
+        };
+        assert_eq!(
+            served(first),
+            ("yes".into(), "b".into()),
+            "the most-given answer, from its earliest run, so the next channel gets the next"
+        );
+    }
+
     /// Records `run` asking `model` the question `q` and the response,
     /// reporting `reported`, answering `answer`.
     fn record_as(db: &Database, run: &str, model: &str, reported: &str, answer: &str, at: &str) {
@@ -872,6 +961,7 @@ mod tests {
             pin: None,
             model: Some(model),
             params: &[],
+            claim: Default::default(),
         }
     }
 

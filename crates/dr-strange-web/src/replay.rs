@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path as AxumPath, RawQuery, Request, State};
@@ -39,7 +39,7 @@ use dr_strange_replay::canon::CallIds;
 use dr_strange_replay::config::{Config, ReplayedUsage, UpstreamTimeout};
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served, Wire};
-use dr_strange_replay::lookup::{self, Ask, Lookup, Miss, Pin};
+use dr_strange_replay::lookup::{self, Ask, Claim, Lookup, Miss, Pin};
 use dr_strange_replay::mirror::{Dialect, Mirror};
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::rev::Stamper;
@@ -72,6 +72,21 @@ pub(crate) struct Relay {
     mirrors: Mutex<AHashMap<(String, Dialect), Mirror>>,
     threads: Mutex<Threads>,
     last: Mutex<AHashMap<String, LastAnswer>>,
+    channels: Mutex<AHashMap<String, Channels>>,
+    /// Per plane, held from a `pin-prefix:` lookup until its answer is bound,
+    /// so two channels never take one run.
+    pinning: Mutex<AHashMap<String, Arc<Mutex<()>>>>,
+}
+
+/// What one plane knows of the live conversations, each an agent's channel.
+#[derive(Debug, Default)]
+struct Channels {
+    /// The recorded run each raw call id was served from, under `pin-prefix:`.
+    bound: AHashMap<String, String>,
+    /// Raw call ids answers from more than one run issued, which tell no channel apart.
+    clashed: AHashSet<String>,
+    /// The recorded runs some channel was served from.
+    taken: AHashSet<String>,
 }
 
 /// The answer a plane's agent last got, which the tool calls it makes next
@@ -104,6 +119,8 @@ impl Relay {
             mirrors: Mutex::new(AHashMap::new()),
             threads: Mutex::new(Threads::default()),
             last: Mutex::new(AHashMap::new()),
+            channels: Mutex::new(AHashMap::new()),
+            pinning: Mutex::new(AHashMap::new()),
         })
     }
 
@@ -140,6 +157,72 @@ impl Relay {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(plane.to_string(), last);
+    }
+
+    fn channels(&self) -> MutexGuard<'_, AHashMap<String, Channels>> {
+        self.channels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The lock a `pin-prefix:` call on `plane` holds from its lookup until its answer is bound.
+    fn pinning(&self, plane: &str) -> Arc<Mutex<()>> {
+        self.pinning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(plane.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Binds the raw call ids an answer served from `run` issued to that run.
+    fn bind(&self, plane: &str, ids: &[String], run: &str) {
+        let mut channels = self.channels();
+        let c = channels.entry(plane.to_string()).or_default();
+        for id in ids {
+            if c.clashed.contains(id) {
+                continue;
+            }
+            match c.bound.get(id) {
+                Some(other) if other != run => {
+                    c.bound.remove(id);
+                    c.clashed.insert(id.clone());
+                }
+                _ => {
+                    c.bound.insert(id.clone(), run.to_string());
+                }
+            }
+        }
+        c.taken.insert(run.to_string());
+    }
+
+    /// The recorded run a call carrying `ids` is bound to, and the runs other channels hold.
+    fn binding<'a>(
+        &self,
+        plane: &str,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> (Option<String>, Vec<String>) {
+        let channels = self.channels();
+        let Some(c) = channels.get(plane) else {
+            return (None, Vec::new());
+        };
+        let own = ids.filter_map(|id| c.bound.get(id)).next().cloned();
+        let avoid = c
+            .taken
+            .iter()
+            .filter(|r| Some(*r) != own.as_ref())
+            .cloned()
+            .collect();
+        (own, avoid)
+    }
+
+    /// Forgets which recorded runs `plane`'s channels were bound to.
+    fn unbind(&self, plane: &str) {
+        if let Some(c) = self.channels().get_mut(plane) {
+            c.bound.clear();
+            c.clashed.clear();
+            c.taken.clear();
+        }
     }
 
     pub(crate) fn declared(&self, plane: &str) -> Option<String> {
@@ -280,6 +363,8 @@ async fn declare(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     declared.insert(plane.clone(), name.clone());
+    drop(declared);
+    state.relay.unbind(&plane);
     axum::Json(json!({"plane": plane, "run": name})).into_response()
 }
 
@@ -297,6 +382,7 @@ async fn clear(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&plane);
+    state.relay.unbind(&plane);
     axum::Json(json!({"plane": plane, "run": null})).into_response()
 }
 
@@ -492,8 +578,13 @@ fn answer(state: &Arc<AppState>, mut incoming: Incoming) -> Reply {
         policy: call.policy.clone(),
         source: None,
     };
+    let pinning = matches!(call.policy, Policy::PinPrefix(_)).then(|| relay.pinning(&call.plane));
+    let _bound = pinning.as_deref().map(|lock| {
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     if call.policy != Policy::Record {
-        match replayed(&state.relay.options.config.matched.0, &recorded, call) {
+        match replayed(relay, &relay.options.config.matched.0, &recorded, call) {
             Ok(Some(hit)) => {
                 recorded.served = Served::Replay;
                 recorded.source = Some(hit.run.clone());
@@ -636,16 +727,25 @@ fn keep(relay: &Relay, r: &Recorded, id: &str, answer: &Value, issued: bool) {
 /// The recorded answer to serve, `None` to ask the model, or a refusal;
 /// `matched` names the parameters it must have been recorded under.
 fn replayed(
+    relay: &Relay,
     matched: &[String],
     r: &Recorded,
     call: &Incoming,
 ) -> Result<Option<lookup::Hit>, Outgoing> {
+    let (own, avoid) = match call.policy {
+        Policy::PinPrefix(_) => relay.binding(&r.route, r.ids.raw()),
+        _ => (None, Vec::new()),
+    };
     let ask = Ask {
         plane: &r.plane,
         format: call.format,
         pin: call.policy.pin(),
         model: r.request.model.as_deref(),
         params: matched,
+        claim: Claim {
+            prefer: own.as_deref(),
+            avoid: &avoid,
+        },
     };
     match lookup::lookup(&r.db, &ask, &r.request) {
         Ok(Lookup::Hit(hit)) => Ok(Some(hit)),
@@ -777,6 +877,9 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
                 },
             },
         )?;
+        if let (Policy::PinPrefix(_), Some(from)) = (&r.policy, &r.source) {
+            state.relay.bind(&r.route, &answered, from);
+        }
         let pinned = match &r.policy {
             Policy::Pin(run) => Some(run.clone()),
             _ => None,
@@ -1021,4 +1124,31 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn relay() -> Relay {
+        Relay::new(ReplayOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn a_call_id_answers_from_two_runs_issued_binds_neither() {
+        let relay = relay();
+        relay.bind("p", &["call_0".into(), "call_a".into()], "group");
+        relay.bind("p", &["call_0".into(), "call_b".into()], "group~2");
+        let (own, avoid) = relay.binding("p", ["call_0"].into_iter());
+        assert_eq!(own, None, "issued by both");
+        assert_eq!(avoid.len(), 2);
+        relay.bind("p", &["call_0".into()], "group");
+        assert_eq!(
+            relay.binding("p", ["call_0"].into_iter()).0,
+            None,
+            "and stays so"
+        );
+        let (own, _) = relay.binding("p", ["call_b"].into_iter());
+        assert_eq!(own.as_deref(), Some("group~2"));
+    }
 }

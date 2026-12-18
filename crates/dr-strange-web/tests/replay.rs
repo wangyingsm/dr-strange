@@ -497,6 +497,36 @@ async fn a_prefix_pin_serves_every_run_one_declared_name_recorded_and_refuses_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn agents_asking_the_same_under_a_prefix_pin_are_served_each_recording_once() {
+    let answered = std::sync::atomic::AtomicUsize::new(0);
+    let (upstream, seen) = stub_by(move |_| {
+        let n = answered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": format!("take {n}")}}]});
+        ("application/json", answer.to_string())
+    });
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    let declare = |name: &str| client.post(format!("{base}/replay/demo/run/{name}")).send();
+
+    declare("group").await.unwrap();
+    for _ in 0..2 {
+        post(&client, &url("record"), &chat("same task")).await;
+    }
+    declare("again").await.unwrap();
+    let mut served = Vec::new();
+    for _ in 0..2 {
+        let r = post(&client, &url("pin-prefix:group"), &chat("same task")).await;
+        served.push(header(&r, "x-drsg-replayed-from").unwrap());
+    }
+    served.sort();
+    assert_eq!(served, ["group", "group~2"], "each recording once");
+    assert_eq!(seen.lock().unwrap().len(), 2, "none asked live");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_is_served_only_answers_recorded_for_the_model_it_names() {
     let (upstream, seen) = stub_by(|body| {
         let model = body["model"].as_str().unwrap_or_default();
