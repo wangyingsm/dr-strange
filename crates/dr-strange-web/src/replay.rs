@@ -20,6 +20,7 @@
 //! recorded and looked up as the full conversation. A replayed answer gets an
 //! id of the relay's own, and a continue of one is sent on whole.
 
+use std::collections::VecDeque;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -35,7 +36,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
 use dr_strange_core::Database;
 use dr_strange_net::{Destination, Network, NetworkConfig};
-use dr_strange_replay::canon::CallIds;
+use dr_strange_replay::canon::{Block, CallIds, sorted_json};
 use dr_strange_replay::config::{Config, ReplayedUsage, UpstreamTimeout};
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served, Wire};
@@ -45,6 +46,7 @@ use dr_strange_replay::noise::Noise;
 use dr_strange_replay::rev::Stamper;
 use dr_strange_replay::sig::Signatures;
 use dr_strange_replay::thread::{self, Threaded, Threads};
+use dr_strange_replay::tools::{self, ToolCall};
 use dr_strange_replay::{claude_code, sse, wire};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -71,16 +73,17 @@ pub(crate) struct Relay {
     declared: Mutex<AHashMap<String, String>>,
     mirrors: Mutex<AHashMap<(String, Dialect), Mirror>>,
     threads: Mutex<Threads>,
-    last: Mutex<AHashMap<String, LastAnswer>>,
     channels: Mutex<AHashMap<String, Channels>>,
     /// Per plane, held from a `pin-prefix:` lookup until its answer is bound,
     /// so two channels never take one run.
     pinning: Mutex<AHashMap<String, Arc<Mutex<()>>>>,
 }
 
-/// What one plane knows of the live conversations, each an agent's channel.
+/// The answers recently given on one plane, each an agent's channel.
 #[derive(Debug, Default)]
 struct Channels {
+    /// The latest answers, oldest first.
+    open: VecDeque<Open>,
     /// The recorded run each raw call id was served from, under `pin-prefix:`.
     bound: AHashMap<String, String>,
     /// Raw call ids answers from more than one run issued, which tell no channel apart.
@@ -88,6 +91,18 @@ struct Channels {
     /// The recorded runs some channel was served from.
     taken: AHashSet<String>,
 }
+
+/// An answer an agent got, and the tool calls it still has open.
+#[derive(Debug)]
+struct Open {
+    /// The answer.
+    last: LastAnswer,
+    /// Its tool calls not yet made, as tool and sorted input.
+    calls: Vec<(String, String)>,
+}
+
+/// How many answers a plane keeps open for tool calls to find.
+const OPEN_ANSWERS: usize = 256;
 
 /// The answer a plane's agent last got, which the tool calls it makes next
 /// answer.
@@ -118,7 +133,6 @@ impl Relay {
             declared: Mutex::new(AHashMap::new()),
             mirrors: Mutex::new(AHashMap::new()),
             threads: Mutex::new(Threads::default()),
-            last: Mutex::new(AHashMap::new()),
             channels: Mutex::new(AHashMap::new()),
             pinning: Mutex::new(AHashMap::new()),
         })
@@ -143,20 +157,41 @@ impl Relay {
         &self.network
     }
 
-    /// The answer `plane`'s agent last got.
+    /// The answer `plane`'s agents last got.
     pub(crate) fn last(&self, plane: &str) -> Option<LastAnswer> {
-        self.last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.channels()
             .get(plane)
-            .cloned()
+            .and_then(|c| c.open.back())
+            .map(|o| o.last.clone())
     }
 
-    fn remember(&self, plane: &str, last: LastAnswer) {
-        self.last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(plane.to_string(), last);
+    /// The answer on `plane` that `call` belongs to, that call closed: the
+    /// latest with it open.
+    pub(crate) fn claim(&self, plane: &str, call: ToolCall<'_>) -> Option<LastAnswer> {
+        let empty = json!({});
+        let input = sorted_json(if call.args.is_null() {
+            &empty
+        } else {
+            call.args
+        });
+        let asks = |(t, a): &(String, String)| *a == input && tools::names_tool(t, call);
+        let mut channels = self.channels();
+        let c = channels.get_mut(plane)?;
+        let open = c.open.iter_mut().rev().find(|o| o.calls.iter().any(asks))?;
+        if let Some(i) = open.calls.iter().position(asks) {
+            open.calls.remove(i);
+        }
+        Some(open.last.clone())
+    }
+
+    /// Opens `last` with its tool `calls`.
+    fn remember(&self, plane: &str, last: LastAnswer, calls: Vec<(String, String)>) {
+        let mut channels = self.channels();
+        let c = channels.entry(plane.to_string()).or_default();
+        c.open.push_back(Open { last, calls });
+        while c.open.len() > OPEN_ANSWERS {
+            c.open.pop_front();
+        }
     }
 
     fn channels(&self) -> MutexGuard<'_, AHashMap<String, Channels>> {
@@ -844,6 +879,15 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
             .filter(|id| !asked.iter().any(|a| a == id))
             .map(str::to_string)
             .collect();
+        let calls: Vec<(String, String)> = response
+            .message
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::ToolUse { name, input, .. } => Some((name.clone(), input.clone())),
+                _ => None,
+            })
+            .collect();
         let raw = String::from_utf8_lossy(raw);
         let signatures = Signatures::new(state.relay.options.config.signature.clone());
         let declared = state.relay.declared(&r.route);
@@ -892,6 +936,7 @@ fn record(state: &AppState, r: &Recorded, raw: &[u8]) -> Option<String> {
                 source: pinned.or_else(|| r.source.clone()),
                 policy: r.policy.clone(),
             },
+            calls,
         );
         Ok(done.run)
     })();
@@ -1132,6 +1177,58 @@ mod tests {
 
     fn relay() -> Relay {
         Relay::new(ReplayOptions::default()).unwrap()
+    }
+
+    fn last(run: &str, policy: Policy) -> LastAnswer {
+        LastAnswer {
+            answer: format!("msg:{run}"),
+            run: format!("run:proxy:{run}"),
+            source: None,
+            policy,
+        }
+    }
+
+    fn read(path: &str) -> Vec<(String, String)> {
+        vec![("read".into(), sorted_json(&json!({"path": path})))]
+    }
+
+    fn reading(args: &Value) -> ToolCall<'_> {
+        ToolCall {
+            server: "fs",
+            tool: "read",
+            args,
+        }
+    }
+
+    #[test]
+    fn a_tool_call_goes_to_the_latest_answer_that_asked_for_it() {
+        let relay = relay();
+        let x = json!({"path": "x"});
+        relay.remember("p", last("a", Policy::Record), read("x"));
+        relay.remember("p", last("b", Policy::Record), read("x"));
+        relay.remember("p", last("c", Policy::Record), read("y"));
+        let claimed = |relay: &Relay, args: &Value| relay.claim("p", reading(args)).map(|l| l.run);
+        assert_eq!(
+            claimed(&relay, &x).as_deref(),
+            Some("run:proxy:b"),
+            "not c, the latest answer"
+        );
+        assert_eq!(
+            claimed(&relay, &x).as_deref(),
+            Some("run:proxy:a"),
+            "b's call was made"
+        );
+        assert_eq!(claimed(&relay, &x), None, "no answer has it open");
+        relay.remember(
+            "p",
+            last("d", Policy::Record),
+            vec![("mcp__fs__read".into(), sorted_json(&x))],
+        );
+        assert_eq!(
+            claimed(&relay, &x).as_deref(),
+            Some("run:proxy:d"),
+            "named for the model with its server"
+        );
     }
 
     #[test]

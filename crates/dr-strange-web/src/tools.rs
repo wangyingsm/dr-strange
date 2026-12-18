@@ -124,14 +124,16 @@ fn answer(state: &AppState, plane: &str, server: &str, body: &Value) -> Result<V
     }
 }
 
-/// What to do with a call, under the policy of the plane's last answer.
+/// What to do with a call, under the policy of the answer that asked for it:
+/// the latest with that call open, else the plane's last.
 pub(crate) fn decide(
     state: &AppState,
     plane: &str,
     call: ToolCall<'_>,
     find: impl FnOnce(At<'_>) -> Result<Option<tools::ToolHit>, String>,
 ) -> Result<Value, String> {
-    let Some(last) = state.relay.last(plane) else {
+    let claimed = state.relay.claim(plane, call);
+    let Some(last) = claimed.or_else(|| state.relay.last(plane)) else {
         return Ok(
             json!({"action": "forward", "why": "no model answer through this plane yet; not recorded"}),
         );

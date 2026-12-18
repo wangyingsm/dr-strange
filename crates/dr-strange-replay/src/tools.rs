@@ -246,7 +246,7 @@ fn derived(
 
 /// Whether the name an agent gave the model for a tool is `call`'s: the tool
 /// itself, or it prefixed with the server (`mcp__fs__read`, `fs_read`, `fs.read`).
-fn names_tool(name: &str, call: ToolCall<'_>) -> bool {
+pub fn names_tool(name: &str, call: ToolCall<'_>) -> bool {
     if name == call.tool {
         return true;
     }
