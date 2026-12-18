@@ -40,7 +40,7 @@ use dr_strange_replay::canon::{Block, CallIds, sorted_json};
 use dr_strange_replay::config::{Config, ReplayedUsage, UpstreamTimeout};
 use dr_strange_replay::fold::{RunsPlane, Source};
 use dr_strange_replay::live::{self, Call, Format, Recorder, Served, Wire};
-use dr_strange_replay::lookup::{self, Ask, Claim, Lookup, Miss, Pin};
+use dr_strange_replay::lookup::{self, Ask, Claim, Lookup, Pin};
 use dr_strange_replay::mirror::{Dialect, Mirror};
 use dr_strange_replay::noise::Noise;
 use dr_strange_replay::rev::Stamper;
@@ -101,6 +101,8 @@ struct Channels {
     /// Live tool results kept under the answer their call was claimed for,
     /// until the agent's next call says whose they were.
     filed: VecDeque<Filed>,
+    /// Results served for a call that more than one agent had open.
+    guessed: VecDeque<Kept>,
 }
 
 /// A tool call and the result it got.
@@ -137,6 +139,15 @@ pub(crate) struct Filed {
     pub(crate) run: String,
     /// When it was answered.
     pub(crate) when: String,
+}
+
+/// The answer a tool call was claimed for.
+#[derive(Debug, Clone)]
+pub(crate) struct Claimed {
+    /// The answer.
+    pub(crate) last: LastAnswer,
+    /// Whether another agent had the same call open, and nothing told them apart.
+    pub(crate) guessed: bool,
 }
 
 /// An answer an agent got, and the tool calls it still has open.
@@ -230,13 +241,14 @@ impl Relay {
 
     /// The answer on `plane` that `call` from MCP `session` belongs to, that
     /// call closed: the latest with it open on the session's run, else on a
-    /// run no other session holds, else on any.
+    /// run no other session holds, else on any. It was guessed when another
+    /// run had the call open from an answer given moments apart.
     pub(crate) fn claim(
         &self,
         plane: &str,
         call: ToolCall<'_>,
         session: Option<&str>,
-    ) -> Option<LastAnswer> {
+    ) -> Option<Claimed> {
         let empty = json!({});
         let input = sorted_json(if call.args.is_null() {
             &empty
@@ -256,12 +268,18 @@ impl Relay {
                 .iter()
                 .any(|(s, held)| Some(s.as_str()) != session && held == r)
         };
-        let pick = match open.iter().copied().rfind(|&i| Some(run(i)) == own) {
-            Some(i) => i,
+        let apart = |i: usize, j: usize| {
+            let (a, b) = (c.open[i].at, c.open[j].at);
+            a.max(b).duration_since(a.min(b))
+        };
+        let (pick, guessed) = match open.iter().copied().rfind(|&i| Some(run(i)) == own) {
+            Some(i) => (i, false),
             None => {
                 let free: Vec<usize> = open.iter().copied().filter(|&i| !held(run(i))).collect();
                 let pool = if free.is_empty() { &open } else { &free };
-                *pool.last()?
+                let latest = *pool.last()?;
+                let rival = |&i: &usize| run(i) != run(latest) && apart(i, latest) < HOLD;
+                (latest, pool.iter().any(rival))
             }
         };
         let last = c.open[pick].last.clone();
@@ -274,7 +292,7 @@ impl Relay {
         }
         drop(channels);
         self.claimed.notify_all();
-        Some(last)
+        Some(Claimed { last, guessed })
     }
 
     /// The lock a `pin-prefix:` call on `plane` holds from its lookup until its answer is bound.
@@ -300,6 +318,16 @@ impl Relay {
         kept.push_back(filed);
         while kept.len() > OPEN_ANSWERS {
             kept.pop_front();
+        }
+    }
+
+    /// Remembers a result served for a call more than one agent had open.
+    pub(crate) fn guess(&self, plane: &str, kept: Kept) {
+        let mut channels = self.channels();
+        let guessed = &mut channels.entry(plane.to_string()).or_default().guessed;
+        guessed.push_back(kept);
+        while guessed.len() > OPEN_ANSWERS {
+            guessed.pop_front();
         }
     }
 
@@ -335,6 +363,25 @@ impl Relay {
             }
         }
         out
+    }
+
+    /// A note for a refused call that hands back a result served for a call
+    /// more than one agent had open.
+    fn crossed(&self, plane: &str, request: &wire::Request) -> Option<String> {
+        let returned = tools::returned(request);
+        let channels = self.channels();
+        let c = channels.get(plane)?;
+        let hit = c
+            .guessed
+            .iter()
+            .find(|g| returned.iter().any(|r| r.answers(g.call())))?;
+        Some(format!(
+            "this conversation hands back a result served for `{}` {} on `{}`, a call more than one agent made at once; \
+             nothing in an MCP call says which agent made it, so that result may be another agent's\n",
+            hit.tool,
+            sorted_json(&hit.args),
+            hit.server
+        ))
     }
 
     /// Opens `last` with its tool `calls`, `sent` once the agent has it,
@@ -460,6 +507,7 @@ impl Relay {
             c.clashed.clear();
             c.taken.clear();
             c.sessions.clear();
+            c.guessed.clear();
         }
     }
 
@@ -996,7 +1044,11 @@ fn replayed(
     };
     match lookup::lookup(&r.db, &ask, &r.request) {
         Ok(Lookup::Hit(hit)) => Ok(Some(hit)),
-        Ok(Lookup::Miss(miss)) if call.policy.refuses_misses() => Err(refused(call.format, &miss)),
+        Ok(Lookup::Miss(miss)) if call.policy.refuses_misses() => {
+            let mut why = miss.render();
+            why.extend(relay.crossed(&r.route, &r.request));
+            Err(error(call.format, StatusCode::UNPROCESSABLE_ENTITY, &why))
+        }
         Ok(Lookup::Miss(_)) => Ok(None),
         Err(e) => Err(error(
             call.format,
@@ -1368,11 +1420,6 @@ fn read_whole(
         })
 }
 
-/// A strict or pinned replay's refusal, naming what was recorded where the call left it.
-fn refused(format: Format, miss: &Miss) -> Outgoing {
-    error(format, StatusCode::UNPROCESSABLE_ENTITY, &miss.render())
-}
-
 /// An error in the body shape the format's clients read.
 ///
 /// 422 rather than 409 for a refusal: every official SDK retries a 409.
@@ -1433,7 +1480,7 @@ mod tests {
         }
     }
 
-    fn claim(relay: &Relay, path: &str, session: Option<&str>) -> LastAnswer {
+    fn claim(relay: &Relay, path: &str, session: Option<&str>) -> Claimed {
         relay
             .claim("p", reading(&json!({"path": path})), session)
             .unwrap()
@@ -1472,7 +1519,7 @@ mod tests {
         relay.remember("p", last("b", Policy::Record), read("x"), true);
         relay.remember("p", last("c", Policy::Record), read("y"), true);
         let claimed =
-            |relay: &Relay, args: &Value| relay.claim("p", reading(args), None).map(|l| l.run);
+            |relay: &Relay, args: &Value| relay.claim("p", reading(args), None).map(|c| c.last.run);
         assert_eq!(
             claimed(&relay, &x).as_deref(),
             Some("run:proxy:b"),
@@ -1503,23 +1550,26 @@ mod tests {
         relay.remember("p", last("a", Policy::Record), read("x"), true);
         relay.remember("p", last("b", Policy::Record), read("x"), true);
         let first = claim(&relay, "x", Some("s1"));
-        assert_eq!(first.run, "run:proxy:b", "the latest");
+        assert_eq!(first.last.run, "run:proxy:b", "the latest");
+        assert!(first.guessed, "two runs had the call open");
         let second = claim(&relay, "x", Some("s2"));
-        assert_eq!(second.run, "run:proxy:a");
+        assert_eq!(second.last.run, "run:proxy:a");
+        assert!(!second.guessed, "only one was left");
 
         relay.remember("p", last("a", Policy::Record), read("x"), true);
         relay.remember("p", last("b", Policy::Record), read("x"), true);
         let own = claim(&relay, "x", Some("s2"));
         assert_eq!(
-            own.run, "run:proxy:a",
+            own.last.run, "run:proxy:a",
             "s2's run, though b's answer is later"
         );
+        assert!(!own.guessed);
 
         relay.remember("p", last("c", Policy::Record), read("x"), true);
         relay.remember("p", last("a", Policy::Record), read("x"), true);
         let fresh = claim(&relay, "x", Some("s3"));
         assert_eq!(
-            fresh.run, "run:proxy:c",
+            fresh.last.run, "run:proxy:c",
             "b and a are held by other sessions"
         );
         assert!(
@@ -1535,7 +1585,7 @@ mod tests {
         );
         let prefixed = claim(&relay, "z", None);
         assert_eq!(
-            prefixed.run, "run:proxy:d",
+            prefixed.last.run, "run:proxy:d",
             "named for the model with its server"
         );
     }
@@ -1557,7 +1607,7 @@ mod tests {
         };
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(
-            claim(&relay, "x", None).run,
+            claim(&relay, "x", None).last.run,
             "run:proxy:a",
             "not the held answer, though it is the latest"
         );
@@ -1567,7 +1617,7 @@ mod tests {
             "{waited:?}"
         );
         assert_eq!(
-            claim(&relay, "x", None).run,
+            claim(&relay, "x", None).last.run,
             "run:proxy:b",
             "sent once let go"
         );
@@ -1628,6 +1678,19 @@ mod tests {
                 .is_empty(),
             "kept where it belongs: taken off, nothing to move"
         );
+    }
+
+    #[test]
+    fn a_refusal_names_a_result_served_for_a_call_more_than_one_agent_had_open() {
+        let relay = relay();
+        assert!(relay.crossed("p", &handing_back("x", "for a")).is_none());
+        relay.guess("p", kept("x", "for a"));
+        let note = relay.crossed("p", &handing_back("x", "for b")).unwrap();
+        assert!(note.contains("more than one agent"), "{note}");
+        assert!(note.contains("`read` {\"path\":\"x\"}"), "{note}");
+        assert!(relay.crossed("p", &handing_back("y", "for a")).is_none());
+        relay.unbind("p");
+        assert!(relay.crossed("p", &handing_back("x", "for a")).is_none());
     }
 
     #[test]

@@ -115,7 +115,8 @@ pub(crate) fn decide(
     find: impl FnOnce(At<'_>) -> Result<Option<tools::ToolHit>, String>,
 ) -> Result<Value, String> {
     let claimed = state.relay.claim(plane, call, session);
-    let Some(last) = claimed.or_else(|| state.relay.last(plane)) else {
+    let guessed = claimed.as_ref().is_some_and(|c| c.guessed);
+    let Some(last) = claimed.map(|c| c.last).or_else(|| state.relay.last(plane)) else {
         return Ok(
             json!({"action": "forward", "why": "no model answer through this plane yet; not recorded"}),
         );
@@ -132,6 +133,9 @@ pub(crate) fn decide(
     match find(at)? {
         Some(hit) => {
             let recorded = hit.result.clone();
+            if guessed {
+                state.relay.guess(plane, kept(call, &recorded));
+            }
             let mut result = hit.result;
             if let Some(obj) = result.as_object_mut() {
                 obj.insert(
