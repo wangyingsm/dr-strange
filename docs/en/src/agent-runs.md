@@ -342,8 +342,9 @@ server's own command after `--`:
 ```
 
 Every message passes through unread except a `tools/call`, which it puts to
-`drsg serve` under the policy of the model call the agent last made through
-`/replay`. Under `record` the server answers, and its result is kept as a
+`drsg serve` under the policy of the model answer that asked for it: the latest
+answer through `/replay` with that call still open, and otherwise the latest
+answer of all. Under `record` the server answers, and its result is kept as a
 `ToolResult` node under the model answer that asked for it, by a `CALLED` edge
 naming the run. Under `replay` a kept result is served without the server,
 marked `_meta.drsg.replayed_from` with the run it came from; a call the
@@ -358,6 +359,46 @@ result — a replay that never touches the tool never starts it. Tools that are
 not an MCP server — functions an agent's own code calls — are recorded and
 replayed by the [SDKs](./sdk.md#recording-and-replaying-an-agent), which wrap
 each function the same way.
+
+## Several agents on one plane
+
+A task that several agents share — an orchestrator and its workers, two
+reviewers given one diff — is recorded through one base URL into one plane,
+under one declared name, and replayed as a group with `pin-prefix:<name>`.
+Nothing in the agents' configuration tells them apart: the relay works it out
+from the traffic.
+
+- **Model calls.** A call continues the run whose last answer its conversation
+  extends, and two agents that say the same thing extend the same answer. A
+  provider names each tool call an answer makes, and the agent sends that id
+  back with the result, so a call carrying an id continues the run whose answer
+  issued it.
+- **Replaying the group.** Under `pin-prefix:` each recorded run is served to
+  one live conversation. A conversation's first call is served a run no other
+  conversation holds — the answer most runs gave, from its earliest run — so
+  two agents asking the same thing are served two recordings, not one twice;
+  its later calls keep to that run.
+- **Tool calls.** A `tools/call` names neither its agent nor its conversation.
+  It goes to the latest answer with that tool and those arguments open, and
+  each `drsg replay mcp` session keeps to the run its first call went to; the
+  HTTP MCP route goes by the `mcp-session-id` the server issued. An agent that
+  starts its own server is therefore told apart from the others after its
+  first call.
+- **Identical calls at the same moment.** When agents in different
+  conversations ask for the same tool with the same arguments at once, nothing
+  tells the first calls apart. Recording may keep a result under the other
+  agent's answer; that agent's next model call sends back the result it got,
+  and the relay moves it to the agent's own run. On replay the relay holds back
+  an answer that opens the same call as one it served another run while this
+  call waited, until that call is made or 3 s pass, so the first call is the
+  first agent's. If an agent is still served another's result, a strict or
+  pinned replay's refusal says so.
+
+Answers that carry no call ids, as Gemini's may not, leave the relay only the
+tool calls to go by, and an id that answers of two runs both issued, as a
+server numbering its calls `call_0`, `call_1`, … does, is not used to tell them
+apart. The hold applies only on a plane whose tools reach the relay through
+`drsg replay mcp` or the HTTP MCP route.
 
 ## Runs and commits
 

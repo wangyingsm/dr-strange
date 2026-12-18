@@ -6,6 +6,26 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Several agents sharing one plane are recorded and replayed as a group with no
+  change to their configuration. A call continues the run whose answer issued
+  the tool-call ids it carries, so two agents that say the same thing no longer
+  cross runs. `pin-prefix:` serves each recorded run to one live conversation,
+  so identical agents are served different recordings rather than the same one
+  twice. `drsg replay mcp` names its session on every call, and a session keeps
+  to the run of its first call.
+
+### Fixed
+
+- A tool call goes to the answer that asked for it, the latest with that call
+  open, rather than to the plane's latest answer, so concurrent agents' tool
+  results no longer all land on one run. A result recorded under another
+  agent's answer is moved to the right run when the agent's next model call
+  hands it back. On replay, an answer that opens the same call as one just
+  served to another agent waits for that call, up to 3 s, and a strict or
+  pinned replay refused after a result went to the wrong agent says so.
+
 ## [3.2.0] - 2026-12-14
 
 ### Added
