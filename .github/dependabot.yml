@@ -22,6 +22,12 @@ updates:
       cargo:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # jieba-rs 0.12.1 does not compile: its `simd` module imports `TRANS0` and
+      # `TRANS1`, which its `hmm` module never defines. Drop this entry once a
+      # later release builds.
+      - dependency-name: jieba-rs
+        versions: ["0.12.1"]
 
   # Both JS trees are bun-only — a `bun.lock` and no `package-lock.json` — and
   # the npm_and_yarn updater refuses to touch that, so it must be `bun` here.
