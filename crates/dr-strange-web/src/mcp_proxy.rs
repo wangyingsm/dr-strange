@@ -131,7 +131,11 @@ fn answer(state: &Arc<AppState>, msg: &Message) -> Response {
                 tool,
                 args: &args,
             };
-            let decided = crate::tools::decide(state, &msg.plane, call, |at| {
+            let session = msg
+                .headers
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok());
+            let decided = crate::tools::decide(state, &msg.plane, call, session, |at| {
                 tools::lookup(&db, &runs, at, call).map_err(failed)
             });
             let decided = match decided {

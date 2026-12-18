@@ -3,8 +3,9 @@
 //!
 //! `POST /replay/{plane}/tool/{server}` takes one JSON op:
 //!
-//! - `{"op": "call", "tool", "args"}` — what to do with a call, under the
-//!   policy of the answer the plane's agent last got: `serve` a recorded
+//! - `{"op": "call", "tool", "args", "session"}` — what to do with a call,
+//!   under the policy of the answer that asked for it, `session` naming the
+//!   MCP connection it came over: `serve` a recorded
 //!   result (`result` stamped with where it came from for an MCP client,
 //!   `recorded` exactly as kept), `forward` it to the real server (with a
 //!   `ticket` to record the result under), or `refuse` it. A `strict` replay
@@ -79,7 +80,7 @@ fn answer(state: &AppState, plane: &str, server: &str, body: &Value) -> Result<V
     };
     let failed = |e: dr_strange_replay::Error| e.to_string();
     match body.get("op").and_then(Value::as_str) {
-        Some("call") => decide(state, plane, call, |at| {
+        Some("call") => decide(state, plane, call, body["session"].as_str(), |at| {
             tools::lookup(&db, &runs, at, call).map_err(failed)
         }),
         Some("result") => {
@@ -125,14 +126,16 @@ fn answer(state: &AppState, plane: &str, server: &str, body: &Value) -> Result<V
 }
 
 /// What to do with a call, under the policy of the answer that asked for it:
-/// the latest with that call open, else the plane's last.
+/// the one [`Relay::claim`](crate::replay::Relay::claim) finds for `session`,
+/// else the plane's last.
 pub(crate) fn decide(
     state: &AppState,
     plane: &str,
     call: ToolCall<'_>,
+    session: Option<&str>,
     find: impl FnOnce(At<'_>) -> Result<Option<tools::ToolHit>, String>,
 ) -> Result<Value, String> {
-    let claimed = state.relay.claim(plane, call);
+    let claimed = state.relay.claim(plane, call, session);
     let Some(last) = claimed.or_else(|| state.relay.last(plane)) else {
         return Ok(
             json!({"action": "forward", "why": "no model answer through this plane yet; not recorded"}),

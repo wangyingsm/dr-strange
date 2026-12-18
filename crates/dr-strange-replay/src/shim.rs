@@ -13,6 +13,9 @@
 //! a call with no recorded result — first replaying the agent's `initialize`
 //! to it, so the server sees the session it would have.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use ahash::{AHashMap, AHashSet};
 use serde_json::{Value, json};
 
@@ -59,6 +62,17 @@ pub struct Shim<'a> {
     pending: AHashMap<String, Pending>,
     lists: AHashSet<String>,
     inits: AHashSet<String>,
+    session: String,
+}
+
+/// An id no other shim session on this machine shares.
+fn session_id() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!("{:x}-{nanos:x}-{n:x}", std::process::id())
 }
 
 impl<'a> Shim<'a> {
@@ -76,6 +90,7 @@ impl<'a> Shim<'a> {
             pending: AHashMap::new(),
             lists: AHashSet::new(),
             inits: AHashSet::new(),
+            session: session_id(),
         }
     }
 
@@ -166,7 +181,8 @@ impl<'a> Shim<'a> {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        let decided = self.ask(json!({"op": "call", "tool": tool, "arguments": args}));
+        let decided = self.ask(json!({"op": "call", "tool": tool, "arguments": args,
+            "session": self.session}));
         let mut out = Vec::new();
         let ticket = match decided {
             Ok(d) => match d["action"].as_str() {
@@ -437,5 +453,22 @@ mod tests {
         assert_eq!(out[1], Effect::Server(read(2)));
         shim.from_server(answered(json!(2), json!({})));
         assert!(down.ops("result").is_empty(), "no ticket, nothing recorded");
+    }
+
+    #[test]
+    fn every_call_names_its_session_and_no_two_shims_share_one() {
+        let route = Script::new(json!({"action": "forward"}), Value::Null);
+        let mut one = Shim::new(&route, false);
+        let mut two = Shim::new(&route, false);
+        one.from_agent(read(1));
+        one.from_agent(read(2));
+        two.from_agent(read(3));
+        let sessions: Vec<String> = route
+            .ops("call")
+            .iter()
+            .map(|op| op["session"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(sessions[0], sessions[1]);
+        assert_ne!(sessions[0], sessions[2]);
     }
 }

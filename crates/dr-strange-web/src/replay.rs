@@ -90,6 +90,8 @@ struct Channels {
     clashed: AHashSet<String>,
     /// The recorded runs some channel was served from.
     taken: AHashSet<String>,
+    /// The run each MCP session's calls were claimed for.
+    sessions: AHashMap<String, String>,
 }
 
 /// An answer an agent got, and the tool calls it still has open.
@@ -165,9 +167,15 @@ impl Relay {
             .map(|o| o.last.clone())
     }
 
-    /// The answer on `plane` that `call` belongs to, that call closed: the
-    /// latest with it open.
-    pub(crate) fn claim(&self, plane: &str, call: ToolCall<'_>) -> Option<LastAnswer> {
+    /// The answer on `plane` that `call` from MCP `session` belongs to, that
+    /// call closed: the latest with it open on the session's run, else on a
+    /// run no other session holds, else on any.
+    pub(crate) fn claim(
+        &self,
+        plane: &str,
+        call: ToolCall<'_>,
+        session: Option<&str>,
+    ) -> Option<LastAnswer> {
         let empty = json!({});
         let input = sorted_json(if call.args.is_null() {
             &empty
@@ -177,11 +185,33 @@ impl Relay {
         let asks = |(t, a): &(String, String)| *a == input && tools::names_tool(t, call);
         let mut channels = self.channels();
         let c = channels.get_mut(plane)?;
-        let open = c.open.iter_mut().rev().find(|o| o.calls.iter().any(asks))?;
-        if let Some(i) = open.calls.iter().position(asks) {
-            open.calls.remove(i);
+        let open: Vec<usize> = (0..c.open.len())
+            .filter(|&i| c.open[i].calls.iter().any(asks))
+            .collect();
+        let run = |i: usize| c.open[i].last.run.as_str();
+        let own = session.and_then(|s| c.sessions.get(s)).map(String::as_str);
+        let held = |r: &str| {
+            c.sessions
+                .iter()
+                .any(|(s, held)| Some(s.as_str()) != session && held == r)
+        };
+        let pick = match open.iter().copied().rfind(|&i| Some(run(i)) == own) {
+            Some(i) => i,
+            None => {
+                let free: Vec<usize> = open.iter().copied().filter(|&i| !held(run(i))).collect();
+                let pool = if free.is_empty() { &open } else { &free };
+                *pool.last()?
+            }
+        };
+        let last = c.open[pick].last.clone();
+        let calls = &mut c.open[pick].calls;
+        if let Some(i) = calls.iter().position(asks) {
+            calls.remove(i);
         }
-        Some(open.last.clone())
+        if let Some(s) = session {
+            c.sessions.insert(s.to_string(), last.run.clone());
+        }
+        Some(last)
     }
 
     /// Opens `last` with its tool `calls`.
@@ -251,12 +281,13 @@ impl Relay {
         (own, avoid)
     }
 
-    /// Forgets which recorded runs `plane`'s channels were bound to.
+    /// Forgets which recorded runs `plane`'s channels and sessions were bound to.
     fn unbind(&self, plane: &str) {
         if let Some(c) = self.channels().get_mut(plane) {
             c.bound.clear();
             c.clashed.clear();
             c.taken.clear();
+            c.sessions.clear();
         }
     }
 
@@ -1207,7 +1238,8 @@ mod tests {
         relay.remember("p", last("a", Policy::Record), read("x"));
         relay.remember("p", last("b", Policy::Record), read("x"));
         relay.remember("p", last("c", Policy::Record), read("y"));
-        let claimed = |relay: &Relay, args: &Value| relay.claim("p", reading(args)).map(|l| l.run);
+        let claimed =
+            |relay: &Relay, args: &Value| relay.claim("p", reading(args), None).map(|l| l.run);
         assert_eq!(
             claimed(&relay, &x).as_deref(),
             Some("run:proxy:b"),
@@ -1247,5 +1279,42 @@ mod tests {
         );
         let (own, _) = relay.binding("p", ["call_b"].into_iter());
         assert_eq!(own.as_deref(), Some("group~2"));
+    }
+
+    fn claim(relay: &Relay, path: &str, session: Option<&str>) -> LastAnswer {
+        relay
+            .claim("p", reading(&json!({"path": path})), session)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_session_keeps_to_its_own_run_and_a_new_one_avoids_runs_others_hold() {
+        let relay = relay();
+        relay.remember("p", last("a", Policy::Record), read("x"));
+        relay.remember("p", last("b", Policy::Record), read("x"));
+        assert_eq!(claim(&relay, "x", Some("s1")).run, "run:proxy:b");
+        assert_eq!(claim(&relay, "x", Some("s2")).run, "run:proxy:a");
+
+        relay.remember("p", last("a", Policy::Record), read("x"));
+        relay.remember("p", last("b", Policy::Record), read("x"));
+        assert_eq!(
+            claim(&relay, "x", Some("s2")).run,
+            "run:proxy:a",
+            "s2's run, though b's answer is later"
+        );
+
+        relay.remember("p", last("c", Policy::Record), read("x"));
+        relay.remember("p", last("a", Policy::Record), read("x"));
+        assert_eq!(
+            claim(&relay, "x", Some("s3")).run,
+            "run:proxy:c",
+            "b and a are held by other sessions"
+        );
+        relay.unbind("p");
+        assert_eq!(
+            claim(&relay, "x", Some("s1")).run,
+            "run:proxy:a",
+            "a new run declared, the sessions are let go"
+        );
     }
 }
