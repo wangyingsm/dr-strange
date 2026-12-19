@@ -420,6 +420,11 @@ impl NativeEngine {
             store.committed_seq = store.committed_seq.max(s.max_seq);
             store.ssts.push(Arc::new(s));
         }
+        // A read takes the first run holding a version, so the runs are ordered
+        // by the newest sequence each holds, not by file number: an upgraded
+        // run's rewrite is numbered above runs newer than its contents. The sort
+        // is stable, so a tie keeps file order.
+        store.ssts.sort_by_key(|s| s.max_seq);
 
         // Then the WAL tail (records not yet folded into an SST).
         let wal_path = dir.join("wal");

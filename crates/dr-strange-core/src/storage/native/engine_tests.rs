@@ -498,6 +498,30 @@ fn the_wal_observer_runs_outside_its_slots_mutex() {
     assert_eq!(get(&e, b"a"), Some(b"1".to_vec()));
 }
 
+/// The upgrade writes an old run's rewrite under a new, higher number. Read
+/// back after a reopen it must still sit below the newer runs, or its stale
+/// values shadow theirs.
+#[test]
+fn an_upgraded_run_does_not_shadow_newer_runs_after_a_reopen() {
+    let dir = Dir::new("upgrade-order");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let mut entries: std::collections::BTreeMap<MemKey, Op> = Default::default();
+    entries.insert(
+        (TableId::Nodes as u8, b"k".to_vec(), std::cmp::Reverse(1)),
+        Op::Put(b"old".to_vec()),
+    );
+    sst::tests::write_v1(&dir.0.join("sst-000001"), &entries, 0);
+    {
+        // 1-byte threshold: the commit is flushed into a run of its own.
+        let e = NativeEngine::open_with_threshold(&dir.0, 1).unwrap();
+        commit(&e, b"k", b"new");
+        assert_eq!(e.upgrade_runs().unwrap(), 1);
+        assert_eq!(get(&e, b"k"), Some(b"new".to_vec()));
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(get(&e, b"k"), Some(b"new".to_vec()), "the rewrite shadowed");
+}
+
 /// A store carrying a run from before block checksums existed: the upgrade
 /// rewrites it, keeps every entry, and leaves the blocks checked — which is
 /// the whole point, so the test corrupts one afterwards and expects an error

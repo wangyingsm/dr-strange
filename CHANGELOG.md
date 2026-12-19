@@ -22,6 +22,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   every commit acknowledged after it, and a written record whose fsync failed
   came back on reopen although its caller was told it failed. If the cut
   itself fails, later writes are refused until the store is reopened.
+- After `upgrade_storage` rewrote an older-format run, a reopen read that run's
+  values in place of newer ones until the next compaction: its rewrite was
+  numbered above them, and runs were ordered by number. Runs are now ordered by
+  the newest commit each holds.
 
 ## [3.3.1] - 2026-12-22
 
