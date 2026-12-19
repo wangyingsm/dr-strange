@@ -1613,7 +1613,14 @@ impl NativeEngine {
                 )
             })
             .collect();
-        self.durable_commit(batch.seq, ops).map(|_| ())
+        let seq = batch.seq;
+        self.durable_commit(seq, ops)?;
+        // A master's sequence jumps only when it restores a snapshot, so this
+        // store holds none of the history below it, just as the master holds none.
+        if seq > committed + 1 {
+            self.raise_reclaimed(seq)?;
+        }
+        Ok(())
     }
 
     /// Register (or clear, with `None`) the replication observer invoked

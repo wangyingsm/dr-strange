@@ -375,3 +375,37 @@ fn a_follower_mirrors_replicated_batches_into_its_search_indexes() {
     );
     assert!(ids(seen.keyword_search("Doc", "body", "vector", 5)).is_empty());
 }
+
+#[test]
+fn a_replica_refuses_snapshots_its_masters_restore_skipped() {
+    // A master's sequence jumps only when it restores a snapshot, which it
+    // then refuses every snapshot below; a replica applying that jump must
+    // refuse them too, rather than read a store the restore replaced.
+    let dir = Dir::new("restore-jump");
+    let batch = |seq: u64| ReplicatedBatch {
+        seq,
+        ops: vec![dr_strange_core::ReplicatedOp {
+            table: TableId::Nodes,
+            key: vec![1],
+            value: Some(vec![seq as u8]),
+        }],
+    };
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        e.apply_replicated(batch(1)).unwrap();
+        e.apply_replicated(batch(2)).unwrap();
+        assert!(
+            e.begin_read_at(1).is_ok(),
+            "a contiguous batch keeps history"
+        );
+        e.apply_replicated(batch(10)).unwrap();
+        assert!(
+            e.begin_read_at(2).is_err(),
+            "a snapshot the restore skipped"
+        );
+        assert!(e.begin_read_at(10).is_ok());
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert!(e.begin_read_at(2).is_err(), "still refused after a reopen");
+    assert_eq!(e.retained_floor(), 10);
+}

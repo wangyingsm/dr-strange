@@ -42,6 +42,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   decode, and the master closes the feed when it cannot encode a batch. Both
   used to skip that one batch and carry on, leaving the replica permanently
   short of its writes.
+- A `serve --follow` replica refuses an `AS OF` read before its master's
+  last restore, as the master does. A restore is the only way a master's
+  sequence jumps, and the replica used to read a store that restore had
+  replaced.
 
 ## [3.3.1] - 2026-12-22
 
