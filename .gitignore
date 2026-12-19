@@ -46,3 +46,6 @@ __pycache__/
 .trae/mcp.json
 .gemini/
 .opencode.json
+
+# Lean's build output for the proofs under verify/.
+verify/.lake/
