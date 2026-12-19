@@ -477,10 +477,11 @@ impl Preprocessor for AaLang {
                     Some((n, c)) => (n.trim(), Some(c.trim())),
                     None => (line.trim(), None),
                 };
+                let (name, label) = name.split_once(':').unwrap_or((name, "Function"));
                 let key = format!("{path}::{name}");
                 out.nodes.push(DigestNode {
                     key: key.clone(),
-                    label: "Function".into(),
+                    label: label.into(),
                     extra_labels: Vec::new(),
                     props: Self::file_prop(path),
                 });
@@ -599,6 +600,28 @@ fn a_modified_file_drops_its_stale_symbols_and_keeps_incoming_edges() {
     assert_eq!(stats.nodes_deleted, 1, "exactly g goes");
     // …and the re-parsed file's own outgoing edge still resolves cross-file.
     assert_eq!(calls(&db, "a.aa::f"), vec!["b.aa::h"]);
+}
+
+/// A changed label set re-creates the node, which cascades its edges away:
+/// every edge the tree still asserts onto it must come back with it.
+#[test]
+fn a_relabelled_symbol_keeps_the_edges_the_tree_still_asserts() {
+    let (tree, db, plugins) = sync_fixture("relabel");
+    tree.write("a.aa", "f:Method->b.aa::h\ng\n");
+    let delta = CommitDelta {
+        changed: vec!["a.aa".to_string()],
+        ..Default::default()
+    };
+    sync_paths(&db, "code", &tree.host(), &delta, &plugins, "test", "c1").unwrap();
+    let plane = db.plane("code").unwrap();
+    let f = plane.node_by_key("a.aa::f").unwrap().unwrap();
+    assert_eq!(f.labels, vec!["Method".to_string()]);
+    assert_eq!(calls(&db, "a.aa::f"), vec!["b.aa::h"], "its own call");
+    assert_eq!(calls(&db, "b.aa::h"), vec!["a.aa::f"], "the call onto it");
+    let contains = plane
+        .neighbors(f.id, dr_strange_core::Dir::In, Some("CONTAINS"))
+        .unwrap();
+    assert_eq!(contains.len(), 1, "its file's CONTAINS");
 }
 
 #[test]

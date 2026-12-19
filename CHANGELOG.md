@@ -6,6 +6,13 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- A symbol whose label set changed (a function becoming a method) no longer
+  loses its edges on an incremental sync. Its node is re-created, which took
+  every edge into and out of it with it, and the edges the tree still asserted
+  were judged unchanged and never written back.
+
 ## [3.3.1] - 2026-12-22
 
 ### Fixed
