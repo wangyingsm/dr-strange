@@ -38,6 +38,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   close with an end marker: a bundle that stopped between two frames used to
   restore whatever came before the cut, without an error. A format-1 or
   format-2 bundle still restores, without this check.
+- `serve --follow` resyncs when a WAL message from the master does not
+  decode, and the master closes the feed when it cannot encode a batch. Both
+  used to skip that one batch and carry on, leaving the replica permanently
+  short of its writes.
 
 ## [3.3.1] - 2026-12-22
 

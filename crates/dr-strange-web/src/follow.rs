@@ -101,31 +101,7 @@ pub async fn bootstrap(db: &Database, opts: &FollowOptions) -> anyhow::Result<Bo
     let (tail_tx, tail_rx) = mpsc::channel(REPLICATION_QUEUE);
     let (cutover_tx, cutover_rx) = oneshot::channel::<u64>();
     tokio::spawn(forward_tail(raw_rx, tail_tx, cutover_rx));
-    tokio::spawn(async move {
-        while let Some(msg) = read.next().await {
-            match msg {
-                Ok(Message::Binary(bytes)) => match postcard::from_bytes(&bytes) {
-                    Ok(batch) => {
-                        // Waits while the queue is full — see REPLICATION_QUEUE.
-                        if raw_tx.send(batch).await.is_err() {
-                            break; // nobody's consuming anymore
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "dropping malformed WAL replication message")
-                    }
-                },
-                Ok(Message::Close(_)) => break,
-                Ok(_) => {} // ping/pong/text — nothing else rides this socket
-                Err(e) => {
-                    tracing::warn!(error = %e, "WAL replication stream error");
-                    break;
-                }
-            }
-        }
-        // `raw_tx` drops here, closing the channel — how the live-tail loop
-        // in `server::run` learns the connection is gone.
-    });
+    tokio::spawn(async move { read_wal(&mut read, raw_tx).await });
 
     let bytes = fetch_snapshot(opts).await?;
     // `block_in_place` (not `spawn_blocking`) so `db: &Database` needs no
@@ -143,6 +119,39 @@ pub async fn bootstrap(db: &Database, opts: &FollowOptions) -> anyhow::Result<Bo
         stats,
         batches: tail_rx,
     })
+}
+
+/// Decode the master's WAL messages into `raw` until the socket ends, and end
+/// with it on a message that does not decode: every batch must be applied,
+/// so one that cannot be is a reason to resync, never one to skip. Dropping
+/// `raw` on return is how the live tail learns the stream is gone.
+async fn read_wal<S, E>(read: &mut S, raw: mpsc::Sender<ReplicatedBatch>)
+where
+    S: futures_util::Stream<Item = Result<Message, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    while let Some(msg) = read.next().await {
+        match msg {
+            Ok(Message::Binary(bytes)) => match postcard::from_bytes(&bytes) {
+                Ok(batch) => {
+                    // Waits while the queue is full — see REPLICATION_QUEUE.
+                    if raw.send(batch).await.is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "malformed WAL replication message; resyncing");
+                    return;
+                }
+            },
+            Ok(Message::Close(_)) => return,
+            Ok(_) => {} // ping/pong/text — nothing else rides this socket
+            Err(e) => {
+                tracing::warn!(error = %e, "WAL replication stream error");
+                return;
+            }
+        }
+    }
 }
 
 /// While the snapshot pull is in flight nothing reads the live tail, so
@@ -274,6 +283,29 @@ pub async fn run_live_tail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A message that does not decode ends the stream, so the follower
+    /// resyncs: the batch after it is never applied over the gap it leaves.
+    #[tokio::test]
+    async fn a_malformed_wal_message_ends_the_stream() {
+        let batch = |seq| ReplicatedBatch {
+            seq,
+            ops: Vec::new(),
+        };
+        let encode = |b: &ReplicatedBatch| Message::Binary(postcard::to_stdvec(b).unwrap().into());
+        let mut read = futures_util::stream::iter(vec![
+            Ok::<_, std::convert::Infallible>(encode(&batch(1))),
+            Ok(Message::Binary(vec![0xff; 3].into())),
+            Ok(encode(&batch(3))),
+        ]);
+        let (tx, mut rx) = mpsc::channel(8);
+        read_wal(&mut read, tx).await;
+        assert_eq!(rx.recv().await.map(|b| b.seq), Some(1));
+        assert!(
+            rx.recv().await.is_none(),
+            "a batch past the malformed one was forwarded"
+        );
+    }
 
     /// The live tail reads from a bounded queue and, when the queue closes
     /// (the socket reader gave up), returns having asked for a resync —
