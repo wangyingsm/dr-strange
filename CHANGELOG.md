@@ -26,6 +26,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   values in place of newer ones until the next compaction: its rewrite was
   numbered above them, and runs were ordered by number. Runs are now ordered by
   the newest commit each holds.
+- An `AS OF` read is refused below what a compaction has already reclaimed,
+  not only below the current retention window. Widening retention, or
+  reopening the store without `--retain-commits`, readmitted those snapshots,
+  which then read without the versions compaction had removed. The floor is
+  kept in a `gc-floor` file beside the runs.
 
 ## [3.3.1] - 2026-12-22
 

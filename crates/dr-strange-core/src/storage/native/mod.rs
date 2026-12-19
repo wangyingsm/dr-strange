@@ -308,6 +308,11 @@ pub struct NativeEngine {
     /// versions down to `committed_seq - n`; older snapshots are compacted away.
     /// Compaction floors its GC at `min(oldest live reader, this)`.
     retain_commits: AtomicU64,
+    /// The oldest commit a compaction has kept whole history for: below it,
+    /// versions may already be gone, whatever retention says now. Persisted in
+    /// [`GC_FLOOR_FILE`] before a compaction removes anything, so a reopen or a
+    /// widened retention cannot readmit a snapshot whose versions are gone.
+    reclaimed: AtomicU64,
     /// Set once at open by a `serve --follow` replica (arch/01 §9): rejects
     /// `begin_write` outright for the engine's whole lifetime — a replica
     /// never gets promoted, so this needs no runtime setter.
@@ -411,6 +416,7 @@ impl NativeEngine {
             next_sst: sst::next_number(&dir),
             ..Store::default()
         };
+        let reclaimed = read_gc_floor(&dir)?;
         let blocks = new_block_cache();
         let mut next_id = 0u64;
         // SSTs first (oldest→newest), tracking the highest sequence they hold.
@@ -481,6 +487,7 @@ impl NativeEngine {
             // Unbounded history by default (keep every version): time-travel to
             // any past commit "just works". A host caps it via `set_retention`.
             retain_commits: AtomicU64::new(0),
+            reclaimed: AtomicU64::new(reclaimed),
             read_only,
             wal_observer: Mutex::new(None),
             last_maintenance_error: Mutex::new(None),
@@ -608,10 +615,17 @@ impl NativeEngine {
         }
     }
 
+    /// The oldest snapshot a reader may pin at `committed_seq`: the retention
+    /// floor, raised to what a compaction has already reclaimed.
+    fn readable_floor(&self, committed_seq: u64) -> u64 {
+        self.retention_floor(committed_seq)
+            .max(self.reclaimed.load(Ordering::SeqCst))
+    }
+
     /// The oldest sequence still retained (a reader may pin any snapshot in
     /// `[retained_floor, committed_seq]`).
     pub fn retained_floor(&self) -> u64 {
-        self.retention_floor(self.committed_seq())
+        self.readable_floor(self.committed_seq())
     }
 
     /// A read transaction pinned to a past commit sequence (time-travel / AS
@@ -628,7 +642,7 @@ impl NativeEngine {
                 "cannot read as of {snapshot}: the latest commit is {committed}"
             )));
         }
-        let floor = self.retention_floor(committed);
+        let floor = self.readable_floor(committed);
         if snapshot < floor {
             return Err(Error::InvalidArgument(format!(
                 "cannot read as of {snapshot}: older than the retained history \
@@ -773,6 +787,14 @@ impl NativeEngine {
         }
         let merged_sst = self.open_sst(&path)?;
 
+        // The merged run may lack versions below `min_snap`: record that before
+        // it replaces anything, so no reader is admitted below it, now or after
+        // a reopen.
+        if min_snap > self.reclaimed.load(Ordering::SeqCst) {
+            write_gc_floor(&self.dir, min_snap)?;
+            self.reclaimed.store(min_snap, Ordering::SeqCst);
+        }
+
         // Swap the merged runs out for the single new run. Single writer ⇒ the
         // first `runs.len()` entries are exactly the ones we merged.
         let old = {
@@ -807,6 +829,37 @@ impl NativeEngine {
         sync_dir(&self.dir)?;
         Ok(())
     }
+}
+
+/// The file holding [`NativeEngine::reclaimed`]: eight bytes, little-endian.
+const GC_FLOOR_FILE: &str = "gc-floor";
+
+/// The reclaimed floor a compaction persisted in `dir`, or `0` when none has.
+fn read_gc_floor(dir: &Path) -> Result<u64> {
+    match std::fs::read(dir.join(GC_FLOOR_FILE)) {
+        Ok(bytes) => <[u8; 8]>::try_from(bytes.as_slice())
+            .map(u64::from_le_bytes)
+            .map_err(|_| {
+                Error::Corrupt(format!(
+                    "{GC_FLOOR_FILE} holds {} bytes, not 8",
+                    bytes.len()
+                ))
+            }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Persist `floor` as the reclaimed floor: written aside, fsynced, renamed
+/// over the old one and the directory fsynced, so a crash leaves either value.
+fn write_gc_floor(dir: &Path, floor: u64) -> Result<()> {
+    let tmp = dir.join(format!("{GC_FLOOR_FILE}.tmp"));
+    let mut f = File::create(&tmp)?;
+    f.write_all(&floor.to_le_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, dir.join(GC_FLOOR_FILE))?;
+    sync_dir(dir)
 }
 
 /// Make a directory's entry list durable: on unix a rename or truncate is

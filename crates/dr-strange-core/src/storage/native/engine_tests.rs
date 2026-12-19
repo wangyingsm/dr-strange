@@ -89,6 +89,34 @@ fn a_small_retention_window_reclaims_versions_below_it_on_compaction() {
 /// Compaction GCs a key whose put sits in an old run and whose tombstone in a
 /// newer one. A crash part-way through unlinking the merged runs must never
 /// leave the put standing without the tombstone that shadowed it.
+/// Versions a compaction reclaimed stay unreadable when retention is widened
+/// afterwards, or when the store is reopened without it: a snapshot below them
+/// is refused rather than served without the versions it needs.
+#[test]
+fn a_snapshot_a_compaction_reclaimed_stays_refused() {
+    let dir = Dir::new("reclaimed");
+    {
+        let e = NativeEngine::open_with_threshold(&dir.0, 1).unwrap();
+        e.set_retention(Some(2));
+        for i in 1..=6u8 {
+            commit(&e, b"k", &[i]);
+        }
+        e.set_retention(None);
+        assert!(
+            e.begin_read_at(1).is_err(),
+            "widened retention readmitted a reclaimed snapshot"
+        );
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert!(
+        e.begin_read_at(1).is_err(),
+        "a reopen readmitted a reclaimed snapshot"
+    );
+    assert_eq!(e.retained_floor(), 3);
+    let at = e.begin_read_at(3).unwrap();
+    assert_eq!(at.get(TableId::Nodes, b"k").unwrap(), Some(vec![3]));
+}
+
 #[test]
 fn a_crash_between_compaction_unlinks_never_resurrects_a_deleted_key() {
     for crash_after in 0..=COMPACTION_TRIGGER {
