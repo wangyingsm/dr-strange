@@ -561,6 +561,17 @@ fn decode_vindex(value: &[u8]) -> Result<(Metric, Option<usize>)> {
     Ok((metric, dim))
 }
 
+/// Refuses a label a declaration key cannot hold: the key ends the label at
+/// its first NUL, so the rest would be read back as part of the property.
+fn refuse_nul_label(label: &str) -> Result<()> {
+    if label.contains('\0') {
+        return Err(Error::InvalidArgument(format!(
+            "an index label cannot hold a NUL byte: {label:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// Records that `(plane, label, property)` is vector-indexed with `metric`,
 /// and — when `dim` is given — that every vector in it is that wide.
 /// Returns whether this was a new declaration. Errors if it already exists
@@ -577,6 +588,7 @@ pub fn declare_vector_index(
     metric: Metric,
     dim: Option<usize>,
 ) -> Result<bool> {
+    refuse_nul_label(label)?;
     let key = keys::vindex_decl_key(plane, label, property);
     if let Some(existing) = txn.get(TableId::Meta, &key)? {
         let (current, declared) = decode_vindex(&existing)?;
@@ -754,6 +766,7 @@ pub fn declare_keyword_index(
     property: &str,
     language: Language,
 ) -> Result<bool> {
+    refuse_nul_label(label)?;
     let key = keys::kindex_decl_key(plane, label, property);
     if let Some(existing) = txn.get(TableId::Meta, &key)? {
         let current = existing
@@ -920,6 +933,44 @@ mod tests {
         assert_eq!(
             declared(&eng.begin_read().unwrap()),
             vec![("emb".to_string(), Some(16))]
+        );
+    }
+
+    /// A declaration key ends its label at the first NUL, so `A\0B`.`p` would
+    /// be written as, and read back as, `A`.`B\0p`: refused before any write
+    /// (`parseDecl_nul_label_misreads` in `verify/`).
+    #[test]
+    fn a_label_holding_a_nul_is_refused() {
+        let eng = MemoryEngine::new();
+        let mut txn = eng.begin_write().unwrap();
+        init(&mut txn).unwrap();
+        let vector =
+            declare_vector_index(&mut txn, PlaneId::STARTUP, "A\0B", "p", Metric::L2, None);
+        let keyword =
+            declare_keyword_index(&mut txn, PlaneId::STARTUP, "A\0B", "p", Language::default());
+        for err in [vector.unwrap_err(), keyword.unwrap_err()] {
+            let Error::InvalidArgument(msg) = &err else {
+                panic!("expected InvalidArgument, got {err:?}");
+            };
+            assert!(msg.contains("NUL"), "{msg}");
+        }
+        txn.commit().unwrap();
+        let txn = eng.begin_read().unwrap();
+        assert!(list_vector_indexes(&txn).unwrap().is_empty());
+        assert!(list_keyword_indexes(&txn).unwrap().is_empty());
+    }
+
+    /// Only the label is cut at a NUL: the property runs to the end of the key.
+    #[test]
+    fn a_property_holding_a_nul_round_trips() {
+        let eng = MemoryEngine::new();
+        let mut txn = eng.begin_write().unwrap();
+        init(&mut txn).unwrap();
+        declare_vector_index(&mut txn, PlaneId::STARTUP, "Doc", "e\0mb", Metric::L2, None).unwrap();
+        txn.commit().unwrap();
+        assert_eq!(
+            declared(&eng.begin_read().unwrap()),
+            vec![("e\0mb".to_string(), None)]
         );
     }
 }

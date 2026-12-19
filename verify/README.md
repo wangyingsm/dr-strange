@@ -38,7 +38,7 @@ library only.
 | `adj_scan_exact`, `adj_prefix_sound`, `adj_typed_prefix_sound` | A node's adjacency scan, typed or not, returns exactly that node's entries. |
 | `meta_families_disjoint` | No key of one meta-table family (the fixed names, `counters/`, `expiry/`, `hist:`, `vidx:`, `kidx:`, `dl:`, `dlr:`, `dt:`, `dtr:`) equals a key of another. |
 | `parseDecl_declKey` | An index declaration whose label holds no NUL reads back as written. |
-| `parseDecl_nul_label_misreads` | One whose label holds a NUL does not: the store accepts such a label today. |
+| `parseDecl_nul_label_misreads` | One whose label holds a NUL does not, which is why a declaration refuses such a label. |
 
 ## What is trusted
 
