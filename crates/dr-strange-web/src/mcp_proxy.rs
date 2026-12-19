@@ -24,12 +24,12 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use dr_strange_net::Destination;
-use dr_strange_replay::tools::{self, At, ToolAnswer, ToolCall};
+use dr_strange_replay::tools::{self, ToolCall};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::replay::{guard, now_ms, refuse, runs_plane};
+use crate::replay::{guard, refuse, runs_plane};
 use crate::server::{AppState, MAX_BODY};
 
 /// Request headers a streamable-HTTP server reads; nothing else is forwarded.
@@ -117,6 +117,7 @@ fn answer(state: &Arc<AppState>, msg: &Message) -> Response {
     else {
         return whole(state, msg).map_or_else(|why| bad_gateway(&why), |(r, _)| r);
     };
+    state.relay.tooled(&msg.plane);
     let (db, runs) = runs_plane(state, &msg.plane);
     let failed = |e: dr_strange_replay::Error| e.to_string();
     match method {
@@ -131,7 +132,11 @@ fn answer(state: &Arc<AppState>, msg: &Message) -> Response {
                 tool,
                 args: &args,
             };
-            let decided = crate::tools::decide(state, &msg.plane, call, |at| {
+            let session = msg
+                .headers
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok());
+            let decided = crate::tools::decide(state, &msg.plane, call, session, |at| {
                 tools::lookup(&db, &runs, at, call).map_err(failed)
             });
             let decided = match decided {
@@ -149,31 +154,11 @@ fn answer(state: &Arc<AppState>, msg: &Message) -> Response {
                         Ok(done) => done,
                         Err(why) => return bad_gateway(&why),
                     };
-                    let ticket = &decided["ticket"];
-                    if let (Some(answer), Some(run), Some(result)) = (
-                        ticket["answer"].as_str(),
-                        ticket["run"].as_str(),
-                        result_of(&body, &rpc["id"]),
-                    ) {
-                        let at = At {
-                            answer,
-                            run: Some(run),
-                            pin: None,
-                        };
-                        let when = dr_strange_core::time::epoch_ms_to_rfc3339(now_ms());
-                        let kept = tools::record(
-                            &db,
-                            &runs,
-                            at,
-                            call,
-                            ToolAnswer {
-                                result: &result,
-                                when: &when,
-                            },
-                        );
-                        if let Err(e) = kept {
-                            tracing::warn!(server = %msg.name, error = %e, "a tool result was not recorded");
-                        }
+                    if let Some(result) = result_of(&body, &rpc["id"])
+                        && let Err(e) =
+                            crate::tools::keep(state, &msg.plane, &decided["ticket"], call, &result)
+                    {
+                        tracing::warn!(server = %msg.name, error = %e, "a tool result was not recorded");
                     }
                     response
                 }

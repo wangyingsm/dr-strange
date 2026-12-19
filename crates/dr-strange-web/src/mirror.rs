@@ -193,6 +193,7 @@ fn take(
                     at: &call.at,
                     served: Served::Live,
                     replayed_from: None,
+                    wire: Default::default(),
                 },
             );
             if let Err(e) = appended {

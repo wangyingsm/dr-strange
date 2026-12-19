@@ -497,6 +497,36 @@ async fn a_prefix_pin_serves_every_run_one_declared_name_recorded_and_refuses_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn agents_asking_the_same_under_a_prefix_pin_are_served_each_recording_once() {
+    let answered = std::sync::atomic::AtomicUsize::new(0);
+    let (upstream, seen) = stub_by(move |_| {
+        let n = answered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let answer = json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": format!("take {n}")}}]});
+        ("application/json", answer.to_string())
+    });
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    let declare = |name: &str| client.post(format!("{base}/replay/demo/run/{name}")).send();
+
+    declare("group").await.unwrap();
+    for _ in 0..2 {
+        post(&client, &url("record"), &chat("same task")).await;
+    }
+    declare("again").await.unwrap();
+    let mut served = Vec::new();
+    for _ in 0..2 {
+        let r = post(&client, &url("pin-prefix:group"), &chat("same task")).await;
+        served.push(header(&r, "x-drsg-replayed-from").unwrap());
+    }
+    served.sort();
+    assert_eq!(served, ["group", "group~2"], "each recording once");
+    assert_eq!(seen.lock().unwrap().len(), 2, "none asked live");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_is_served_only_answers_recorded_for_the_model_it_names() {
     let (upstream, seen) = stub_by(|body| {
         let model = body["model"].as_str().unwrap_or_default();
@@ -1794,4 +1824,103 @@ async fn a_slow_answer_is_relayed_under_a_raised_limit_and_failed_naming_the_set
     assert_eq!(relayed.status(), 200);
     let body = relayed.json::<Value>().await.unwrap();
     assert_eq!(body["choices"][0]["message"]["content"], "late");
+}
+
+/// A provider that asks each new conversation to `read` `a`, under a call id
+/// of its own, and answers a tool's result with `done`.
+fn reads_then_done() -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let issued = std::sync::atomic::AtomicUsize::new(0);
+    stub_by(move |body| {
+        let after_tool = body["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .is_some_and(|m| m["role"] == "tool");
+        let message = if after_tool {
+            json!({"role": "assistant", "content": "done"})
+        } else {
+            let n = issued.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            json!({"role": "assistant", "content": null, "tool_calls": [{"id": format!("call_{n}"),
+                "type": "function", "function": {"name": "mcp__fs__read", "arguments": "{\"path\":\"a\"}"}}]})
+        };
+        let answer = json!({"id": "chatcmpl-t", "model": "m", "choices": [{"finish_reason": "stop", "message": message}]});
+        ("application/json", answer.to_string())
+    })
+}
+
+/// An agent's first question, in its own role.
+fn as_role(role: &str) -> Vec<Value> {
+    vec![
+        json!({"role": "system", "content": role}),
+        json!({"role": "user", "content": "read a"}),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_sharing_a_plane_each_get_their_own_tool_results_back_though_recorded_crossed() {
+    let (upstream, _seen) = reads_then_done();
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let chat_url = |policy: &str| format!("{base}/replay/demo/{policy}/openai/v1/chat/completions");
+    let ask = |messages: &Vec<Value>| json!({"model": "m", "messages": messages});
+    let read = |session: &str| json!({"op": "call", "tool": "read", "arguments": {"path": "a"}, "session": session});
+    let said = |text: &str| json!({"content": [{"type": "text", "text": text}]});
+    post(
+        &client,
+        &format!("{base}/replay/demo/run/group"),
+        &json!({}),
+    )
+    .await;
+
+    let mut agents = Vec::new();
+    for role in ["a reporter", "an advisor"] {
+        let mut messages = as_role(role);
+        let answer: Value = post(&client, &chat_url("record"), &ask(&messages))
+            .await
+            .json()
+            .await
+            .unwrap();
+        messages.push(answer["choices"][0]["message"].clone());
+        agents.push(messages);
+    }
+    let first = tool_op(&client, &base, read("one")).await;
+    let second = tool_op(&client, &base, read("two")).await;
+    // The advisor's answer came last, so the first call is claimed for it: each result lands on the other agent.
+    for (decided, text) in [(&first, "for the reporter"), (&second, "for the advisor")] {
+        let op = json!({"op": "result", "ticket": decided["ticket"], "tool": "read",
+            "arguments": {"path": "a"}, "result": said(text)});
+        assert_eq!(tool_op(&client, &base, op).await["recorded"], true);
+    }
+    for (messages, text) in agents
+        .iter_mut()
+        .zip(["for the reporter", "for the advisor"])
+    {
+        let id = messages[2]["tool_calls"][0]["id"].clone();
+        messages.push(json!({"role": "tool", "tool_call_id": id, "content": text}));
+        let done = post(&client, &chat_url("record"), &ask(messages)).await;
+        assert_eq!(done.status(), 200);
+    }
+
+    post(
+        &client,
+        &format!("{base}/replay/demo/run/again"),
+        &json!({}),
+    )
+    .await;
+    for (role, text) in [
+        ("a reporter", "for the reporter"),
+        ("an advisor", "for the advisor"),
+    ] {
+        let replayed = post(&client, &chat_url("pin-prefix:group"), &ask(&as_role(role))).await;
+        assert_eq!(
+            header(&replayed, "x-drsg-served").as_deref(),
+            Some("replay")
+        );
+        let served = tool_op(&client, &base, read(role)).await;
+        assert_eq!(served["action"], "serve", "{served}");
+        assert_eq!(
+            served["result"]["content"][0]["text"], text,
+            "{role}: {served}"
+        );
+    }
 }
