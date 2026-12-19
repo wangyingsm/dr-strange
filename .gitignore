@@ -41,3 +41,8 @@ extensions/
 # `just gate-hooks` runs the hook's unittest module in place, and CPython
 # caches beside the source it imports.
 __pycache__/
+
+# drsg — local database, logs, and the MCP configs carrying a live bearer token
+.trae/mcp.json
+.gemini/
+.opencode.json
