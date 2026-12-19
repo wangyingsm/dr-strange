@@ -29,10 +29,10 @@ mod sst;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -271,7 +271,11 @@ impl Drop for DirLock {
 /// lock so an in-flight `fsync` doesn't block readers.
 pub struct NativeEngine {
     store: RwLock<Store>,
-    wal: Mutex<BufWriter<File>>,
+    wal: Mutex<File>,
+    /// Set when a failed append could not be cut back out of the WAL: its
+    /// contents past the last good commit are unknown, so every later write is
+    /// refused until a reopen's replay settles them.
+    wal_broken: AtomicBool,
     write_gate: WriteGate,
     /// How long `begin_write` waits for the gate, in milliseconds; `0` means
     /// wait forever (the default). Atomic so a server can set it through the
@@ -338,6 +342,15 @@ pub struct NativeEngine {
     /// standing in for a crash part-way through removing them.
     #[cfg(test)]
     unlink_fault: test_hooks::FaultAt,
+    /// Test seam: the next WAL append writes half its record and fails.
+    #[cfg(test)]
+    wal_torn_fault: test_hooks::Fault,
+    /// Test seam: the next WAL append's fsync fails after the record is written.
+    #[cfg(test)]
+    wal_fsync_fault: test_hooks::Fault,
+    /// Test seam: the next rollback of a failed WAL append fails.
+    #[cfg(test)]
+    wal_rollback_fault: test_hooks::Fault,
 }
 
 impl NativeEngine {
@@ -450,7 +463,8 @@ impl NativeEngine {
 
         Ok(Self {
             store: RwLock::new(store),
-            wal: Mutex::new(BufWriter::new(file)),
+            wal: Mutex::new(file),
+            wal_broken: AtomicBool::new(false),
             write_gate: WriteGate::new(),
             write_timeout_ms: AtomicU64::new(0),
             _lock: lock,
@@ -473,6 +487,12 @@ impl NativeEngine {
             wal_sync_fault: test_hooks::Fault::default(),
             #[cfg(test)]
             unlink_fault: test_hooks::FaultAt::default(),
+            #[cfg(test)]
+            wal_torn_fault: test_hooks::Fault::default(),
+            #[cfg(test)]
+            wal_fsync_fault: test_hooks::Fault::default(),
+            #[cfg(test)]
+            wal_rollback_fault: test_hooks::Fault::default(),
         })
     }
 
@@ -542,9 +562,7 @@ impl NativeEngine {
         // idempotent), but the truncate is a metadata change and the SST
         // rename before it another, so the directory is fsynced to make the
         // new file list durable in the same order the code produced it.
-        let mut wal = self.wal.lock().unwrap_or_else(|e| e.into_inner());
-        wal.flush()?;
-        let f = wal.get_mut();
+        let mut f = self.wal.lock().unwrap_or_else(|e| e.into_inner());
         f.set_len(0)?;
         // The cursor moves the instant the file is cut, before anything that
         // can fail: a commit is Ok even when its maintenance fails, so were the
@@ -1332,12 +1350,7 @@ impl NativeEngine {
         };
 
         // Durability first: append + fsync the WAL before publishing.
-        {
-            let mut wal = self.wal.lock().unwrap_or_else(|e| e.into_inner());
-            append_batch(&mut *wal, &batch)?;
-            wal.flush()?;
-            wal.get_ref().sync_all()?;
-        }
+        self.append_durably(&batch)?;
 
         // Notify a replication subscriber, if any, before publishing — same
         // "durable before visible" ordering as the WAL fsync itself. Skipped
@@ -1388,6 +1401,62 @@ impl NativeEngine {
         let maintained = self.maybe_flush().and_then(|()| self.maybe_compact());
         self.record_maintenance(seq, maintained);
         Ok(seq)
+    }
+
+    /// Append `batch` to the WAL and fsync it, or leave the WAL as it was.
+    ///
+    /// A failed append or fsync is cut back to where the record began: a torn
+    /// record left in place would end replay before every later commit, and a
+    /// written one whose fsync failed would replay a commit its caller was told
+    /// failed. If the cut itself fails, the WAL is marked broken and every
+    /// later write refused until a reopen's replay settles what it holds.
+    fn append_durably(&self, batch: &WalBatchRef<'_>) -> Result<()> {
+        let record = wal_record(batch)?;
+        let mut wal = self.wal.lock().unwrap_or_else(|e| e.into_inner());
+        if self.wal_broken.load(Ordering::SeqCst) {
+            return Err(Error::Corrupt(
+                "an earlier failed WAL append could not be rolled back; \
+                 reopen the store to recover"
+                    .into(),
+            ));
+        }
+        let start = wal.stream_position()?;
+        let Err(failed) = self.write_record(&mut wal, &record) else {
+            return Ok(());
+        };
+        if let Err(undo) = self.rollback(&mut wal, start) {
+            self.wal_broken.store(true, Ordering::SeqCst);
+            tracing::error!(
+                error = %failed,
+                rollback = %undo,
+                "a failed WAL append could not be rolled back; writes are refused until reopen"
+            );
+        }
+        Err(failed)
+    }
+
+    /// Write one whole record and fsync it.
+    fn write_record(&self, wal: &mut File, record: &[u8]) -> Result<()> {
+        #[cfg(test)]
+        if self.wal_torn_fault.trip().is_err() {
+            wal.write_all(&record[..record.len() / 2])?;
+            return Err(std::io::Error::other("injected torn append").into());
+        }
+        wal.write_all(record)?;
+        #[cfg(test)]
+        self.wal_fsync_fault.trip()?;
+        wal.sync_all()?;
+        Ok(())
+    }
+
+    /// Cut the WAL back to `len` bytes, durably, with the cursor at its end.
+    fn rollback(&self, wal: &mut File, len: u64) -> Result<()> {
+        #[cfg(test)]
+        self.wal_rollback_fault.trip()?;
+        wal.set_len(len)?;
+        wal.seek(SeekFrom::Start(len))?;
+        wal.sync_all()?;
+        Ok(())
     }
 
     /// Log and remember a post-publish maintenance failure (or clear the slot
@@ -1546,15 +1615,18 @@ fn wal_record_len(len: usize) -> Result<u32> {
     })
 }
 
-fn append_batch(w: &mut impl Write, batch: &WalBatchRef<'_>) -> Result<()> {
+/// One WAL record: length, checksum, then the serialized batch.
+///
+/// Built whole before the first byte is written, so an oversize batch leaves
+/// the WAL exactly as it was.
+fn wal_record(batch: &WalBatchRef<'_>) -> Result<Vec<u8>> {
     let body = postcard::to_stdvec(batch).map_err(backend)?;
-    // Checked before the first byte is written, so an oversize batch leaves
-    // the WAL exactly as it was.
     let len = wal_record_len(body.len())?;
-    w.write_all(&len.to_le_bytes())?;
-    w.write_all(&crc32(&body).to_le_bytes())?;
-    w.write_all(&body)?;
-    Ok(())
+    let mut record = Vec::with_capacity(8 + body.len());
+    record.extend_from_slice(&len.to_le_bytes());
+    record.extend_from_slice(&crc32(&body).to_le_bytes());
+    record.extend_from_slice(&body);
+    Ok(record)
 }
 
 /// What a WAL replay found.

@@ -17,6 +17,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   were removed newest first, so a crash could leave a key's old value on disk
   after the run holding its deletion was gone; they are now removed oldest
   first.
+- A commit whose WAL write or fsync fails (a full disk, an I/O error) is now cut
+  back out of the log. A torn record left behind made the next open discard
+  every commit acknowledged after it, and a written record whose fsync failed
+  came back on reopen although its caller was told it failed. If the cut
+  itself fails, later writes are refused until the store is reopened.
 
 ## [3.3.1] - 2026-12-22
 

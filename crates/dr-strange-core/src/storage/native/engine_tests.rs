@@ -116,6 +116,70 @@ fn a_crash_between_compaction_unlinks_never_resurrects_a_deleted_key() {
     }
 }
 
+fn try_commit(e: &NativeEngine, key: &[u8], value: &[u8]) -> Result<u64> {
+    let mut w = e.begin_write()?;
+    w.put(TableId::Nodes, key, value)?;
+    let seq = w.snapshot + 1;
+    w.commit().map(|()| seq)
+}
+
+/// A commit whose WAL append tore part-way fails, and the commits after it
+/// survive a reopen rather than being stranded behind the torn record.
+#[test]
+fn a_torn_wal_append_strands_no_later_commit() {
+    let dir = Dir::new("wal-torn-append");
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        commit(&e, b"a", b"1");
+        e.wal_torn_fault.arm();
+        assert!(try_commit(&e, b"b", b"2").is_err());
+        assert_eq!(get(&e, b"b"), None);
+        assert_eq!(try_commit(&e, b"c", b"3").unwrap(), 2);
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(get(&e, b"a"), Some(b"1".to_vec()));
+    assert_eq!(get(&e, b"b"), None, "the failed commit");
+    assert_eq!(get(&e, b"c"), Some(b"3".to_vec()), "the commit after it");
+    assert_eq!(e.committed_seq(), 2);
+}
+
+/// A commit whose fsync failed was reported failed, so a reopen must not
+/// replay it — nor two records under one sequence.
+#[test]
+fn a_commit_whose_fsync_failed_is_not_replayed() {
+    let dir = Dir::new("wal-fsync-fail");
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        commit(&e, b"a", b"1");
+        e.wal_fsync_fault.arm();
+        assert!(try_commit(&e, b"b", b"2").is_err());
+        assert_eq!(try_commit(&e, b"c", b"3").unwrap(), 2);
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(get(&e, b"b"), None, "a commit reported failed came back");
+    assert_eq!(get(&e, b"c"), Some(b"3".to_vec()));
+    assert_eq!(e.committed_seq(), 2);
+}
+
+/// When a failed append cannot be cut back out, later writes are refused
+/// rather than appended behind it, and a reopen recovers what was committed.
+#[test]
+fn a_wal_that_cannot_be_rolled_back_refuses_writes_until_reopen() {
+    let dir = Dir::new("wal-rollback-fail");
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        commit(&e, b"a", b"1");
+        e.wal_torn_fault.arm();
+        e.wal_rollback_fault.arm();
+        assert!(try_commit(&e, b"b", b"2").is_err());
+        assert!(matches!(try_commit(&e, b"c", b"3"), Err(Error::Corrupt(_))));
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(get(&e, b"a"), Some(b"1".to_vec()));
+    assert_eq!(e.committed_seq(), 1);
+    assert_eq!(try_commit(&e, b"c", b"3").unwrap(), 2);
+}
+
 #[test]
 fn a_torn_wal_tail_is_ignored_and_earlier_commits_survive() {
     let dir = Dir::new("torn");
@@ -323,9 +387,7 @@ fn commits_after_a_failed_wal_truncation_fsync_start_at_offset_zero() {
     commit(&e, b"small", b"v"); // no flush: lives only in the WAL
     assert_eq!(e.last_maintenance_error(), None);
     {
-        let mut wal = e.wal.lock().unwrap_or_else(|e| e.into_inner());
-        wal.flush().unwrap();
-        let f = wal.get_mut();
+        let mut f = e.wal.lock().unwrap_or_else(|e| e.into_inner());
         let len = f.metadata().unwrap().len();
         let mut head = [0u8; 4];
         f.seek(SeekFrom::Start(0)).unwrap();
