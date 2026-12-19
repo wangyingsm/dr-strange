@@ -46,6 +46,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   last restore, as the master does. A restore is the only way a master's
   sequence jumps, and the replica used to read a store that restore had
   replaced.
+- An index label holding a NUL byte is refused. A vector or keyword index
+  declared on `A\0B`.`p` was stored under the same key as one on `A`.`B\0p`,
+  so the two overwrote each other and the declaration read back under the
+  wrong names. A property may still hold a NUL.
 
 ## [3.3.1] - 2026-12-22
 

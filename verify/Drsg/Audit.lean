@@ -1,0 +1,75 @@
+import Drsg.Keys
+
+/-!
+The axioms each headline theorem rests on, pinned: Lean's three standard ones
+and nothing else, so a `sorry`, a `native_decide` or a new `axiom` anywhere
+beneath them fails the build.
+-/
+
+open Drsg Drsg.Keys
+
+/-- info: 'Drsg.be_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms be_lt_iff
+
+/-- info: 'Drsg.unbe_be' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unbe_be
+
+/-- info: 'Drsg.be_unbe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms be_unbe
+
+/-- info: 'Drsg.scan_range_iff_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms scan_range_iff_prefix
+
+/-- info: 'Drsg.Keys.parseNodeKey_nodeKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseNodeKey_nodeKey
+
+/-- info: 'Drsg.Keys.parseAdjKey_adjKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseAdjKey_adjKey
+
+/-- info: 'Drsg.Keys.labelIdxNode_labelIdxKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms labelIdxNode_labelIdxKey
+
+/-- info: 'Drsg.Keys.parseHistoryKey_historyKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseHistoryKey_historyKey
+
+/-- info: 'Drsg.Keys.nodeKey_of_parse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms nodeKey_of_parse
+
+/-- info: 'Drsg.Keys.adjKey_of_parse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adjKey_of_parse
+
+/-- info: 'Drsg.Keys.nodeKey_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms nodeKey_lt_iff
+
+/-- info: 'Drsg.Keys.labelIdxKey_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms labelIdxKey_lt_iff
+
+/-- info: 'Drsg.Keys.adjKey_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adjKey_lt_iff
+
+/-- info: 'Drsg.Keys.historyKey_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms historyKey_lt_iff
+
+/-- info: 'Drsg.Keys.plane_major' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms plane_major
+
+/-- info: 'Drsg.Keys.adj_prefix_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adj_prefix_sound
+
+/-- info: 'Drsg.Keys.adj_scan_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adj_scan_exact
+
+/-- info: 'Drsg.Keys.adj_typed_scan_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adj_typed_scan_exact
+
+/-- info: 'Drsg.Keys.adj_typed_prefix_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adj_typed_prefix_sound
+
+/-- info: 'Drsg.Keys.meta_families_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms meta_families_disjoint
+
+/-- info: 'Drsg.Keys.parseDecl_declKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseDecl_declKey
+
+/-- info: 'Drsg.Keys.parseDecl_nul_label_misreads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseDecl_nul_label_misreads

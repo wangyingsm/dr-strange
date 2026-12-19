@@ -1,0 +1,115 @@
+import Drsg
+
+/-!
+The differential oracle: runs the proved model on requests read from stdin, one
+per line, and answers each on one line of stdout. `crates/dr-strange-core/tests/
+lean_keys.rs` sends the same requests to `storage::keys` and compares.
+
+Numbers are decimal; byte strings are lowercase hex, `-` for the empty string.
+An encoder answers with the key; a parser answers with its fields, or `err`
+(Rust `Err`) or `none` (Rust `None`).
+-/
+
+open Drsg Drsg.Keys
+
+/-- The value of one hex digit. -/
+def hexDigit (c : Char) : Option Nat :=
+  if '0' ≤ c ∧ c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c ∧ c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else none
+
+/-- A byte string from hex. -/
+def unhex (s : String) : Option (List Nat) :=
+  if s == "-" then some [] else go s.toList
+where
+  go : List Char → Option (List Nat)
+    | [] => some []
+    | a :: b :: rest => do
+      let hi ← hexDigit a
+      let lo ← hexDigit b
+      let tl ← go rest
+      pure ((hi * 16 + lo) :: tl)
+    | [_] => none
+
+/-- A byte string as hex. -/
+def hex (bs : List Nat) : String :=
+  if bs.isEmpty then "-" else String.join (bs.map fun b =>
+    let d := fun n => if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+    String.singleton (d (b / 16)) ++ String.singleton (d (b % 16)))
+
+/-- What `String::from_utf8` accepts. -/
+def validUtf8 (bs : List Nat) : Bool :=
+  (String.fromUTF8? (ByteArray.mk (bs.map (·.toUInt8)).toArray)).isSome
+
+/-- A field list on one line. -/
+def fields (ns : List Nat) : String := " ".intercalate (ns.map toString)
+
+/-- The whitespace-separated words of a line. -/
+def words (cs : List Char) : List String :=
+  let rec go : List Char → List Char → List String
+    | [], acc => if acc.isEmpty then [] else [String.ofList acc.reverse]
+    | c :: rest, acc =>
+      if c.isWhitespace then
+        if acc.isEmpty then go rest [] else String.ofList acc.reverse :: go rest []
+      else go rest (c :: acc)
+  go cs []
+
+/-- The answer to one request line. -/
+def answer (line : String) : String :=
+  let ws := words line.toList
+  let num := fun (s : String) => s.toNat!
+  let bytes := fun (s : String) => (unhex s).getD []
+  match ws with
+  | ["node", p, n] => hex (nodeKey (num p) (num n))
+  | ["edge", p, e] => hex (nodeKey (num p) (num e))
+  | ["plane", p] => hex (planeKey (num p))
+  | ["nodeplane", n] => hex (nodePlaneKey (num n))
+  | ["ext", p, s] => hex (extKey (num p) (bytes s))
+  | ["labelidx", p, l, n] => hex (labelIdxKey (num p) (num l) (num n))
+  | ["labelidxprefix", p, l] => hex (labelIdxPrefix (num p) (num l))
+  | ["adj", p, f, t, d, e] => hex (adjKey (num p) (num f) (num t) (num d) (num e))
+  | ["adjprefix", p, f] => hex (adjPrefix (num p) (num f))
+  | ["adjprefixtyped", p, f, t] => hex (adjPrefixTyped (num p) (num f) (num t))
+  | ["counters", p] => hex (countersKey (num p))
+  | ["expiry", p] => hex (expiryKey (num p))
+  | ["hist", i] => hex (historyKey (num i))
+  | ["vidx", p, l, pr] => hex (declKey vidxTag (num p) (bytes l) (bytes pr))
+  | ["kidx", p, l, pr] => hex (declKey kidxTag (num p) (bytes l) (bytes pr))
+  | ["dl", s] => hex (dictKey dlTag (bytes s))
+  | ["dlr", i] => hex (dictRevKey dlrTag (num i))
+  | ["dt", s] => hex (dictKey dtTag (bytes s))
+  | ["dtr", i] => hex (dictRevKey dtrTag (num i))
+  | ["succ", s] => match succ (bytes s) with
+    | some e => hex e
+    | none => "none"
+  | ["pnode", s] => match parseNodeKey (bytes s) with
+    | some (p, n) => fields [p, n]
+    | none => "err"
+  | ["padj", s] => match parseAdjKey (bytes s) with
+    | some a => fields [a.plane, a.src, a.ty, a.dst, a.edge]
+    | none => "err"
+  | ["plabelidx", s] => match labelIdxNode (bytes s) with
+    | some n => toString n
+    | none => "err"
+  | ["phist", s] => match parseHistoryKey (bytes s) with
+    | some i => toString i
+    | none => "none"
+  | ["pvidx", s] => match parseDecl validUtf8 vidxTag (bytes s) with
+    | some (p, l, pr) => s!"{p} {hex l} {hex pr}"
+    | none => "err"
+  | ["pkidx", s] => match parseDecl validUtf8 kidxTag (bytes s) with
+    | some (p, l, pr) => s!"{p} {hex l} {hex pr}"
+    | none => "err"
+  | _ => s!"unknown request: {line}"
+
+/-- Answers every line of stdin. -/
+partial def main : IO Unit := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  let rec loop : IO Unit := do
+    let line ← stdin.getLine
+    if line.isEmpty then return
+    stdout.putStrLn (answer line)
+    loop
+  loop
+  stdout.flush
