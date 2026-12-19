@@ -6,6 +6,8 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-19
+
 ### Added
 
 - Several agents sharing one plane are recorded and replayed as a group with no
@@ -25,6 +27,12 @@ All notable changes to Dr Strange are documented here. The format is based on
   hands it back. On replay, an answer that opens the same call as one just
   served to another agent waits for that call, up to 3 s, and a strict or
   pinned replay refused after a result went to the wrong agent says so.
+
+### Security
+
+- **The plugin sandbox takes wasmtime 48.0.12**, for RUSTSEC-2026-0691, -0692
+  and -0693. A patch bump inside the pinned major; the sandbox's guards are
+  unchanged and still asserted.
 
 ## [3.2.0] - 2026-12-14
 
@@ -3957,7 +3965,8 @@ dashboard, and a WebSocket change feed.
   <https://wangyingsm.github.io/dr-strange/>.
 - Dual-licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.3.0...HEAD
+[3.3.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.3.0
 [3.2.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.2.0
 [3.1.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.1.0
 [3.0.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.0.1
