@@ -334,6 +334,10 @@ pub struct NativeEngine {
     /// truncate itself took effect.
     #[cfg(test)]
     wal_sync_fault: test_hooks::Fault,
+    /// Test seam: fails one of compaction's unlinks of the runs it merged,
+    /// standing in for a crash part-way through removing them.
+    #[cfg(test)]
+    unlink_fault: test_hooks::FaultAt,
 }
 
 impl NativeEngine {
@@ -467,6 +471,8 @@ impl NativeEngine {
             sst_write_fault: test_hooks::Fault::default(),
             #[cfg(test)]
             wal_sync_fault: test_hooks::Fault::default(),
+            #[cfg(test)]
+            unlink_fault: test_hooks::FaultAt::default(),
         })
     }
 
@@ -758,16 +764,18 @@ impl NativeEngine {
         };
 
         // Delete the merged runs' files. Their `Arc`s drop here (readers never
-        // retain a run across a call), closing the handles first. Newest run
+        // retain a run across a call), closing the handles first. Oldest run
         // first, then the directory is fsynced: the merged run may have GC'd a
         // key whose put sits in an old run and whose tombstone in a newer one,
-        // so were the older unlink to reach disk without the newer, a crash
+        // so were the newer unlink to reach disk without the older, a crash
         // would bring the put back with nothing shadowing it. A journal that
         // persists unlinks in order can then never leave that shape, and the
         // fsync makes the whole removal durable rather than a crash's choice.
-        let paths: Vec<PathBuf> = old.iter().rev().map(|s| s.path.clone()).collect();
+        let paths: Vec<PathBuf> = old.iter().map(|s| s.path.clone()).collect();
         drop(old);
         for p in paths {
+            #[cfg(test)]
+            self.unlink_fault.trip()?;
             std::fs::remove_file(&p).or_else(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => Ok(()),
                 _ => Err(e),

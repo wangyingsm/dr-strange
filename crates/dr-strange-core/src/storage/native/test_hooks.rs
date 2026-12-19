@@ -48,3 +48,29 @@ impl Fault {
         Ok(())
     }
 }
+
+/// A failure injected at a chosen step of a loop: armed with `n`, it lets
+/// `n` trips pass, fails the next and disarms.
+#[derive(Default)]
+pub(super) struct FaultAt(Mutex<Option<usize>>);
+
+impl FaultAt {
+    pub(super) fn arm(&self, after: usize) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(after);
+    }
+
+    pub(super) fn trip(&self) -> crate::Result<()> {
+        let mut armed = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match *armed {
+            Some(0) => {
+                *armed = None;
+                Err(std::io::Error::other("injected fault").into())
+            }
+            Some(n) => {
+                *armed = Some(n - 1);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+}

@@ -12,6 +12,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   loses its edges on an incremental sync. Its node is re-created, which took
   every edge into and out of it with it, and the edges the tree still asserted
   were judged unchanged and never written back.
+- A crash part-way through a compaction under bounded retention
+  (`--retain-commits`) can no longer bring a deleted key back. The merged runs
+  were removed newest first, so a crash could leave a key's old value on disk
+  after the run holding its deletion was gone; they are now removed oldest
+  first.
 
 ## [3.3.1] - 2026-12-22
 

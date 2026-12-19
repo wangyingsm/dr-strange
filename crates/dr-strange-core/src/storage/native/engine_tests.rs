@@ -86,6 +86,36 @@ fn a_small_retention_window_reclaims_versions_below_it_on_compaction() {
     assert_eq!(get(&e, b"k"), Some(vec![6]));
 }
 
+/// Compaction GCs a key whose put sits in an old run and whose tombstone in a
+/// newer one. A crash part-way through unlinking the merged runs must never
+/// leave the put standing without the tombstone that shadowed it.
+#[test]
+fn a_crash_between_compaction_unlinks_never_resurrects_a_deleted_key() {
+    for crash_after in 0..=COMPACTION_TRIGGER {
+        let dir = Dir::new(&format!("unlink-{crash_after}"));
+        {
+            // 1-byte threshold: each commit is its own run, the fifth compacts.
+            let e = NativeEngine::open_with_threshold(&dir.0, 1).unwrap();
+            e.set_retention(Some(1));
+            commit(&e, b"k", b"1");
+            let mut w = e.begin_write().unwrap();
+            w.delete(TableId::Nodes, b"k").unwrap();
+            w.commit().unwrap();
+            commit(&e, b"a", b"1");
+            commit(&e, b"b", b"1");
+            e.unlink_fault.arm(crash_after);
+            commit(&e, b"c", b"1");
+            assert!(sst_versions(&e, b"k").is_empty(), "the compaction GC'd k");
+        }
+        let e = NativeEngine::open(&dir.0).unwrap();
+        assert_eq!(
+            get(&e, b"k"),
+            None,
+            "k came back after {crash_after} unlink(s)"
+        );
+    }
+}
+
 #[test]
 fn a_torn_wal_tail_is_ignored_and_earlier_commits_survive() {
     let dir = Dir::new("torn");
