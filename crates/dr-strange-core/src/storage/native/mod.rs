@@ -615,6 +615,16 @@ impl NativeEngine {
         }
     }
 
+    /// Refuse every snapshot below `floor` from now on, durably: the versions
+    /// a read there would need are gone, or were never this store's.
+    pub(crate) fn raise_reclaimed(&self, floor: u64) -> Result<()> {
+        if floor > self.reclaimed.load(Ordering::SeqCst) {
+            write_gc_floor(&self.dir, floor)?;
+            self.reclaimed.store(floor, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
     /// The oldest snapshot a reader may pin at `committed_seq`: the retention
     /// floor, raised to what a compaction has already reclaimed.
     fn readable_floor(&self, committed_seq: u64) -> u64 {
@@ -790,10 +800,7 @@ impl NativeEngine {
         // The merged run may lack versions below `min_snap`: record that before
         // it replaces anything, so no reader is admitted below it, now or after
         // a reopen.
-        if min_snap > self.reclaimed.load(Ordering::SeqCst) {
-            write_gc_floor(&self.dir, min_snap)?;
-            self.reclaimed.store(min_snap, Ordering::SeqCst);
-        }
+        self.raise_reclaimed(min_snap)?;
 
         // Swap the merged runs out for the single new run. Single writer ⇒ the
         // first `runs.len()` entries are exactly the ones we merged.

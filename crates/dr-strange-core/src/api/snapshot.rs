@@ -298,6 +298,7 @@ impl Database {
             }
             Ok::<((), u64), Error>(((), seq))
         })?;
+        self.engine.history_starts_now()?;
 
         // The restore landed the source's commit sequence, not a fresh one —
         // and this database may already hold cache entries stamped with that
@@ -826,6 +827,34 @@ mod tests {
             vec![NodeId(2)],
             "restored data, not the stale entry"
         );
+    }
+
+    /// A restore writes the whole store at the source's commit, so every
+    /// earlier snapshot of the target would read an empty store: they are
+    /// refused, and stay refused across a reopen.
+    #[test]
+    fn no_snapshot_before_a_restore_is_readable() {
+        let (buf, seq) = snapshot_one_write_in();
+        let dst_dir = tempfile::tempdir().unwrap();
+        let path = dst_dir.path().join("db");
+        let as_of = |db: &Database, at: u64| {
+            db.plane(graph::DEFAULT_PLANE_NAME)
+                .unwrap()
+                .as_of(crate::api::AsOf::Seq(at))
+                .map(|_| ())
+        };
+        {
+            let dst = Database::open(&path).unwrap();
+            dst.restore(&mut buf.as_slice()).unwrap();
+            assert!(as_of(&dst, seq - 1).is_err(), "before the restore");
+            as_of(&dst, seq).unwrap();
+        }
+        let dst = Database::open(&path).unwrap();
+        assert!(
+            as_of(&dst, seq - 1).is_err(),
+            "before the restore, reopened"
+        );
+        as_of(&dst, seq).unwrap();
     }
 
     /// The same hazard one hop away: a replica applies its master's restore as

@@ -31,6 +31,9 @@ All notable changes to Dr Strange are documented here. The format is based on
   reopening the store without `--retain-commits`, readmitted those snapshots,
   which then read without the versions compaction had removed. The floor is
   kept in a `gc-floor` file beside the runs.
+- After a snapshot restore, an `AS OF` read before the restored commit is
+  refused. The restore writes the whole store at that commit, so an earlier
+  snapshot read as an empty store instead of failing.
 
 ## [3.3.1] - 2026-12-22
 
