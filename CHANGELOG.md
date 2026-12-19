@@ -34,6 +34,10 @@ All notable changes to Dr Strange are documented here. The format is based on
 - After a snapshot restore, an `AS OF` read before the restored commit is
   refused. The restore writes the whole store at that commit, so an earlier
   snapshot read as an empty store instead of failing.
+- A snapshot cut short is refused on restore. Snapshots are now format 3 and
+  close with an end marker: a bundle that stopped between two frames used to
+  restore whatever came before the cut, without an error. A format-1 or
+  format-2 bundle still restores, without this check.
 
 ## [3.3.1] - 2026-12-22
 
