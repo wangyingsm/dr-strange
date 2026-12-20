@@ -1,4 +1,5 @@
 import Drsg.Keys
+import Drsg.Frames
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -73,3 +74,21 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Keys.parseDecl_nul_label_misreads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms parseDecl_nul_label_misreads
+
+/-- info: 'Drsg.Frames.readAll_stream' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.readAll_stream
+
+/-- info: 'Drsg.Frames.readAll_cut' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.readAll_cut
+
+/-- info: 'Drsg.Frames.restore_refuses_a_cut' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.restore_refuses_a_cut
+
+/-- info: 'Drsg.Frames.restore_accepts_the_whole' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.restore_accepts_the_whole
+
+/-- info: 'Drsg.Frames.restore_accepts_a_legacy_bundle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.restore_accepts_a_legacy_bundle
+
+/-- info: 'Drsg.Frames.a_legacy_cut_restores' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.a_legacy_cut_restores

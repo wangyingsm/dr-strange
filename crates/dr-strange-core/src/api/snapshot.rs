@@ -1147,3 +1147,126 @@ mod tests {
         );
     }
 }
+
+/// `Database::restore` against the Lean model of the snapshot stream
+/// (`verify/Drsg/Frames.lean`), on real bundles cut, unsealed, relabelled
+/// and extended.
+#[cfg(test)]
+mod lean_tests {
+    use super::*;
+    use crate::lean_oracle::{Rng, agree, cases, hex};
+    use crate::types::{PropDesc, PropValue};
+
+    /// The body of each frame in `buf`.
+    fn bodies(buf: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < buf.len() {
+            let len = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap()) as usize;
+            out.push(buf[at + 4..at + 4 + len].to_vec());
+            at += 4 + len;
+        }
+        out
+    }
+
+    /// `bodies` framed back into a bundle.
+    fn bundle(bodies: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for b in bodies {
+            out.extend_from_slice(&u32::try_from(b.len()).unwrap().to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out
+    }
+
+    /// A real bundle of a small random database.
+    fn source(rng: &mut Rng) -> Vec<u8> {
+        let db = Database::in_memory().unwrap();
+        let plane = db.plane(graph::DEFAULT_PLANE_NAME).unwrap();
+        if rng.below(2) == 0 {
+            plane
+                .ensure_vector_index("Doc", "emb", Metric::Cosine)
+                .unwrap();
+        }
+        if rng.below(2) == 0 {
+            plane
+                .ensure_keyword_index("Doc", "body", crate::Language::English)
+                .unwrap();
+        }
+        let mut w = plane.write().unwrap();
+        let mut ids = Vec::new();
+        for i in 0..rng.below(5) {
+            let mut p = Properties::new();
+            let x = i as f32;
+            p.insert("emb".into(), PropDesc::new(PropValue::Vector(vec![x, 1.0])));
+            p.insert(
+                "body".into(),
+                PropDesc::new(PropValue::Str(format!("doc {i}"))),
+            );
+            ids.push(w.create_node(&["Doc"], p).unwrap());
+        }
+        for pair in ids.windows(2) {
+            if rng.below(2) == 0 {
+                w.create_edge(pair[0], pair[1], "NEXT", Properties::new())
+                    .unwrap();
+            }
+        }
+        w.commit().unwrap();
+        if rng.below(2) == 0 {
+            db.create_plane("other", Properties::new()).unwrap();
+        }
+        let mut buf = Vec::new();
+        db.snapshot(&mut buf).unwrap();
+        buf
+    }
+
+    /// The two facts the model reads from a body are postcard's.
+    #[test]
+    fn the_model_reads_bodies_as_postcard_writes_them() {
+        assert_eq!(postcard::to_stdvec(&Frame::End).unwrap(), vec![9]);
+        let manifest = Frame::Manifest {
+            format: SNAPSHOT_FORMAT,
+            seq: 1,
+            counters: [1; 5],
+        };
+        let body = postcard::to_stdvec(&manifest).unwrap();
+        assert_eq!(&body[..2], &[0, 3]);
+        assert_eq!(END_MARKED_FORMAT, 3);
+    }
+
+    #[test]
+    fn restores_agree_with_the_lean_model() {
+        let mut rng = Rng::seeded(0x5A_9F_0B_14);
+        let sources: Vec<Vec<Vec<u8>>> = (0..8).map(|_| bodies(&source(&mut rng))).collect();
+        let (mut requests, mut rust) = (Vec::new(), Vec::new());
+        for _ in 0..cases(4_000) {
+            let mut fs = sources[rng.below(sources.len() as u64) as usize].clone();
+            if rng.below(4) == 0 {
+                fs[0][1] = rng.below(5) as u8;
+            }
+            if rng.below(4) == 0 {
+                fs.pop();
+            }
+            if rng.below(4) == 0 {
+                let extra = fs[rng.below(fs.len() as u64) as usize].clone();
+                fs.push(extra);
+            }
+            let mut bytes = bundle(&fs);
+            match rng.below(3) {
+                0 => {}
+                1 => bytes.truncate(rng.below(bytes.len() as u64 + 1) as usize),
+                _ => {
+                    let cut = rng.below(fs.len() as u64 + 1) as usize;
+                    bytes = bundle(&fs[..cut]);
+                }
+            }
+            let ok = Database::in_memory()
+                .unwrap()
+                .restore(&mut bytes.as_slice())
+                .is_ok();
+            requests.push(format!("restore {}", hex(&bytes)));
+            rust.push(if ok { "ok" } else { "err" }.to_string());
+        }
+        agree(&requests, &rust);
+    }
+}

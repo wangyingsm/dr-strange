@@ -154,13 +154,14 @@ gate: gate-rust gate-features gate-frontend gate-docs gate-hooks gate-verify gat
 # checks every proof and pins each headline theorem's axioms, `leanchecker`
 # replays the result through a second kernel, and `lean_keys` sends the same
 # random requests to the proved model and to `storage::keys` and demands the
-# same bytes back. A proof is only about the code while that test passes.
+# same bytes back; each `lean_tests` module does the same for its own model. A proof is only about the code while that test passes.
 #
 # CI's `verify` job.
 gate-verify:
     cd verify && lake build
     cd verify && lake env leanchecker Drsg
-    DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/keys-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-core --test lean_keys
+    DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-core --test lean_keys
+    DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-core --lib lean_tests
 
 # CI's `hooks` job: the usage-report hook's watermark handling, pinned by the
 # unittest module beside the script. Standard library only.

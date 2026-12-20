@@ -167,9 +167,11 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Rust against the proved model
-        run: cargo test -p dr-strange-core --test lean_keys
+        run: |
+          cargo test -p dr-strange-core --test lean_keys
+          cargo test -p dr-strange-core --lib lean_tests
         env:
-          DRSG_LEAN_ORACLE: ${{ github.workspace }}/verify/.lake/build/bin/keys-oracle
+          DRSG_LEAN_ORACLE: ${{ github.workspace }}/verify/.lake/build/bin/drsg-oracle
 
   hooks:
     name: Hooks — usage-report watermark

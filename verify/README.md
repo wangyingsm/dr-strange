@@ -16,8 +16,8 @@ $ just gate-verify
 
 It runs `lake build` (every proof, and the axiom pins in `Drsg/Audit.lean`),
 `lake env leanchecker Drsg` (the compiled proofs replayed through a second
-kernel), and `cargo test -p dr-strange-core --test lean_keys` against the built
-oracle. Lean comes from [elan](https://github.com/leanprover/elan), which reads
+kernel), and the differential tests against the built oracle: `lean_keys`, and
+the `lean_tests` module beside each other model's code. Lean comes from [elan](https://github.com/leanprover/elan), which reads
 the version from `lean-toolchain`. No Mathlib: the proofs use Lean's core
 library only.
 
@@ -40,12 +40,28 @@ library only.
 | `parseDecl_declKey` | An index declaration whose label holds no NUL reads back as written. |
 | `parseDecl_nul_label_misreads` | One whose label holds a NUL does not, which is why a declaration refuses such a label. |
 
+`Drsg/Frames.lean`: the snapshot stream of
+`crates/dr-strange-core/src/api/snapshot.rs`, tested by its `lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `readAll_stream` | A whole bundle reads back as the frames written. |
+| `readAll_cut` | A bundle cut at any byte short of its end reads, if at all, as a proper prefix of its frames. |
+| `restore_refuses_a_cut` | So a format-3 bundle cut anywhere — between frames, inside a length, inside a body — is refused. |
+| `restore_accepts_the_whole` | A whole format-3 bundle restores. |
+| `restore_accepts_a_legacy_bundle` | A whole format-1 or format-2 bundle, which has no `End`, still restores. |
+| `a_legacy_cut_restores` | Why format 3 exists: without `End`, a bundle cut after its manifest restores as an empty database. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
-  on 50 000 inputs per run (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay),
+  on 50 000 inputs per run, and the snapshot `lean_tests` on 4 000 restores of
+  real bundles (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay),
   including edge values, mangled keys and noise. A disagreement names the
   request and both answers.
+- **That a body starting with byte 0 is a manifest whose next byte is its
+  format, and `[9]` is `End`.** That is postcard's encoding of `Frame`, which
+  `the_model_reads_bodies_as_postcard_writes_them` pins.
 - **That `lexLt` is Rust's slice order.** It is defined to be: lexicographic,
   a proper prefix first.
 - **That `validUtf8` is `String::from_utf8`.** The theorems take any validator;

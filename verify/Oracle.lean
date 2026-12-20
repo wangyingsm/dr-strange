@@ -1,9 +1,11 @@
 import Drsg
 
 /-!
-The differential oracle: runs the proved model on requests read from stdin, one
-per line, and answers each on one line of stdout. `crates/dr-strange-core/tests/
-lean_keys.rs` sends the same requests to `storage::keys` and compares.
+The differential oracle: runs the proved models on requests read from stdin, one
+per line, and answers each on one line of stdout. The differential tests send
+the same requests to the Rust code each model describes and compare:
+`crates/dr-strange-core/tests/lean_keys.rs` for `storage::keys`, and a
+`lean_tests` module beside the code for each of the others.
 
 Numbers are decimal; byte strings are lowercase hex, `-` for the empty string.
 An encoder answers with the key; a parser answers with its fields, or `err`
@@ -11,6 +13,9 @@ An encoder answers with the key; a parser answers with its fields, or `err`
 -/
 
 open Drsg Drsg.Keys
+
+/-- `ok` or `err`. -/
+def verdict (b : Bool) : String := if b then "ok" else "err"
 
 /-- The value of one hex digit. -/
 def hexDigit (c : Char) : Option Nat :=
@@ -100,6 +105,7 @@ def answer (line : String) : String :=
   | ["pkidx", s] => match parseDecl validUtf8 kidxTag (bytes s) with
     | some (p, l, pr) => s!"{p} {hex l} {hex pr}"
     | none => "err"
+  | ["restore", s] => verdict (Frames.restore (bytes s))
   | _ => s!"unknown request: {line}"
 
 /-- Answers every line of stdin. -/
