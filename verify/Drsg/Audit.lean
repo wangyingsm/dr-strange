@@ -1,5 +1,6 @@
 import Drsg.Keys
 import Drsg.Frames
+import Drsg.Lsm
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -92,3 +93,21 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Frames.a_legacy_cut_restores' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Frames.a_legacy_cut_restores
+
+/-- info: 'Drsg.Lsm.get_reverse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lsm.get_reverse
+
+/-- info: 'Drsg.Lsm.open_order_ascends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lsm.open_order_ascends
+
+/-- info: 'Drsg.Lsm.file_order_misreads' does not depend on any axioms -/
+#guard_msgs in #print axioms Lsm.file_order_misreads
+
+/-- info: 'Drsg.Lsm.look_gc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lsm.look_gc
+
+/-- info: 'Drsg.Lsm.crash_after_unlinks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lsm.crash_after_unlinks
+
+/-- info: 'Drsg.Lsm.newest_first_unlinks_resurrect' does not depend on any axioms -/
+#guard_msgs in #print axioms Lsm.newest_first_unlinks_resurrect

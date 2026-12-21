@@ -59,6 +59,13 @@ def words (cs : List Char) : List String :=
       else go rest (c :: acc)
   go cs []
 
+/-- A committed version, `key:seq:value`, `-` for a tombstone. -/
+def version (w : String) : Option Lsm.V :=
+  match w.splitOn ":" with
+  | [k, q, "-"] => some ⟨k.toNat!, q.toNat!, none⟩
+  | [k, q, v] => some ⟨k.toNat!, q.toNat!, some v.toNat!⟩
+  | _ => none
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -106,6 +113,9 @@ def answer (line : String) : String :=
     | some (p, l, pr) => s!"{p} {hex l} {hex pr}"
     | none => "err"
   | ["restore", s] => verdict (Frames.restore (bytes s))
+  | "read" :: k :: s :: vs => match Lsm.value (Lsm.look (vs.filterMap version) (num k) (num s)) with
+    | some v => toString v
+    | none => "none"
   | _ => s!"unknown request: {line}"
 
 /-- Answers every line of stdin. -/

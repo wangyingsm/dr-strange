@@ -52,11 +52,27 @@ library only.
 | `restore_accepts_a_legacy_bundle` | A whole format-1 or format-2 bundle, which has no `End`, still restores. |
 | `a_legacy_cut_restores` | Why format 3 exists: without `End`, a bundle cut after its manifest restores as an empty database. |
 
+`Drsg/Lsm.lean`: reads across the runs of
+`crates/dr-strange-core/src/storage/native/mod.rs`, the order `open` puts them
+in, and compaction's unlinks, tested by `storage::native::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `get_reverse` | Runs read newest first, the first with a visible version answering, return the newest visible version among them all — when the runs are oldest first. |
+| `open_order_ascends` | Sorting by stamp puts runs oldest first, whatever order their files list them in (B2). |
+| `file_order_misreads` | Why: ordered by file number, a rewritten old run answered first. |
+| `look_gc` | At or above the floor, a compacted run reads as its inputs did, except that a key whose versions all lie at or below the floor and end in a tombstone may be gone. |
+| `crash_after_unlinks` | A crash after any number of compaction's oldest-first unlinks reads, at or above the floor, as before the compaction (B1). |
+| `newest_first_unlinks_resurrect` | Why: removed newest first, a crash brought a deleted key back. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
-  on 50 000 inputs per run, and the snapshot `lean_tests` on 4 000 restores of
-  real bundles (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay),
+  on 50 000 inputs per run, the snapshot `lean_tests` on 4 000 restores of
+  real bundles, and the engine's on every read of 40 random scenarios — commits,
+  retention, reopens, crashes between unlinks and format-1 upgrades. The
+  engine's test compares against the newest committed version, which the
+  theorems prove the model's runs return; it does not see the runs themselves (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay),
   including edge values, mangled keys and noise. A disagreement names the
   request and both answers.
 - **That a body starting with byte 0 is a manifest whose next byte is its

@@ -1105,6 +1105,8 @@ mod gc_tests;
 
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod lean_tests;
 
 impl StorageEngine for NativeEngine {
     type ReadTxn<'a> = NativeReadTxn<'a>;
