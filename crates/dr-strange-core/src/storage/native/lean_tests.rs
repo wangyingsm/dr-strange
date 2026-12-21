@@ -9,6 +9,10 @@
 //! Then every key is read at every snapshot the engine admits, and each answer
 //! must be the model's: the newest version at or below the snapshot in the
 //! history the store stands for.
+//!
+//! The WAL scenarios (`verify/Drsg/Wal.lean`) commit under randomly armed
+//! torn-write, fsync and rollback faults, and reopen: each commit's verdict and
+//! what each reopen holds must be the model's.
 
 use super::*;
 use crate::lean_oracle::{Rng, agree, cases};
@@ -187,6 +191,60 @@ fn reads_agree_with_the_lean_model() {
     let (mut requests, mut rust) = (Vec::new(), Vec::new());
     for _ in 0..cases(40) {
         scenario(&mut rng, &mut requests, &mut rust);
+    }
+    agree(&requests, &rust);
+}
+
+/// Run one WAL scenario: commits under randomly armed seams and reopens, each
+/// answering as the `wal` request of the Lean model does.
+fn wal_scenario(rng: &mut Rng, requests: &mut Vec<String>, rust: &mut Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = NativeEngine::open(dir.path()).unwrap();
+    let (mut steps, mut answers) = (Vec::new(), Vec::new());
+    let mut commits = 0u16;
+    let total = 8 + rng.below(12);
+    for i in 0..=total {
+        if i == total || rng.below(6) == 0 {
+            drop(e);
+            e = NativeEngine::open(dir.path()).unwrap();
+            let at = e.begin_read_at(e.committed_seq()).unwrap();
+            let held: Vec<String> = (0..commits)
+                .filter(|n| at.get(TableId::Nodes, &n.to_be_bytes()).unwrap().is_some())
+                .map(|n| n.to_string())
+                .collect();
+            drop(at);
+            steps.push("o".to_string());
+            answers.push(format!("r{}", held.join(",")));
+            continue;
+        }
+        let mut arm = |fault: &test_hooks::Fault| {
+            let on = rng.below(4) == 0;
+            if on {
+                fault.arm();
+            }
+            u8::from(on)
+        };
+        let (t, f, r) = (
+            arm(&e.wal_torn_fault),
+            arm(&e.wal_fsync_fault),
+            arm(&e.wal_rollback_fault),
+        );
+        steps.push(format!("c{t}{f}{r}"));
+        let mut w = e.begin_write().unwrap();
+        w.put(TableId::Nodes, &commits.to_be_bytes(), &[1]).unwrap();
+        answers.push(if w.commit().is_ok() { "ok" } else { "err" }.to_string());
+        commits += 1;
+    }
+    requests.push(format!("wal {}", steps.join(" ")));
+    rust.push(answers.join(" "));
+}
+
+#[test]
+fn wal_replay_agrees_with_the_lean_model() {
+    let mut rng = Rng::seeded(0x0B3);
+    let (mut requests, mut rust) = (Vec::new(), Vec::new());
+    for _ in 0..cases(200) {
+        wal_scenario(&mut rng, &mut requests, &mut rust);
     }
     agree(&requests, &rust);
 }

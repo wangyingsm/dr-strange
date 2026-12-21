@@ -2,6 +2,7 @@ import Drsg.Keys
 import Drsg.Frames
 import Drsg.Lsm
 import Drsg.Floor
+import Drsg.Wal
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -139,3 +140,18 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Floor.unfloored_replica_misreads' does not depend on any axioms -/
 #guard_msgs in #print axioms Floor.unfloored_replica_misreads
+
+/-- info: 'Drsg.Wal.commit_inv' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Wal.commit_inv
+
+/-- info: 'Drsg.Wal.replay_after' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Wal.replay_after
+
+/-- info: 'Drsg.Wal.reopen_keeps' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Wal.reopen_keeps
+
+/-- info: 'Drsg.Wal.torn_strands_later_commits' does not depend on any axioms -/
+#guard_msgs in #print axioms Wal.torn_strands_later_commits
+
+/-- info: 'Drsg.Wal.unsynced_replays_a_failed_commit' does not depend on any axioms -/
+#guard_msgs in #print axioms Wal.unsynced_replays_a_failed_commit

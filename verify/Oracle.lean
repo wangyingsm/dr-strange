@@ -66,6 +66,20 @@ def version (w : String) : Option Lsm.V :=
   | [k, q, v] => some ⟨k.toNat!, q.toNat!, some v.toNat!⟩
   | _ => none
 
+/-- The WAL steps of a scenario: `cTFR` commits the next commit with the torn,
+fsync and rollback seams armed where the digit is `1`, `o` reopens. Each answers
+`ok` or `err` for a commit, and `r` and the commits the store holds for a
+reopen. -/
+def walRun : Wal.W → Nat → List String → List String
+  | _, _, [] => []
+  | w, n, "o" :: rest =>
+    let w := Wal.reopen w
+    ("r" ++ ",".intercalate (w.acked.map toString)) :: walRun w n rest
+  | w, n, s :: rest =>
+    let b := fun (i : Nat) => s.toList.getD i '0' == '1'
+    let (w, ok) := Wal.commit w n (b 1) (b 2) (b 3)
+    verdict ok :: walRun w (n + 1) rest
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -116,6 +130,7 @@ def answer (line : String) : String :=
   | "read" :: k :: s :: vs => match Lsm.value (Lsm.look (vs.filterMap version) (num k) (num s)) with
     | some v => toString v
     | none => "none"
+  | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 
 /-- Answers every line of stdin. -/

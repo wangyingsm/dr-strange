@@ -79,13 +79,25 @@ tested by the same `lean_tests`.
 | `replica_sound` | A replica applying its master's batches reads as its master does, its floor rising where the master's sequence jumps. |
 | `unfloored_replica_misreads` | Why: without that, a replica read the store its master's restore had replaced. |
 
+`Drsg/Wal.lean`: the write-ahead log of the same engine, a failed append and
+its rollback, tested by the same `lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `commit_inv` | Any commit, under any armed seams, leaves the log holding the acknowledged commits whole — once broken, plus at most the one record whose cut failed. |
+| `replay_after` | So from any open, through any commits and reopens, replay reads every acknowledged commit and no other, short of a failed cut, and then that one besides (B3). |
+| `reopen_keeps` | A reopen keeps every acknowledged commit, in order. |
+| `torn_strands_later_commits` | Why the cut: a torn record left in place ended replay before the commits after it. |
+| `unsynced_replays_a_failed_commit` | And a record whose fsync failed replayed a commit reported as failed. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
   on 50 000 inputs per run, the snapshot `lean_tests` on 4 000 restores of
   real bundles, and the engine's on every read of 40 random scenarios — commits,
   retention, reopens, crashes between unlinks, format-1 upgrades, restores and
-  replicated batches whose sequence jumps — including edge values, mangled keys
+  replicated batches whose sequence jumps — and 200 WAL scenarios under armed
+  faults, including edge values, mangled keys
   and noise (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
