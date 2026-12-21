@@ -65,15 +65,32 @@ in, and compaction's unlinks, tested by `storage::native::lean_tests`.
 | `crash_after_unlinks` | A crash after any number of compaction's oldest-first unlinks reads, at or above the floor, as before the compaction (B1). |
 | `newest_first_unlinks_resurrect` | Why: removed newest first, a crash brought a deleted key back. |
 
+`Drsg/Floor.lean`: the floor below which the same engine refuses a snapshot,
+tested by the same `lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `admitted_reads_true` | Every snapshot `begin_read_at` admits reads true, under any retention, widened or not (B15). |
+| `raise_sound`, `compact_sound` | Raising the floor, then compacting at it, keeps that — a crash between the two included. |
+| `lost_floor_misreads` | Why the floor is a file: kept in memory, a reopen with wider retention readmitted a compacted snapshot. |
+| `commit_sound` | A commit keeps it. |
+| `restore_sound` | A restore keeps it for the source's history, because history starts at the restored commit. |
+| `unfloored_restore_misreads` | Why: without the floor, a snapshot before the restored commit read as an empty store. |
+| `replica_sound` | A replica applying its master's batches reads as its master does, its floor rising where the master's sequence jumps. |
+| `unfloored_replica_misreads` | Why: without that, a replica read the store its master's restore had replaced. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
   on 50 000 inputs per run, the snapshot `lean_tests` on 4 000 restores of
   real bundles, and the engine's on every read of 40 random scenarios — commits,
-  retention, reopens, crashes between unlinks and format-1 upgrades. The
-  engine's test compares against the newest committed version, which the
-  theorems prove the model's runs return; it does not see the runs themselves (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay),
-  including edge values, mangled keys and noise. A disagreement names the
+  retention, reopens, crashes between unlinks, format-1 upgrades, restores and
+  replicated batches whose sequence jumps — including edge values, mangled keys
+  and noise (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  compares every snapshot it admits against the newest version in the history
+  the store stands for, which the theorems prove the model returns; it does not
+  see the runs or the floor themselves, and it restores with the engine calls
+  `Database::restore` makes rather than through it. A disagreement names the
   request and both answers.
 - **That a body starting with byte 0 is a manifest whose next byte is its
   format, and `[9]` is `End`.** That is postcard's encoding of `Frame`, which

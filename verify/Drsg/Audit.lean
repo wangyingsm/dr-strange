@@ -1,6 +1,7 @@
 import Drsg.Keys
 import Drsg.Frames
 import Drsg.Lsm
+import Drsg.Floor
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -111,3 +112,30 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Lsm.newest_first_unlinks_resurrect' does not depend on any axioms -/
 #guard_msgs in #print axioms Lsm.newest_first_unlinks_resurrect
+
+/-- info: 'Drsg.Floor.admitted_reads_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.admitted_reads_true
+
+/-- info: 'Drsg.Floor.raise_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.raise_sound
+
+/-- info: 'Drsg.Floor.compact_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.compact_sound
+
+/-- info: 'Drsg.Floor.lost_floor_misreads' does not depend on any axioms -/
+#guard_msgs in #print axioms Floor.lost_floor_misreads
+
+/-- info: 'Drsg.Floor.commit_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.commit_sound
+
+/-- info: 'Drsg.Floor.restore_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.restore_sound
+
+/-- info: 'Drsg.Floor.unfloored_restore_misreads' does not depend on any axioms -/
+#guard_msgs in #print axioms Floor.unfloored_restore_misreads
+
+/-- info: 'Drsg.Floor.replica_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.replica_sound
+
+/-- info: 'Drsg.Floor.unfloored_replica_misreads' does not depend on any axioms -/
+#guard_msgs in #print axioms Floor.unfloored_replica_misreads

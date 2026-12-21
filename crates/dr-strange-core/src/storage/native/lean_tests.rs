@@ -1,11 +1,14 @@
-//! The native engine against the Lean model of its reads (`verify/Drsg/Lsm.lean`).
+//! The native engine against the Lean model of its reads and its floor
+//! (`verify/Drsg/Lsm.lean`, `verify/Drsg/Floor.lean`).
 //!
 //! Each scenario commits random puts and deletes into an engine that flushes
 //! every commit into a run of its own, so compaction runs every few commits,
-//! under random retention, reopens, crashes between compaction's unlinks, and
-//! the upgrade of a format-1 run staged before the first open.
+//! under random retention, reopens, crashes between compaction's unlinks, the
+//! upgrade of a format-1 run staged before the first open, a restore into the
+//! empty store, and replicated batches whose sequence jumps.
 //! Then every key is read at every snapshot the engine admits, and each answer
-//! must be the model's: the newest committed version at or below the snapshot.
+//! must be the model's: the newest version at or below the snapshot in the
+//! history the store stands for.
 
 use super::*;
 use crate::lean_oracle::{Rng, agree, cases};
@@ -46,6 +49,58 @@ fn stage_v1(rng: &mut Rng, dir: &Path, history: &mut Vec<String>) {
     sst::tests::write_v1(&dir.join("sst-000001"), &entries, 0);
 }
 
+/// Replace the history with a source's, committed below `c`, and add a batch
+/// at `c` writing every key, as a restore or a master's restore lands it.
+fn source(rng: &mut Rng, c: u64, history: &mut Vec<String>) -> Vec<(u8, Option<u8>)> {
+    history.clear();
+    for seq in 1..c {
+        let key = rng.below(KEYS);
+        let v = match rng.below(4) {
+            0 => "-".to_string(),
+            _ => rng.below(256).to_string(),
+        };
+        history.push(format!("{key}:{seq}:{v}"));
+    }
+    (0..KEYS as u8)
+        .map(|key| {
+            let value = (rng.below(4) != 0).then(|| rng.below(256) as u8);
+            let v = value.map_or("-".to_string(), |v| v.to_string());
+            history.push(format!("{key}:{c}:{v}"));
+            (key, value)
+        })
+        .collect()
+}
+
+/// Restore into the empty store as `Database::restore` does: the snapshot
+/// lands at `c`, and history starts there.
+fn restore(rng: &mut Rng, e: &NativeEngine, history: &mut Vec<String>) {
+    let c = 2 + rng.below(6);
+    let mut w = e.begin_write_unchecked().unwrap();
+    for (key, value) in source(rng, c, history) {
+        match value {
+            Some(v) => w.put(TableId::Nodes, &[key], &[v]).unwrap(),
+            None => w.delete(TableId::Nodes, &[key]).unwrap(),
+        }
+    }
+    w.commit_at_least(c).unwrap();
+    e.raise_reclaimed(e.committed_seq()).unwrap();
+}
+
+/// Apply the batch a master sends after it restores a snapshot: its sequence
+/// jumps past the next.
+fn jump(rng: &mut Rng, e: &NativeEngine, history: &mut Vec<String>) {
+    let c = e.committed_seq() + 2 + rng.below(4);
+    let ops = source(rng, c, history)
+        .into_iter()
+        .map(|(key, value)| ReplicatedOp {
+            table: TableId::Nodes,
+            key: vec![key],
+            value: value.map(|v| vec![v]),
+        })
+        .collect();
+    e.apply_replicated(ReplicatedBatch { seq: c, ops }).unwrap();
+}
+
 /// Read every key at every snapshot `e` admits, adding each read and the
 /// engine's answer to it.
 fn read_all(
@@ -77,6 +132,10 @@ fn scenario(rng: &mut Rng, requests: &mut Vec<String>, rust: &mut Vec<String>) {
     }
     let mut retain = retention(rng);
     let mut e = open(dir.path(), retain);
+    if upgrade_at.is_none() && rng.below(2) == 0 {
+        restore(rng, &e, &mut history);
+        read_all(&e, &history, requests, rust);
+    }
     for step in 0..24 {
         if upgrade_at == Some(step) {
             e.upgrade_runs().unwrap();
@@ -95,6 +154,10 @@ fn scenario(rng: &mut Rng, requests: &mut Vec<String>, rust: &mut Vec<String>) {
             1 => e
                 .unlink_fault
                 .arm(rng.below(COMPACTION_TRIGGER as u64 + 2) as usize),
+            2 => {
+                jump(rng, &e, &mut history);
+                read_all(&e, &history, requests, rust);
+            }
             _ => {
                 let key = rng.below(KEYS) as u8;
                 let value = (rng.below(4) != 0).then(|| rng.below(256) as u8);
