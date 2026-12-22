@@ -27,6 +27,9 @@ pub enum Error {
         /// Where and why parsing failed.
         source: serde_json::Error,
     },
+    /// A new run's name is already on the plane, so the call was not recorded.
+    #[error("run `{0}` is already on the plane; this call was not recorded")]
+    RunTaken(String),
     /// No runs have been imported into the plane asked about.
     #[error("no plane `{0}`: import runs into it with `drsg replay import <export> --apply`")]
     NoRuns(String),

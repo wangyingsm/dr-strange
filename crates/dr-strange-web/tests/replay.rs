@@ -415,6 +415,43 @@ async fn a_declared_name_labels_the_runs_that_follow_until_it_is_cleared() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_first_calls_under_one_declared_name_each_start_their_own_run() {
+    const N: usize = 8;
+    let (upstream, _) = echo();
+    let (base, db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    client
+        .post(format!("{base}/replay/demo/run/batch"))
+        .send()
+        .await
+        .unwrap();
+    let url = format!("{base}/replay/demo/record/openai/v1/chat/completions");
+    let calls = (0..N).map(|i| {
+        let (client, url) = (&client, &url);
+        async move { post(client, url, &chat(&format!("task {i}"))).await }
+    });
+    let answered = futures_util::future::join_all(calls).await;
+    let names: ahash::AHashSet<String> = answered
+        .iter()
+        .map(|r| header(r, "x-drsg-run").unwrap())
+        .collect();
+    assert_eq!(names.len(), N, "every call took its own run: {names:?}");
+
+    let handle = db.plane("demo_runs").unwrap();
+    let runs = handle.query().scan_label("Run").nodes().unwrap();
+    assert_eq!(runs.len(), N);
+    for r in &runs {
+        assert_eq!(
+            r.properties.get("calls").map(|p| &p.value),
+            Some(&PropValue::Int(1))
+        );
+        let ends = handle.neighbors(r.id, Dir::Out, Some("ENDS")).unwrap();
+        assert_eq!(ends.len(), 1, "{:?}", r.external_key);
+    }
+}
+
 /// A provider that answers each chat question with `<question>!`.
 fn echo() -> (String, Arc<Mutex<Vec<Seen>>>) {
     stub_by(|body| {

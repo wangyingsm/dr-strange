@@ -224,6 +224,8 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     let handle = fold::open_or_create(db, rec.plane)?;
     let messages = &call.request.messages;
     let chain = chain(messages);
+    // Held from before the runs are read, so concurrent calls never pick the same run.
+    let mut txn = handle.write()?;
     let runs = live_runs(&handle, rec.source, rec.declared)?;
     let carries = |r: &NodeRecord| {
         let ids = runs::text(r, WIRE_IDS);
@@ -294,7 +296,6 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
     }
     .props();
 
-    let mut txn = handle.write()?;
     match joint.run {
         Some(run) => {
             for n in handle.neighbors(run.id, Dir::Out, Some(ENDS))? {
@@ -306,6 +307,7 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
             }
         }
         None => {
+            unclaimed(&handle, &run_key, &run_name)?;
             batch.node(&run_key, RUN, summary);
             if let Some(task) = &joint.task {
                 batch.edge(&run_key, task, OF, Properties::new());
@@ -321,6 +323,14 @@ pub fn append(db: &Database, rec: &Recorder<'_>, call: &Call<'_>) -> Result<Appe
         answer: at.as_str().to_string(),
         key: run_key.as_str().to_string(),
     })
+}
+
+/// Refuses a new run whose key is already on the plane, rather than skip it.
+fn unclaimed(handle: &PlaneHandle<'_>, key: &NodeKey, name: &str) -> Result<()> {
+    match handle.node_by_key(key.as_str())? {
+        Some(_) => Err(crate::Error::RunTaken(name.to_string())),
+        None => Ok(()),
+    }
 }
 
 /// Where a call joins the plane, queueing a new run's opening into `batch`.
@@ -513,7 +523,12 @@ fn live_runs(
                 .as_deref()
                 .is_some_and(|k| k.starts_with(&prefix))
         })
-        .filter(|r| declared.is_none_or(|d| base(&name_of(r, source)) == d))
+        .filter(|r| {
+            declared.is_none_or(|d| {
+                let name = name_of(r, source);
+                name == d || base(&name) == d
+            })
+        })
         .collect())
 }
 
@@ -575,6 +590,7 @@ fn chain(messages: &[Message]) -> Vec<NodeKey> {
 
 #[cfg(test)]
 mod tests {
+    use ahash::AHashSet;
     use dr_strange_core::{PropValue, Properties};
     use serde_json::{Value, json};
 
@@ -682,6 +698,47 @@ mod tests {
             Some(PropValue::Int(n)) => *n,
             other => panic!("`{key}` is {other:?}"),
         }
+    }
+
+    #[test]
+    fn concurrent_first_calls_under_one_name_each_start_their_own_run() {
+        const N: usize = 8;
+        let db = Database::in_memory().unwrap();
+        let gate = std::sync::Barrier::new(N);
+        let names: Vec<String> = std::thread::scope(|s| {
+            let calls: Vec<_> = (0..N)
+                .map(|i| {
+                    let (db, gate) = (&db, &gate);
+                    s.spawn(move || {
+                        gate.wait();
+                        let convo = json!([user(&format!("task {i}"))]);
+                        call(db, Some("batch"), convo, "done", "2026-12-22T10:00:00Z").run
+                    })
+                })
+                .collect();
+            calls.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        let distinct: AHashSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), N, "every call took its own name: {names:?}");
+
+        let handle = db.plane("agent_runs").unwrap();
+        let runs = handle.query().scan_label("Run").nodes().unwrap();
+        assert_eq!(runs.len(), N);
+        for r in &runs {
+            assert_eq!(num(&r.properties, "calls"), 1, "{:?}", r.external_key);
+            let ends = handle.neighbors(r.id, Dir::Out, Some(ENDS)).unwrap();
+            assert_eq!(ends.len(), 1, "{:?}", r.external_key);
+        }
+    }
+
+    #[test]
+    fn a_declared_name_ending_in_a_number_takes_its_own_next_name() {
+        let db = Database::in_memory().unwrap();
+        let at = "2026-12-22T10:00:00Z";
+        let first = call(&db, Some("x~2"), json!([user("a")]), "1", at);
+        let second = call(&db, Some("x~2"), json!([user("b")]), "2", at);
+        assert_eq!(first.run, "x~2");
+        assert_eq!(second.run, "x~2~2");
     }
 
     #[test]
