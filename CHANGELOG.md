@@ -56,6 +56,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   sorting and grouping keep apart.
 - **A seek yields each node once.** `MATCH (n) WHERE key(n) IN ["a", "a"]`, and
   a builder `seek_keys`/`seek_ids` naming a node twice, returned it twice.
+- **`<>` and `NOT` keep no row whose value is unknown.** A value computed as
+  null (arithmetic on a missing value or a type it cannot combine, or a
+  division by zero) and an ordering of values that cannot be ordered (a string
+  against a number) counted as known: `d.year / 0 <> 1` kept every row, and
+  `NOT d.year > 2020` kept a `year` of `"x"`. openCypher keeps neither.
 
 ## [3.3.1] - 2026-12-22
 

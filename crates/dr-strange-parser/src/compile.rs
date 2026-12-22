@@ -1224,14 +1224,18 @@ fn is_non_null_constant(e: &PExpr, params: &crate::Params) -> bool {
 }
 
 /// The sub-expressions of `roots` that can evaluate to `Null`: property reads,
-/// the external key, the row channels that may be unset, and a literal
-/// `null` itself. Each distinct one once, in first-seen order.
+/// the external key, the row channels that may be unset, a literal `null`
+/// itself, and arithmetic, which is `Null` on a missing operand, a type it
+/// cannot combine, or a division by zero. Each distinct one once, in
+/// first-seen order.
 fn nullable_leaves<'e>(roots: &[&'e PExpr]) -> Vec<&'e PExpr> {
     fn go<'e>(e: &'e PExpr, out: &mut Vec<&'e PExpr>) {
         match e {
             // An edge term reads `Null` where the hop was never walked, so it
             // is guarded like a property rather than assumed present.
             PExpr::Prop { .. }
+            | PExpr::Arith { .. }
+            | PExpr::Neg(_)
             | PExpr::ExternalKey { .. }
             | PExpr::EdgeTypeOf { .. }
             | PExpr::EdgeDirOf { .. }
@@ -1259,12 +1263,11 @@ fn nullable_leaves<'e>(roots: &[&'e PExpr]) -> Vec<&'e PExpr> {
             }
             PExpr::StringMatch { lhs, rhs, .. }
             | PExpr::Compare { lhs, rhs, .. }
-            | PExpr::Logic { lhs, rhs, .. }
-            | PExpr::Arith { lhs, rhs, .. } => {
+            | PExpr::Logic { lhs, rhs, .. } => {
                 go(lhs, out);
                 go(rhs, out);
             }
-            PExpr::Not(x) | PExpr::Neg(x) => go(x, out),
+            PExpr::Not(x) => go(x, out),
         }
     }
     let mut out = Vec::new();
@@ -1274,8 +1277,35 @@ fn nullable_leaves<'e>(roots: &[&'e PExpr]) -> Vec<&'e PExpr> {
     out
 }
 
-/// `pred`, true only where every nullable leaf under `roots` is present:
-/// `l1 IS NOT NULL AND l2 IS NOT NULL AND pred`. This is how the compiler
+/// The ordered comparisons (`<`, `<=`, `>`, `>=`) under `roots`, as their two
+/// operands. Each is unknown in openCypher when its operands cannot be
+/// ordered, as a string against a number, which core reads as false.
+fn ordered_compares<'e>(roots: &[&'e PExpr]) -> Vec<(&'e PExpr, &'e PExpr)> {
+    fn go<'e>(e: &'e PExpr, out: &mut Vec<(&'e PExpr, &'e PExpr)>) {
+        match e {
+            PExpr::Compare { op, lhs, rhs } => {
+                if !matches!(op, CmpOp::Eq | CmpOp::Ne) {
+                    out.push((lhs, rhs));
+                }
+            }
+            PExpr::Logic { lhs, rhs, .. } => {
+                go(lhs, out);
+                go(rhs, out);
+            }
+            PExpr::Not(x) => go(x, out),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for r in roots {
+        go(r, &mut out);
+    }
+    out
+}
+
+/// `pred`, true only where every nullable leaf under `roots` is present and
+/// every ordered comparison under them can be ordered:
+/// `l1 IS NOT NULL AND (a < b OR a >= b) AND pred`. This is how the compiler
 /// meets openCypher's null semantics on the predicates where a two-valued
 /// evaluator says *true* for a missing value — `<>` and `NOT` — without
 /// teaching the executor three-valued logic. It is exact for a predicate
@@ -1294,6 +1324,22 @@ fn null_guarded(
     for leaf in nullable_leaves(roots) {
         // A param that doesn't resolve fails here as it would anywhere.
         present.push(compile_expr(leaf, embedder, params, scope)?.is_null().not());
+    }
+    for (lhs, rhs) in ordered_compares(roots) {
+        let (l, r) = (
+            compile_expr(lhs, embedder, params, scope)?,
+            compile_expr(rhs, embedder, params, scope)?,
+        );
+        let cmp = |op| Expr::Compare {
+            op,
+            lhs: Box::new(l.clone()),
+            rhs: Box::new(r.clone()),
+        };
+        present.push(Expr::Logic {
+            op: LogicOp::Or,
+            lhs: Box::new(cmp(CmpOp::Lt)),
+            rhs: Box::new(cmp(CmpOp::Ge)),
+        });
     }
     Ok(match balanced(LogicOp::And, present) {
         None => pred,

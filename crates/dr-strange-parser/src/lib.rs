@@ -91,15 +91,19 @@
 //! false, so left alone `n.p <> 1`, `NOT n.p = 1` and `NOT n.p IN [..]` would
 //! be *true* for a node with no `p`. The compiler guards those — `<>`, `NOT`,
 //! and `=` with no constant side — with `IS NOT NULL` on every property (or
-//! channel, or literal `null`) they read, so for a predicate over one
-//! property the rows match openCypher: a missing value satisfies neither the
-//! test nor its negation, `n.p = null` keeps nothing, and `IS [NOT] NULL` is
-//! how absence is asked about. Where this is stricter than openCypher: under
-//! `NOT`, a compound predicate whose false branch would have absorbed a null
+//! channel, literal `null`, or arithmetic, which is null on a division by
+//! zero or a type it cannot combine) they read, and an ordered comparison
+//! under them with a test that its operands can be ordered at all (a string
+//! against a number cannot). So for a predicate over one property the rows
+//! match openCypher: an unknown value satisfies neither the test nor its
+//! negation, `n.p = null` keeps nothing, and `IS [NOT] NULL` is how absence
+//! is asked about. Where this is stricter than openCypher: under `NOT`, a
+//! compound predicate whose false branch would have absorbed a null
 //! (`NOT (n.a = 1 AND n.b = 2)` keeps a node with `b = 3` and no `a` there,
-//! not here); and `x IN [1, null]` is null here even when `x = 1`. Ordered
-//! comparisons, `IN` and the string predicates are already false on a
-//! missing value and stay unguarded.
+//! not here); `x IN [1, null]` is null here even when `x = 1`; and
+//! `NOT n.p > 1` drops a `p` that is `NaN`. Ordered comparisons, `IN` and the
+//! string predicates are already false on a missing value and stay unguarded
+//! where nothing negates them.
 //!
 //! # Lexical rules
 //! Keywords and function names are case-insensitive. Identifiers are Unicode

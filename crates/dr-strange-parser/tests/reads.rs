@@ -189,6 +189,30 @@ fn a_missing_property_fails_not_equal_and_not() {
 }
 
 #[test]
+fn a_computed_null_or_a_mismatched_ordering_fails_not_equal_and_not() {
+    let db = Database::in_memory().unwrap();
+    docs(&db);
+    write(&db, r#"CREATE (s:Doc {key:"s", year:"x"})"#);
+    let cases: [(&str, &[&str]); 6] = [
+        // A value computed as null is as unknown as a missing one.
+        ("MATCH (d:Doc) WHERE d.year / 0 <> 1 RETURN d", &[]),
+        ("MATCH (d:Doc) WHERE NOT d.year / 0 = 1 RETURN d", &[]),
+        ("MATCH (d:Doc) WHERE -d.year <> -2020 RETURN d", &["b"]),
+        // Ordering a string against a number is unknown, so its negation is too.
+        ("MATCH (d:Doc) WHERE NOT d.year > 2020 RETURN d", &["a"]),
+        (
+            "MATCH (d:Doc) WHERE NOT d.year + 1 <= 2021 RETURN d",
+            &["b"],
+        ),
+        // Equality across types is false, not unknown: `s` is unequal.
+        ("MATCH (d:Doc) WHERE d.year <> 2020 RETURN d", &["b", "s"]),
+    ];
+    for (q, want) in cases {
+        assert_eq!(keys(&db, q), want, "for `{q}`");
+    }
+}
+
+#[test]
 fn the_positive_forms_and_is_null_are_unchanged() {
     let db = Database::in_memory().unwrap();
     docs(&db);
