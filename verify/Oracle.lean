@@ -242,6 +242,15 @@ def answer (line : String) : String :=
   | "hunks" :: ws => match hgroups (Hunks.ranges (hfiles ws)) with
     | [] => "-"
     | gs => " ".intercalate gs
+  | ["civil", y, m, d] =>
+    let (y, m, d) := (y.toInt!, m.toInt!, d.toInt!)
+    if decide (Calendar.Valid y m d) then toString (Calendar.fromCivil y m d) else "err"
+  | ["days", n] =>
+    let (y, m, d) := Calendar.toCivil n.toInt!
+    s!"{y} {m} {d}"
+  | ["instant", ms] =>
+    let ((y, m, d), h, mi, s) := Calendar.fields ms.toInt!
+    s!"{y} {m} {d} {h} {mi} {s}"
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

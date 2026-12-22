@@ -8,6 +8,7 @@ import Drsg.Sync
 import Drsg.Truth
 import Drsg.Robots
 import Drsg.Hunks
+import Drsg.Calendar
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -205,3 +206,15 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Hunks.content_read_as_header' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Hunks.content_read_as_header
+
+/-- info: 'Drsg.Calendar.from_to' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Calendar.from_to
+
+/-- info: 'Drsg.Calendar.to_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Calendar.to_from
+
+/-- info: 'Drsg.Calendar.written_reads_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Calendar.written_reads_back
+
+/-- info: 'Drsg.Calendar.feb_30_was_march_2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Calendar.feb_30_was_march_2

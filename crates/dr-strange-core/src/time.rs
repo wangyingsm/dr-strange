@@ -129,6 +129,9 @@ pub fn date_end_of_day(s: &str) -> Option<i64> {
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

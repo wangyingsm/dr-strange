@@ -143,6 +143,18 @@ symbols a change touches, tested by `affected::lean_tests`.
 | `hunks_render` | On a well-formed diff, each hunk's new-side lines come back under its own file, in order — a deletion's at the line it was taken from — whatever its content lines read like, `+++ x` and `@@ …` included. |
 | `content_read_as_header` | Why the lines a header announces are read as content: read for its prefix, an added line `++ b/z` named a file `z`, and the next hunk was filed under it. |
 
+`Drsg/Calendar.lean`: calendar days as epoch days, `days_from_civil`,
+`civil_from_days` and `civil_date` in `crates/dr-strange-core/src/time.rs`,
+which `AS OF`, `history` and every timestamp the engine writes go through,
+tested by `time::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `from_to` | Every date `civil_date` accepts counts to a day number that reads back to it, for any year, negative ones included. |
+| `to_from` | Every day number reads as a date `civil_date` accepts, which counts back to it: the two are inverse bijections between valid dates and all integers. |
+| `written_reads_back` | So an instant `epoch_ms_to_rfc3339` writes is a valid date and time that `rfc3339_to_epoch_ms` reads back as the same second. |
+| `feb_30_was_march_2` | Why a date is validated: `2023-02-30` does not exist, and read without validation it was `2023-03-02`. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -152,8 +164,9 @@ symbols a change touches, tested by `affected::lean_tests`.
   replicated batches whose sequence jumps — 200 WAL scenarios under armed
   faults, 4 000 feeds a socket garbles, 20 000 edge plans, including edge values, mangled keys
   and noise, 1 800 rows under 300 random predicates, each run with and without `NOT`, and
-  20 000 patterns and 5 000 rule sets read from a `robots.txt`, and 10 000 diffs
-  whose content lines read like headers (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
+  whose content lines read like headers, and 20 000 each of dates, day numbers
+  and instants (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -174,6 +187,10 @@ symbols a change touches, tested by `affected::lean_tests`.
   numbers a header is written with, and `trim` leaves a path and `/dev/null`
   alone. The test writes headers as git does, a length of one sometimes
   omitted, with a section heading after them.
+- **That an instant's fields are what `epoch_ms_to_rfc3339` formats.** The
+  model proves the fields, not the text; the test reads the text back into
+  fields for years 0 through 9999, which `{year:04}` writes and `civil_date`
+  reads, and checks that `rfc3339_to_epoch_ms` reads it back.
 - **That a `robots.txt` path is ASCII.** The model compares characters, the
   code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
   path reaches the fetcher percent-encoded.
