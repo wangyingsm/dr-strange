@@ -523,7 +523,12 @@ fn live_runs(
                 .as_deref()
                 .is_some_and(|k| k.starts_with(&prefix))
         })
-        .filter(|r| declared.is_none_or(|d| base(&name_of(r, source)) == d))
+        .filter(|r| {
+            declared.is_none_or(|d| {
+                let name = name_of(r, source);
+                name == d || base(&name) == d
+            })
+        })
         .collect())
 }
 
@@ -724,6 +729,16 @@ mod tests {
             let ends = handle.neighbors(r.id, Dir::Out, Some(ENDS)).unwrap();
             assert_eq!(ends.len(), 1, "{:?}", r.external_key);
         }
+    }
+
+    #[test]
+    fn a_declared_name_ending_in_a_number_takes_its_own_next_name() {
+        let db = Database::in_memory().unwrap();
+        let at = "2026-12-22T10:00:00Z";
+        let first = call(&db, Some("x~2"), json!([user("a")]), "1", at);
+        let second = call(&db, Some("x~2"), json!([user("b")]), "2", at);
+        assert_eq!(first.run, "x~2");
+        assert_eq!(second.run, "x~2~2");
     }
 
     #[test]
