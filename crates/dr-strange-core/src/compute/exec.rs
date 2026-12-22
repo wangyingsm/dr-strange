@@ -333,8 +333,9 @@ fn source_rows(reader: &dyn GraphReader, source: &Source) -> Result<Vec<Row>> {
             // Keep only ids that actually resolve to a node in this plane, so
             // downstream steps never see a phantom current node.
             let mut out = Vec::new();
+            let mut seen = AHashSet::new();
             for &id in ids {
-                if reader.node(id)?.is_some() {
+                if seen.insert(id) && reader.node(id)?.is_some() {
                     out.push(id);
                 }
             }
@@ -342,8 +343,11 @@ fn source_rows(reader: &dyn GraphReader, source: &Source) -> Result<Vec<Row>> {
         }
         Source::SeekKeys(keys) => {
             let mut out = Vec::new();
+            let mut seen = AHashSet::new();
             for key in keys {
-                if let Some(id) = reader.node_id_by_key(key)? {
+                if let Some(id) = reader.node_id_by_key(key)?
+                    && seen.insert(id)
+                {
                     out.push(id);
                 }
             }

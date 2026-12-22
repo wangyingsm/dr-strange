@@ -89,6 +89,12 @@ fn scans_and_filters(db: &Database, (p1, _p2, p3): (NodeId, NodeId, NodeId)) {
     // scan all
     assert_eq!(plane.query().scan_all().count().unwrap(), 4);
 
+    // a seek yields each node once, however often it is named
+    let keyed = plane.query().seek_keys(["p1", "p1", "p3"]).ids().unwrap();
+    assert_eq!(keyed, vec![p1, p3]);
+    let seeked = plane.query().seek_ids([p3, p1, p3]).ids().unwrap();
+    assert_eq!(seeked, vec![p3, p1]);
+
     // filter on a property
     let recent = plane
         .query()

@@ -54,6 +54,8 @@ All notable changes to Dr Strange are documented here. The format is based on
   `DISTINCT` and grouping already did. It rounded the integer to a float, so
   past 2⁵³ `WHERE n.a = 9007199254740992.0` matched `9007199254740993`, which
   sorting and grouping keep apart.
+- **A seek yields each node once.** `MATCH (n) WHERE key(n) IN ["a", "a"]`, and
+  a builder `seek_keys`/`seek_ids` naming a node twice, returned it twice.
 
 ## [3.3.1] - 2026-12-22
 
