@@ -84,7 +84,8 @@ impl Prefix {
 }
 
 /// The v4 address carried inside a v6 one, for the forms that carry one:
-/// v4-mapped (`::ffff:a.b.c.d`), v4-compatible (`::a.b.c.d`), NAT64
+/// v4-mapped (`::ffff:a.b.c.d`), v4-translated (`::ffff:0:a.b.c.d`, RFC
+/// 2765), v4-compatible (`::a.b.c.d`), NAT64
 /// (`64:ff9b::/96`, RFC 6052), 6to4 (`2002:AABB:CCDD::/16`) and Teredo
 /// (`2001:0::/32`, where the client address is stored inverted). Each is a
 /// route to an address the v6 rules alone would wave through —
@@ -95,6 +96,9 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     let o = ip.octets();
     if let Some(v4) = ip.to_ipv4_mapped() {
         return Some(v4);
+    }
+    if s[0..6] == [0, 0, 0, 0, 0xffff, 0] {
+        return Some(Ipv4Addr::new(o[12], o[13], o[14], o[15]));
     }
     // NAT64 well-known prefix: the v4 address is the last 32 bits.
     if s[0..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
@@ -170,9 +174,11 @@ fn classify_v6(ip: Ipv6Addr) -> Option<&'static str> {
         _ if ip.is_unspecified() => "an unspecified address",
         _ if ip.is_loopback() => "loopback",
         _ if ip.is_multicast() => "multicast",
-        // Unique-local fc00::/7 and link-local fe80::/10.
+        // Unique-local fc00::/7, link-local fe80::/10 and the deprecated
+        // site-local fec0::/10, which older stacks still route as local.
         _ if s[0] & 0xfe00 == 0xfc00 => "a unique-local address",
         _ if s[0] & 0xffc0 == 0xfe80 => "link-local",
+        _ if s[0] & 0xffc0 == 0xfec0 => "a site-local address",
         // Local-use NAT64 (64:ff9b:1::/48, RFC 8215): a site's own translator,
         // whose prefix length inside the /48 is the site's choice, so the
         // embedded v4 cannot be read out — the whole block is refused.
@@ -357,6 +363,7 @@ mod tests {
             ("::1", "loopback"),
             ("fe80::1", "link-local"),
             ("fd00::1", "unique-local"),
+            ("fec0::1", "site-local"),
             ("64:ff9b:1::1", "local-use NAT64"),
             (
                 "64:ff9b:1:ffff::5db8:d822",
@@ -375,7 +382,9 @@ mod tests {
         for addr in [
             "::ffff:127.0.0.1", // v4-mapped
             "::ffff:169.254.169.254",
-            "::127.0.0.1",              // v4-compatible
+            "::127.0.0.1",        // v4-compatible
+            "::ffff:0:127.0.0.1", // v4-translated (RFC 2765)
+            "::ffff:0:a9fe:a9fe",
             "64:ff9b::a9fe:a9fe",       // NAT64 well-known prefix, metadata
             "64:ff9b::7f00:1",          // NAT64 wrapping 127.0.0.1
             "2002:7f00:1::",            // 6to4 wrapping 127.0.0.1
@@ -401,6 +410,7 @@ mod tests {
             "93.184.216.34",
             "2606:4700::1111",
             "64:ff9b::5db8:d822",
+            "::ffff:0:5db8:d822",
         ] {
             assert_eq!(classify(ip(addr)), None, "{addr} should be fetchable");
         }

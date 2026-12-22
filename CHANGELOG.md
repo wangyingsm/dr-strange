@@ -90,6 +90,12 @@ All notable changes to Dr Strange are documented here. The format is based on
   allocation of 35 TB. An index the stream's own length cannot reach is now
   refused as a broken stream. A line ended by a bare carriage return, which
   server-sent events allow, also ran into the next line and lost both.
+- **The URL fetcher refuses two more inward addresses.** Site-local
+  `fec0::/10`, deprecated but still routed as local by older stacks, was
+  fetched, and so was an IPv4 address in the v4-translated form
+  `::ffff:0:a.b.c.d` (RFC 2765): `::ffff:0:a9fe:a9fe` reached the cloud
+  metadata service. Both are now refused, the second as the IPv4 address it
+  carries.
 
 ## [3.3.1] - 2026-12-22
 
