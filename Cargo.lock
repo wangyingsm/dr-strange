@@ -1281,6 +1281,7 @@ dependencies = [
  "criterion",
  "dr-strange-core",
  "dr-strange-image",
+ "dr-strange-lean",
  "dr-strange-net",
  "ignore",
  "rayon",

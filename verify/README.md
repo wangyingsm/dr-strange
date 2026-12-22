@@ -104,6 +104,16 @@ commits — the master's feed, the replica's `read_wal` and `forward_tail` in
 | `skipping_feed_leaves_a_gap` | Why the master ends the feed: skipping a commit it could not encode, its replica applied the next one over the gap. |
 | `skipping_reader_leaves_a_gap` | Why the reader ends the stream: skipping a message it could not decode did the same. |
 
+`Drsg/Sync.lean`: the edge plan of an incremental sync, `diff_edges` in
+`crates/dr-strange-llm/src/preprocess/sync.rs`, and what applying it leaves,
+tested by `preprocess::sync::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `diff_final` | The plan, fact by fact: what it creates was not yet asserted, what it deletes was standing, and each key not yet asserted ends holding what the facts assert. |
+| `sync_holds_the_facts` | So after the node cascade, the deletes and the creates, the plane holds exactly the edges the tree asserts, those on a re-created node included (B13). |
+| `relabel_lost_its_edges` | Why: judged unchanged, an edge on a re-created node was left to the cascade and never written back. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -111,7 +121,7 @@ commits — the master's feed, the replica's `read_wal` and `forward_tail` in
   real bundles, and the engine's on every read of 40 random scenarios — commits,
   retention, reopens, crashes between unlinks, format-1 upgrades, restores and
   replicated batches whose sequence jumps — 200 WAL scenarios under armed
-  faults, and 4 000 feeds a socket garbles, including edge values, mangled keys
+  faults, 4 000 feeds a socket garbles, and 20 000 edge plans, including edge values, mangled keys
   and noise (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not

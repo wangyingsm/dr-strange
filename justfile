@@ -163,6 +163,7 @@ gate-verify:
     DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-core --test lean_keys
     DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-core --lib lean_tests
     DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-web --lib with_the_lean_model
+    DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-llm --lib with_the_lean_model
 
 # CI's `hooks` job: the usage-report hook's watermark handling, pinned by the
 # unittest module beside the script. Standard library only.

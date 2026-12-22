@@ -40,6 +40,9 @@ use dr_strange_core::{BulkEdge, BulkNode, Database, Dir, EdgeId, PropDesc, PropV
 
 use super::{Host, Plugins, route_paths, stamp_run};
 
+#[cfg(test)]
+mod lean_tests;
+
 /// What one [`sync_paths`] call did — the summary a watch loop logs.
 #[derive(Debug, Default)]
 pub struct SyncStats {

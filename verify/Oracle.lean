@@ -91,6 +91,18 @@ def msg (w : String) : Msg :=
   | 'e' :: _ => .err
   | _ => .ping
 
+/-- An edge of a sync request, `src:ty:dst:content`. -/
+def edge (w : String) : Option Sync.E :=
+  match w.splitOn ":" with
+  | [a, t, b, c] => some ⟨a.toNat!, t.toNat!, b.toNat!, c.toNat!⟩
+  | _ => none
+
+/-- A comma-separated list, `-` for none. -/
+def items (w : String) : List String := if w == "-" then [] else w.splitOn ","
+
+/-- An edge key as a sync answer writes it, `src:ty:dst`. -/
+def keyText (k : Sync.Key) : String := s!"{k.1}:{k.2.1}:{k.2.2}"
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -144,6 +156,10 @@ def answer (line : String) : String :=
   | "follow" :: cut :: ms => match Follow.forward (num cut) (Follow.readWal (ms.map msg)) with
     | [] => "-"
     | bs => fields bs
+  | ["sync", x, fs, st] =>
+    let r := Sync.diff ((items x).map num) ((items fs).filterMap edge) ((items st).filterMap edge) []
+    let cr := r.1.map fun e => s!"{keyText (Sync.key e)}:{e.c}"
+    s!"{if cr.isEmpty then "-" else ",".intercalate cr} {if r.2.isEmpty then "-" else ",".intercalate (r.2.map keyText)}"
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 
