@@ -230,7 +230,11 @@ pub(crate) fn open_or_create<'db>(
 ) -> Result<PlaneHandle<'db>> {
     match db.plane(plane.as_str()) {
         Err(StoreError::NotFound(_)) => {
-            Ok(db.create_plane(plane.as_str(), props([("kind", s("runs"))]))?)
+            match db.create_plane(plane.as_str(), props([("kind", s("runs"))])) {
+                // Another call created it since the lookup.
+                Err(StoreError::PlaneExists(_)) => Ok(db.plane(plane.as_str())?),
+                created => Ok(created?),
+            }
         }
         other => Ok(other?),
     }
