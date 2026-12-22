@@ -170,6 +170,7 @@ jobs:
         run: |
           cargo test -p dr-strange-core --test lean_keys
           cargo test -p dr-strange-core --lib lean_tests
+          cargo test -p dr-strange-web --lib with_the_lean_model
         env:
           DRSG_LEAN_ORACLE: ${{ github.workspace }}/verify/.lake/build/bin/drsg-oracle
 

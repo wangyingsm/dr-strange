@@ -4,8 +4,8 @@ import Drsg
 The differential oracle: runs the proved models on requests read from stdin, one
 per line, and answers each on one line of stdout. The differential tests send
 the same requests to the Rust code each model describes and compare:
-`crates/dr-strange-core/tests/lean_keys.rs` for `storage::keys`, and a
-`lean_tests` module beside the code for each of the others.
+`crates/dr-strange-core/tests/lean_keys.rs` for `storage::keys`, and a test
+beside the code for each of the others.
 
 Numbers are decimal; byte strings are lowercase hex, `-` for the empty string.
 An encoder answers with the key; a parser answers with its fields, or `err`
@@ -13,6 +13,7 @@ An encoder answers with the key; a parser answers with its fields, or `err`
 -/
 
 open Drsg Drsg.Keys
+open Drsg.Follow (Msg)
 
 /-- `ok` or `err`. -/
 def verdict (b : Bool) : String := if b then "ok" else "err"
@@ -80,6 +81,16 @@ def walRun : Wal.W → Nat → List String → List String
     let (w, ok) := Wal.commit w n (b 1) (b 2) (b 3)
     verdict ok :: walRun w (n + 1) rest
 
+/-- A message of a follow scenario: `b<seq>` a batch, `m` a message that does
+not decode, `c` a close, `e` an error, `p` a ping. -/
+def msg (w : String) : Msg :=
+  match w.toList with
+  | 'b' :: n => .bin (some (String.ofList n).toNat!)
+  | 'm' :: _ => .bin none
+  | 'c' :: _ => .close
+  | 'e' :: _ => .err
+  | _ => .ping
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -130,6 +141,9 @@ def answer (line : String) : String :=
   | "read" :: k :: s :: vs => match Lsm.value (Lsm.look (vs.filterMap version) (num k) (num s)) with
     | some v => toString v
     | none => "none"
+  | "follow" :: cut :: ms => match Follow.forward (num cut) (Follow.readWal (ms.map msg)) with
+    | [] => "-"
+    | bs => fields bs
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

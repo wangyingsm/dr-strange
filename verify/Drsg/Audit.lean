@@ -3,6 +3,7 @@ import Drsg.Frames
 import Drsg.Lsm
 import Drsg.Floor
 import Drsg.Wal
+import Drsg.Follow
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -155,3 +156,15 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Wal.unsynced_replays_a_failed_commit' does not depend on any axioms -/
 #guard_msgs in #print axioms Wal.unsynced_replays_a_failed_commit
+
+/-- info: 'Drsg.Follow.read_prefix' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Follow.read_prefix
+
+/-- info: 'Drsg.Follow.applied_gapless' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Follow.applied_gapless
+
+/-- info: 'Drsg.Follow.skipping_feed_leaves_a_gap' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Follow.skipping_feed_leaves_a_gap
+
+/-- info: 'Drsg.Follow.skipping_reader_leaves_a_gap' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Follow.skipping_reader_leaves_a_gap

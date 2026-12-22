@@ -17,8 +17,10 @@ $ just gate-verify
 It runs `lake build` (every proof, and the axiom pins in `Drsg/Audit.lean`),
 `lake env leanchecker Drsg` (the compiled proofs replayed through a second
 kernel), and the differential tests against the built oracle: `lean_keys`, and
-the `lean_tests` module beside each other model's code. Lean comes from [elan](https://github.com/leanprover/elan), which reads
-the version from `lean-toolchain`. No Mathlib: the proofs use Lean's core
+a test beside each other model's code, which reaches the oracle through the
+dev-only `dr-strange-lean` crate. Lean comes from
+[elan](https://github.com/leanprover/elan), which reads the version from
+`lean-toolchain`. No Mathlib: the proofs use Lean's core
 library only.
 
 ## What is proved
@@ -90,14 +92,26 @@ its rollback, tested by the same `lean_tests`.
 | `torn_strands_later_commits` | Why the cut: a torn record left in place ended replay before the commits after it. |
 | `unsynced_replays_a_failed_commit` | And a record whose fsync failed replayed a commit reported as failed. |
 
+`Drsg/Follow.lean`: what a `serve --follow` replica applies of its master's
+commits — the master's feed, the replica's `read_wal` and `forward_tail` in
+`crates/dr-strange-web/src/follow.rs` — tested by its
+`forwarding_agrees_with_the_lean_model`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `read_prefix` | Whatever the socket does — cut short, closed, failed, pings between, a message that does not decode — the reader forwards a prefix of what was sent. |
+| `applied_gapless` | So a replica applies a prefix of its master's commits past the snapshot, never one over a gap (B21). |
+| `skipping_feed_leaves_a_gap` | Why the master ends the feed: skipping a commit it could not encode, its replica applied the next one over the gap. |
+| `skipping_reader_leaves_a_gap` | Why the reader ends the stream: skipping a message it could not decode did the same. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
   on 50 000 inputs per run, the snapshot `lean_tests` on 4 000 restores of
   real bundles, and the engine's on every read of 40 random scenarios — commits,
   retention, reopens, crashes between unlinks, format-1 upgrades, restores and
-  replicated batches whose sequence jumps — and 200 WAL scenarios under armed
-  faults, including edge values, mangled keys
+  replicated batches whose sequence jumps — 200 WAL scenarios under armed
+  faults, and 4 000 feeds a socket garbles, including edge values, mangled keys
   and noise (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not

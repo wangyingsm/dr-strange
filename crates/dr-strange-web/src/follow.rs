@@ -283,6 +283,7 @@ pub async fn run_live_tail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dr_strange_lean::{Rng, agree, cases};
 
     /// A message that does not decode ends the stream, so the follower
     /// resyncs: the batch after it is never applied over the gap it leaves.
@@ -390,5 +391,100 @@ mod tests {
             .expect("the forwarder ends")
             .unwrap();
         assert!(tail_rx.recv().await.is_none());
+    }
+
+    /// A random message that is not one of the feed's: what a socket may carry
+    /// after it stops passing the feed through.
+    fn noise(rng: &mut Rng) -> String {
+        match rng.below(5) {
+            0 => format!("b{}", 1 + rng.below(40)),
+            1 => "m".into(),
+            2 => "c".into(),
+            3 => "e".into(),
+            _ => "p".into(),
+        }
+    }
+
+    /// The master's commits `1..=n` as a replica's socket may deliver them —
+    /// passed, garbled, with pings between, cut short, closed or failed — and
+    /// the snapshot's cutover, in the words of the oracle's `follow` request.
+    fn follow_case(rng: &mut Rng) -> (u64, Vec<String>) {
+        let n = 1 + rng.below(16);
+        let mut recv = Vec::new();
+        let mut seq = 1;
+        while seq <= n {
+            match rng.below(16) {
+                0 => recv.push("p".into()),
+                1 => {
+                    recv.push(if rng.below(2) == 0 { "c" } else { "e" }.into());
+                    break;
+                }
+                2 => {
+                    recv.push("m".into());
+                    break;
+                }
+                3 => return (rng.below(n + 2), recv),
+                _ => {
+                    recv.push(format!("b{seq}"));
+                    seq += 1;
+                }
+            }
+        }
+        for _ in 0..rng.below(4) {
+            recv.push(noise(rng));
+        }
+        (rng.below(n + 2), recv)
+    }
+
+    /// The socket message a `follow` word stands for.
+    fn message(word: &str) -> Result<Message, String> {
+        match &word[..1] {
+            "b" => {
+                let batch = ReplicatedBatch {
+                    seq: word[1..].parse().unwrap(),
+                    ops: Vec::new(),
+                };
+                Ok(Message::Binary(postcard::to_stdvec(&batch).unwrap().into()))
+            }
+            "m" => Ok(Message::Binary(vec![0xff; 3].into())),
+            "c" => Ok(Message::Close(None)),
+            "e" => Err("connection reset".into()),
+            _ => Ok(Message::Ping(Vec::new().into())),
+        }
+    }
+
+    /// What the reader and the forwarder hand the apply loop from `recv`.
+    async fn handed_on(cut: u64, recv: &[String]) -> String {
+        let mut read = futures_util::stream::iter(recv.iter().map(|w| message(w)));
+        let (raw_tx, raw_rx) = mpsc::channel(REPLICATION_QUEUE);
+        let (tail_tx, mut tail_rx) = mpsc::channel(REPLICATION_QUEUE);
+        let (cutover_tx, cutover_rx) = oneshot::channel();
+        cutover_tx.send(cut).unwrap();
+        let forwarder = tokio::spawn(forward_tail(raw_rx, tail_tx, cutover_rx));
+        read_wal(&mut read, raw_tx).await;
+        let mut seqs = Vec::new();
+        while let Some(batch) = tail_rx.recv().await {
+            seqs.push(batch.seq.to_string());
+        }
+        forwarder.await.unwrap();
+        if seqs.is_empty() {
+            "-".into()
+        } else {
+            seqs.join(" ")
+        }
+    }
+
+    /// The reader and the forwarder against the Lean model of what they hand
+    /// on (`verify/Drsg/Follow.lean`), over feeds the socket garbles.
+    #[tokio::test]
+    async fn forwarding_agrees_with_the_lean_model() {
+        let mut rng = Rng::seeded(0x0B21);
+        let (mut requests, mut rust) = (Vec::new(), Vec::new());
+        for _ in 0..cases(4_000) {
+            let (cut, recv) = follow_case(&mut rng);
+            rust.push(handed_on(cut, &recv).await);
+            requests.push(format!("follow {cut} {}", recv.join(" ")));
+        }
+        agree(&requests, &rust);
     }
 }
