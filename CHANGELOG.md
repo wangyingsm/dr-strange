@@ -67,6 +67,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   limit, so `[MAX, 1, -1]` summed to `MAX - 1` in one order and `MAX` in
   another; it now adds exactly and is `null` only when the total itself does
   not fit.
+- **An infinite edge weight bars the edge in a shortest path.** A weight of
+  `+∞`, `NaN` or below zero cost nothing, so the path ran through an edge
+  weighted infinite to mean impassable. `+∞` now keeps the path off that edge,
+  and `NaN` or a negative weight counts as 1, as a missing one does.
 
 ## [3.3.1] - 2026-12-22
 
