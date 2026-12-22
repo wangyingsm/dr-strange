@@ -7,6 +7,7 @@ import Drsg.Follow
 import Drsg.Sync
 import Drsg.Truth
 import Drsg.Robots
+import Drsg.Hunks
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -198,3 +199,9 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Robots.leftmost_tail_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Robots.leftmost_tail_refused
+
+/-- info: 'Drsg.Hunks.hunks_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Hunks.hunks_render
+
+/-- info: 'Drsg.Hunks.content_read_as_header' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Hunks.content_read_as_header

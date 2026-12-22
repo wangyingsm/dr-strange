@@ -1312,6 +1312,7 @@ dependencies = [
  "ahash",
  "anyhow",
  "dr-strange-core",
+ "dr-strange-lean",
  "dr-strange-llm",
  "dr-strange-log",
  "dr-strange-net",

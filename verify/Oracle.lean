@@ -147,6 +147,26 @@ partial def tparse : List String → Option (Truth.E × List String)
         items (String.ofList n).toNat! rest
       | _ => some (.lit (tvalue w), rest)
 
+/-- The files of a `hunks` request: `f:<path>` or `d` (deleted) opens a file,
+`h:<start>:<len>` adds a hunk with that new side. -/
+partial def hfiles : List String → List Hunks.File
+  | [] => []
+  | w :: ws =>
+    let (hs, rest) := (ws.span (·.startsWith "h:"))
+    let hunk := fun (h : String) => match h.splitOn ":" with
+      | [_, s, l] => some (⟨0, 0, s.toNat!, l.toNat!, []⟩ : Hunks.Hunk)
+      | _ => none
+    let path := if w.startsWith "f:" then some (w.toList.drop 2) else none
+    ⟨[], path, hs.filterMap hunk⟩ :: hfiles rest
+
+/-- Ranges grouped by consecutive file, `path:start-end,…`. -/
+partial def hgroups : List (Hunks.Line × Nat × Nat) → List String
+  | [] => []
+  | (p, s, e) :: rest =>
+    let (same, other) := rest.span (·.1 == p)
+    let rs := ((p, s, e) :: same).map fun r => s!"{r.2.1}-{r.2.2}"
+    s!"{String.ofList p}:{",".intercalate rs}" :: hgroups other
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -219,6 +239,9 @@ def answer (line : String) : String :=
       | _ :: p => (false, p)
       | [] => (false, [])
     verdict (Robots.allows (rules.map rule) path.toList)
+  | "hunks" :: ws => match hgroups (Hunks.ranges (hfiles ws)) with
+    | [] => "-"
+    | gs => " ".intercalate gs
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

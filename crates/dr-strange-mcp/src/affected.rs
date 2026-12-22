@@ -517,4 +517,6 @@ fn text(bytes: Vec<u8>) -> String {
 }
 
 #[cfg(test)]
+mod lean_tests;
+#[cfg(test)]
 mod tests;

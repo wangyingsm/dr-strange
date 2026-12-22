@@ -134,6 +134,15 @@ three-valued logic, tested by `dr-strange-parser`'s `lean_truth`.
 | `allows_iff` | A path is permitted exactly where every rule matching it is matched by an `Allow` at least as long: the longest pattern decides, a tie going to `Allow`. |
 | `leftmost_tail_refused` | Why the tail is checked at the end: found leftmost, the last part of `/*b$` left `ab` of `/bab` and the walk refused a path the pattern matches. |
 
+`Drsg/Hunks.lean`: the changed lines of a unified diff, `hunks` in
+`crates/dr-strange-mcp/src/affected.rs`, which `affected` reads to find the
+symbols a change touches, tested by `affected::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `hunks_render` | On a well-formed diff, each hunk's new-side lines come back under its own file, in order — a deletion's at the line it was taken from — whatever its content lines read like, `+++ x` and `@@ …` included. |
+| `content_read_as_header` | Why the lines a header announces are read as content: read for its prefix, an added line `++ b/z` named a file `z`, and the next hunk was filed under it. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -143,7 +152,8 @@ three-valued logic, tested by `dr-strange-parser`'s `lean_truth`.
   replicated batches whose sequence jumps — 200 WAL scenarios under armed
   faults, 4 000 feeds a socket garbles, 20 000 edge plans, including edge values, mangled keys
   and noise, 1 800 rows under 300 random predicates, each run with and without `NOT`, and
-  20 000 patterns and 5 000 rule sets read from a `robots.txt` (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  20 000 patterns and 5 000 rule sets read from a `robots.txt`, and 10 000 diffs
+  whose content lines read like headers (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -159,6 +169,11 @@ three-valued logic, tested by `dr-strange-parser`'s `lean_truth`.
   each through; it has no floats, so not the `NaN` an ordered comparison's
   negation drops, and `x IN [a, b]` is modelled as `x = a OR x = b`, which is
   how `truth.rs` compiles it.
+- **That a hunk header's numbers and a path read back as written.** The diff
+  model takes `side` and `trim` as given (`Sound`): that `side` reads the
+  numbers a header is written with, and `trim` leaves a path and `/dev/null`
+  alone. The test writes headers as git does, a length of one sometimes
+  omitted, with a section heading after them.
 - **That a `robots.txt` path is ASCII.** The model compares characters, the
   code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
   path reaches the fetcher percent-encoded.

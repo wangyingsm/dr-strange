@@ -70,6 +70,7 @@ tracing.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+dr-strange-lean = { path = "../dr-strange-lean" }
 # `relay`'s discovery tests write `.mcp.json` files into throwaway trees.
 tempfile = "3.27.0"
 # The proxy tests stand up two loopback listeners — one a server, one a proxy
