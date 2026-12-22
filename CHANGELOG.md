@@ -122,6 +122,14 @@ All notable changes to Dr Strange are documented here. The format is based on
   core. A comparison or `IN` with a predicate operand is now guarded like
   `<>`, and each `IN` item like `=`; `x IN [1, null]` now holds for `x = 1`,
   as in openCypher.
+- **Predicates follow openCypher's three-valued logic however they nest.**
+  The null guards did not reach a predicate inside a comparison inside
+  another, or under `IS NULL`: `((d.year > 2020) = false) = false` and
+  `NOT ((d.year > 2020) IN [false])` kept a node with no `year`, and
+  `(d.year > 2020) IS NULL` matched nothing. Each predicate now compiles to
+  where it is true and where it is false, so `NOT (d.a = 1 AND d.b = 2)` also
+  keeps a node with `b = 3` and no `a`, as openCypher does, where it was
+  dropped.
 
 ## [3.3.1] - 2026-12-22
 

@@ -24,6 +24,8 @@ use dr_strange_core::{
 use crate::Embedder;
 use crate::ast::*;
 
+mod truth;
+
 /// Resolve a query-vector argument: a literal passes through; text is embedded
 /// via the supplied `embedder`, failing clearly when none is configured.
 fn resolve(arg: &VecArg, embedder: Option<&dyn Embedder>) -> Result<Vec<f32>, String> {
@@ -1103,36 +1105,27 @@ fn compile_expr(
             Some(hop) => scope.read_hop(hop, Expr::EdgeProperty(key.clone())),
             None => scope.read(var, Expr::Property(key.clone()))?,
         },
-        PExpr::HasLabel { var, label } => scope.read(var, Expr::HasLabel(label.clone()))?,
+        // A predicate is what openCypher evaluates to true; `truth` says why it is compiled so.
+        // A source-anchored `key(n) IN […]` never reaches here: it became a `SeekKeys` seek.
+        PExpr::Compare { .. }
+        | PExpr::Logic { .. }
+        | PExpr::Not(_)
+        | PExpr::StringMatch { .. }
+        | PExpr::In { .. }
+        | PExpr::InValue { .. }
+        | PExpr::IsNull(_)
+        | PExpr::HasLabel { .. } => {
+            truth::check_nesting(e)?;
+            truth::Env {
+                embedder,
+                params,
+                scope,
+            }
+            .is(e, true)?
+        }
         PExpr::ExternalKey { var } => scope.read(var, Expr::ExternalKey)?,
         PExpr::EdgeTypeOf { var } => scope.read_edge(var, Expr::EdgeType)?,
         PExpr::EdgeDirOf { var } => scope.read_edge(var, Expr::EdgeDir)?,
-        // A source-anchored `key(n) IN […]` never reaches here: it became a `SeekKeys` seek.
-        PExpr::In { lhs, list } => compile_in(lhs, list, embedder, params, scope)?,
-        // Not sugar, unlike `PExpr::In`: the haystack is a per-row value, so
-        // it stays an operator the executor evaluates.
-        PExpr::InValue { lhs, haystack } => {
-            let found = Expr::In {
-                needle: sub(lhs)?,
-                haystack: sub(haystack)?,
-            };
-            if is_predicate(lhs) {
-                null_guarded(found, &[lhs], embedder, params, scope)?
-            } else {
-                found
-            }
-        }
-        PExpr::StringMatch { op, lhs, rhs } => Expr::StringMatch {
-            op: *op,
-            lhs: sub(lhs)?,
-            rhs: sub(rhs)?,
-        },
-        PExpr::IsNull(x) => Expr::IsNull(sub(x)?),
-        // `NOT` over a missing property: core's evaluator is two-valued (a
-        // missing value makes the inner predicate false, so its negation
-        // true), openCypher's is not (NOT null = null, which no filter
-        // keeps). Guard with the leaves so both agree.
-        PExpr::Not(x) => null_guarded(Expr::Not(sub(x)?), &[x], embedder, params, scope)?,
         // Fold `-literal` to a literal; otherwise `0 - x` (core has no negate).
         PExpr::Neg(x) => match compile_expr(x, embedder, params, scope)? {
             Expr::Literal(PropValue::Int(n)) => Expr::Literal(PropValue::Int(-n)),
@@ -1142,23 +1135,6 @@ fn compile_expr(
                 lhs: Box::new(Expr::Literal(PropValue::Int(0))),
                 rhs: Box::new(other),
             },
-        },
-        PExpr::Compare { op, lhs, rhs } => {
-            let cmp = Expr::Compare {
-                op: *op,
-                lhs: sub(lhs)?,
-                rhs: sub(rhs)?,
-            };
-            if unknown_as_false(*op, lhs, rhs, params) {
-                null_guarded(cmp, &[lhs, rhs], embedder, params, scope)?
-            } else {
-                cmp
-            }
-        }
-        PExpr::Logic { op, lhs, rhs } => Expr::Logic {
-            op: *op,
-            lhs: sub(lhs)?,
-            rhs: sub(rhs)?,
         },
         PExpr::Arith { op, lhs, rhs } => Expr::Arith {
             op: *op,
@@ -1193,198 +1169,6 @@ fn compile_expr(
                 metric: *metric,
             },
         )?,
-    })
-}
-
-/// `lhs IN [list]`, sugar for `lhs = a OR lhs = b`, each disjunct guarded as
-/// `=` would be; an empty list is constantly false.
-fn compile_in(
-    lhs: &PExpr,
-    list: &[PExpr],
-    embedder: Option<&dyn Embedder>,
-    params: &crate::Params,
-    scope: &Scope,
-) -> Result<Expr, String> {
-    let needle = compile_expr(lhs, embedder, params, scope)?;
-    let mut eqs = Vec::with_capacity(list.len());
-    for item in list {
-        let eq = Expr::Compare {
-            op: CmpOp::Eq,
-            lhs: Box::new(needle.clone()),
-            rhs: Box::new(compile_expr(item, embedder, params, scope)?),
-        };
-        eqs.push(if unknown_as_false(CmpOp::Eq, lhs, item, params) {
-            null_guarded(eq, &[lhs, item], embedder, params, scope)?
-        } else {
-            eq
-        });
-    }
-    Ok(balanced(LogicOp::Or, eqs).unwrap_or(Expr::Literal(PropValue::Bool(false))))
-}
-
-/// A literal or parameter that is not `null` — an operand that can never be
-/// missing, so needs no guard.
-fn is_non_null_constant(e: &PExpr, params: &crate::Params) -> bool {
-    match e {
-        PExpr::Lit(v) => !matches!(v, PropValue::Null),
-        PExpr::Param(name) => !matches!(
-            crate::resolve_param(params, name),
-            Ok(PropValue::Null) | Err(_)
-        ),
-        _ => false,
-    }
-}
-
-/// Whether `lhs op rhs` can hold in core where openCypher calls it unknown, and
-/// so needs [`null_guarded`]. `<>` holds against a missing value; `=` holds
-/// when both sides are missing (`Null = Null` in core); and any comparison
-/// with a predicate operand compares the `false` core gives an unknown
-/// predicate, so `(n.a > 1) = false` holds where `n.a` is missing. An ordered
-/// comparison of two values is already false on a missing one.
-fn unknown_as_false(op: CmpOp, lhs: &PExpr, rhs: &PExpr, params: &crate::Params) -> bool {
-    match op {
-        _ if is_predicate(lhs) || is_predicate(rhs) => true,
-        CmpOp::Ne => true,
-        CmpOp::Eq => !is_non_null_constant(lhs, params) && !is_non_null_constant(rhs, params),
-        _ => false,
-    }
-}
-
-/// A truth-valued expression, which core evaluates to `false` where openCypher
-/// says unknown. `IS NULL` and a label test are never unknown.
-fn is_predicate(e: &PExpr) -> bool {
-    matches!(
-        e,
-        PExpr::Compare { .. }
-            | PExpr::Logic { .. }
-            | PExpr::Not(_)
-            | PExpr::StringMatch { .. }
-            | PExpr::In { .. }
-            | PExpr::InValue { .. }
-    )
-}
-
-/// The sub-expressions of `roots` that can evaluate to `Null`: property reads,
-/// the external key, the row channels that may be unset, a literal `null`
-/// itself, and arithmetic, which is `Null` on a missing operand, a type it
-/// cannot combine, or a division by zero. Each distinct one once, in
-/// first-seen order.
-fn nullable_leaves<'e>(roots: &[&'e PExpr]) -> Vec<&'e PExpr> {
-    fn go<'e>(e: &'e PExpr, out: &mut Vec<&'e PExpr>) {
-        match e {
-            // An edge term reads `Null` where the hop was never walked, so it
-            // is guarded like a property rather than assumed present.
-            PExpr::Prop { .. }
-            | PExpr::Arith { .. }
-            | PExpr::Neg(_)
-            | PExpr::ExternalKey { .. }
-            | PExpr::EdgeTypeOf { .. }
-            | PExpr::EdgeDirOf { .. }
-            | PExpr::Score
-            | PExpr::Similarity { .. }
-            | PExpr::Distance { .. }
-            | PExpr::Lit(PropValue::Null)
-            | PExpr::Param(_) => {
-                if !out.contains(&e) {
-                    out.push(e);
-                }
-            }
-            // Never null: a non-null literal, a label test, a hop count, and
-            // `IS NULL` itself (which is how null is asked about).
-            PExpr::Lit(_) | PExpr::HasLabel { .. } | PExpr::Hops | PExpr::IsNull(_) => {}
-            PExpr::In { lhs, list } => {
-                go(lhs, out);
-                for e in list {
-                    go(e, out);
-                }
-            }
-            PExpr::InValue { lhs, haystack } => {
-                go(lhs, out);
-                go(haystack, out);
-            }
-            PExpr::StringMatch { lhs, rhs, .. }
-            | PExpr::Compare { lhs, rhs, .. }
-            | PExpr::Logic { lhs, rhs, .. } => {
-                go(lhs, out);
-                go(rhs, out);
-            }
-            PExpr::Not(x) => go(x, out),
-        }
-    }
-    let mut out = Vec::new();
-    for r in roots {
-        go(r, &mut out);
-    }
-    out
-}
-
-/// The ordered comparisons (`<`, `<=`, `>`, `>=`) under `roots`, as their two
-/// operands. Each is unknown in openCypher when its operands cannot be
-/// ordered, as a string against a number, which core reads as false.
-fn ordered_compares<'e>(roots: &[&'e PExpr]) -> Vec<(&'e PExpr, &'e PExpr)> {
-    fn go<'e>(e: &'e PExpr, out: &mut Vec<(&'e PExpr, &'e PExpr)>) {
-        match e {
-            PExpr::Compare { op, lhs, rhs } => {
-                if !matches!(op, CmpOp::Eq | CmpOp::Ne) {
-                    out.push((lhs, rhs));
-                }
-            }
-            PExpr::Logic { lhs, rhs, .. } => {
-                go(lhs, out);
-                go(rhs, out);
-            }
-            PExpr::Not(x) => go(x, out),
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    for r in roots {
-        go(r, &mut out);
-    }
-    out
-}
-
-/// `pred`, true only where every nullable leaf under `roots` is present and
-/// every ordered comparison under them can be ordered:
-/// `l1 IS NOT NULL AND (a < b OR a >= b) AND pred`. This is how the compiler
-/// meets openCypher's null semantics on the predicates where a two-valued
-/// evaluator says *true* for a missing value — `<>` and `NOT` — without
-/// teaching the executor three-valued logic. It is exact for a predicate
-/// over one property (the common case) and stricter than openCypher for a
-/// compound one under `NOT`, where a false branch would have absorbed the
-/// null: `NOT (n.a = 1 AND n.b = 2)` keeps a node with `b = 3` and no `a` in
-/// openCypher, and drops it here. `lib.rs` documents that divergence.
-fn null_guarded(
-    pred: Expr,
-    roots: &[&PExpr],
-    embedder: Option<&dyn Embedder>,
-    params: &crate::Params,
-    scope: &Scope,
-) -> Result<Expr, String> {
-    let mut present = Vec::new();
-    for leaf in nullable_leaves(roots) {
-        // A param that doesn't resolve fails here as it would anywhere.
-        present.push(compile_expr(leaf, embedder, params, scope)?.is_null().not());
-    }
-    for (lhs, rhs) in ordered_compares(roots) {
-        let (l, r) = (
-            compile_expr(lhs, embedder, params, scope)?,
-            compile_expr(rhs, embedder, params, scope)?,
-        );
-        let cmp = |op| Expr::Compare {
-            op,
-            lhs: Box::new(l.clone()),
-            rhs: Box::new(r.clone()),
-        };
-        present.push(Expr::Logic {
-            op: LogicOp::Or,
-            lhs: Box::new(cmp(CmpOp::Lt)),
-            rhs: Box::new(cmp(CmpOp::Ge)),
-        });
-    }
-    Ok(match balanced(LogicOp::And, present) {
-        None => pred,
-        Some(guards) => guards.and(pred),
     })
 }
 

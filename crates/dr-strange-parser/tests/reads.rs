@@ -302,3 +302,44 @@ fn a_predicate_compared_with_a_boolean_is_unknown_where_the_predicate_is() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn predicates_follow_three_valued_logic_however_nested() {
+    let db = Database::in_memory().unwrap();
+    docs(&db);
+    write(&db, r#"CREATE (s:Doc {key:"s", year:"x"})"#);
+    let cases: [(&str, &[&str]); 6] = [
+        (
+            r#"MATCH (d:Doc) WHERE NOT (d.year = 2020 AND d.tag = "y") RETURN d"#,
+            &["a", "b", "s"],
+        ),
+        (
+            r#"MATCH (d:Doc) WHERE NOT d.year STARTS WITH "2" RETURN d"#,
+            &["s"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE ((d.year > 2020) = false) = false RETURN d",
+            &["b"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE NOT ((d.year > 2020) IN [false]) RETURN d",
+            &["b"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE (d.year > 2020) IS NULL RETURN d",
+            &["c", "s"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE NOT ((d.year > 2020) IS NULL) RETURN d",
+            &["a", "b"],
+        ),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter_map(|(q, want)| {
+            let got = keys(&db, q);
+            (got != *want).then(|| format!("{q} -> {got:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

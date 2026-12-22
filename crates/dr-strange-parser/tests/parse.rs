@@ -195,11 +195,7 @@ fn where_logic_arithmetic_and_isnull() {
         vec![
             Step::Filter(p("a").ge(1)),
             // `NOT` is guarded: a node with no `c` must not pass it.
-            Step::Filter(
-                p("b")
-                    .lt(2)
-                    .or(p("c").is_null().not().and(p("c").eq(3).not()))
-            ),
+            Step::Filter(p("b").lt(2).or(p("c").is_null().not().and(p("c").ne(3)))),
             Step::Filter(p("d").is_null()),
         ]
     );
@@ -257,6 +253,20 @@ fn case_insensitive_keywords() {
 
 fn err(q: &str) -> ParseError {
     parse(q).expect_err(&format!("expected `{q}` to be rejected"))
+}
+
+#[test]
+fn a_predicate_compared_as_a_value_nests_ten_deep_at_most() {
+    let nested = |levels: usize| {
+        let mut q = String::from("n.a > 1");
+        for _ in 0..levels {
+            q = format!("({q}) = true");
+        }
+        format!("MATCH (n) WHERE {q} RETURN n")
+    };
+    plan(&nested(10));
+    let said = err(&nested(11)).to_string();
+    assert!(said.contains("11 levels deep"), "{said}");
 }
 
 #[test]
@@ -583,17 +593,12 @@ fn false_and_null_literals() {
         plan("MATCH (n) WHERE n.active = false RETURN n").steps,
         vec![Step::Filter(p("active").eq(lit(false)))]
     );
-    // `= null` is guarded like any equality with no constant side, and the
-    // guard on the literal null never holds — so, as in openCypher, the
-    // predicate keeps nothing (`IS NULL` is how absence is asked about).
+    // `= null` is true only where `x` is present, and then core's `x = null`
+    // is false — so, as in openCypher, it keeps nothing (`IS NULL` asks).
     assert_eq!(
         plan("MATCH (n) WHERE n.x = null RETURN n").steps,
         vec![Step::Filter(
-            p("x")
-                .is_null()
-                .not()
-                .and(lit(PropValue::Null).is_null().not())
-                .and(p("x").eq(lit(PropValue::Null)))
+            p("x").is_null().not().and(p("x").eq(lit(PropValue::Null)))
         )]
     );
 }

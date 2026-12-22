@@ -125,11 +125,10 @@ MATCH (d:Doc) WHERE d.year <> 2020 OR d.year IS NULL RETURN d
 被当作值使用的谓词，在谓词未知之处也是未知：`(d.year > 2020) = false` 与
 `false IN [d.year > 2020]` 都会跳过没有 `year` 的节点，与 `NOT d.year > 2020` 相同。
 
-引擎通过在 `<>`、`NOT`、两侧都可能缺失的 `=`，以及任何以谓词为操作数的比较或 `IN`
-所读取的值上加 `IS NOT NULL` 守卫、并检验大小比较的两侧能否排序来做到这一点，
-而非三值逻辑，因此有两种情形比 openCypher 更严格：`NOT` 之下、某个为假的分支本可吸收 null 的复合谓词——
-`NOT (d.a = 1 AND d.b = 2)` 在 openCypher 中保留 `b = 3` 且没有 `a` 的节点，这里会丢弃它；以及
-`NOT d.year > 2020` 会丢弃 `year` 为 `NaN` 的节点。
+复合谓词遵循 openCypher 的三值逻辑：`NOT (d.a = 1 AND d.b = 2)` 保留 `b = 3` 且没有 `a`
+的节点，因为为假的 `b = 2` 使合取为假。仅有一种情形比 openCypher 更严格：
+`NOT d.year > 2020` 会丢弃 `year` 为 `NaN` 的节点。被当作值比较的谓词层层嵌套时，
+如 `((d.year > 2020) = false) = true`，最多十层。
 
 ### 读取关系本身
 

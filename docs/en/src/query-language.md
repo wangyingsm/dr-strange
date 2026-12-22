@@ -139,15 +139,12 @@ A predicate used as a value is unknown where the predicate is:
 `(d.year > 2020) = false` and `false IN [d.year > 2020]` skip a node without a
 `year`, as `NOT d.year > 2020` does.
 
-The engine reaches this by guarding `<>`, `NOT`, `=` between two values that
-may be missing, and any comparison or `IN` with a predicate operand, with
-`IS NOT NULL` on the
-values they read, and with a test that an ordered comparison's operands can be
-ordered, rather than with three-valued logic, so two cases are stricter than
-openCypher: under `NOT`, a compound predicate whose false branch would have
-absorbed the null — `NOT (d.a = 1 AND d.b = 2)` keeps a node with `b = 3` and
-no `a` in openCypher, and drops it here; and `NOT d.year > 2020` drops a
-`year` that is `NaN`.
+Compound predicates follow openCypher's three-valued logic:
+`NOT (d.a = 1 AND d.b = 2)` keeps a node with `b = 3` and no `a`, since its
+false `b = 2` makes the conjunction false. One case is stricter than
+openCypher: `NOT d.year > 2020` drops a `year` that is `NaN`. A predicate
+compared as a value inside another, as in `((d.year > 2020) = false) = true`,
+nests at most ten deep.
 
 ### Reading the relationship itself
 
