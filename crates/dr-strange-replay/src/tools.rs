@@ -246,7 +246,8 @@ fn derived(
 }
 
 /// Whether the name an agent gave the model for a tool is `call`'s: the tool
-/// itself, or it prefixed with the server (`mcp__fs__read`, `fs_read`, `fs.read`).
+/// itself, or it prefixed with the server as a whole segment (`mcp__fs__read`,
+/// `fs_read`, `fs.read`, but not `offsite_read`).
 pub fn names_tool(name: &str, call: ToolCall<'_>) -> bool {
     if name == call.tool {
         return true;
@@ -254,7 +255,13 @@ pub fn names_tool(name: &str, call: ToolCall<'_>) -> bool {
     let Some(prefix) = name.strip_suffix(call.tool) else {
         return false;
     };
-    prefix.ends_with(['_', '.', '-', '/']) && prefix.contains(call.server)
+    const SEP: [char; 4] = ['_', '.', '-', '/'];
+    prefix.ends_with(SEP)
+        && !call.server.is_empty()
+        && prefix.match_indices(call.server).any(|(at, _)| {
+            (at == 0 || prefix[..at].ends_with(SEP))
+                && prefix[at + call.server.len()..].starts_with(SEP)
+        })
 }
 
 /// One tool result a request hands back, beside the call it answers.
@@ -737,6 +744,27 @@ mod tests {
         }
         for name in ["reread", "mcp__web__read", "fsread", "write"] {
             assert!(!names_tool(name, call), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_server_names_a_tool_only_as_a_whole_segment() {
+        let args = json!({});
+        let call = |server| ToolCall {
+            server,
+            tool: "read",
+            args: &args,
+        };
+        for name in [
+            "offsite_read",
+            "mcp__xfs__read",
+            "fsx_read",
+            "mcp__fsx__read",
+        ] {
+            assert!(!names_tool(name, call("fs")), "{name}");
+        }
+        for name in ["mcp__my-fs__read", "my-fs_read", "team.my-fs.read"] {
+            assert!(names_tool(name, call("my-fs")), "{name}");
         }
     }
 

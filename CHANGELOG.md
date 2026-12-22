@@ -110,6 +110,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   and was taken for the next file's header, so every later hunk of the real
   file was charged to a file of that name and its tests were not named. A hunk's
   lines are now counted from its `@@` header and read as content to the last.
+- **A tool call is matched to its server by the server's whole name.** Replay
+  took a tool name as a server's if the server's name appeared anywhere before
+  the tool's, so with a server `fs`, `offsite_read` counted as its `read` and
+  could be served its result. The server must now stand between separators.
 
 ## [3.3.1] - 2026-12-22
 
