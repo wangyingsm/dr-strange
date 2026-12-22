@@ -103,6 +103,50 @@ def items (w : String) : List String := if w == "-" then [] else w.splitOn ","
 /-- An edge key as a sync answer writes it, `src:ty:dst`. -/
 def keyText (k : Sync.Key) : String := s!"{k.1}:{k.2.1}:{k.2.2}"
 
+/-- A value of a `truth` request: `n` null, `t` or `f`, `i<int>`, `s<text>`. -/
+def tvalue (w : String) : Truth.V :=
+  match w.toList with
+  | ['n'] => .null
+  | ['t'] => .bool true
+  | ['f'] => .bool false
+  | 'i' :: n => .int (String.ofList n).toInt!
+  | 's' :: s => .str (String.ofList s)
+  | _ => .null
+
+/-- A predicate in prefix form: a value, `p<k>` a property, an operator and its
+operands, `in<n>` a needle and `n` items. -/
+partial def tparse : List String → Option (Truth.E × List String)
+  | [] => none
+  | w :: rest =>
+    let two := fun (f : Truth.E → Truth.E → Truth.E) => do
+      let (a, rest) ← tparse rest
+      let (b, rest) ← tparse rest
+      pure (f a b, rest)
+    let cmp := fun op => two (Truth.E.cmp op)
+    match w with
+    | "=" => cmp .eq
+    | "<>" => cmp .ne
+    | "<" => cmp .lt
+    | "<=" => cmp .le
+    | ">" => cmp .gt
+    | ">=" => cmp .ge
+    | "and" => two .and
+    | "or" => two .or
+    | "not" => do let (a, rest) ← tparse rest; pure (.not a, rest)
+    | "null" => do let (a, rest) ← tparse rest; pure (.isNull a, rest)
+    | _ => match w.toList with
+      | 'p' :: k => some (.prop (String.ofList k).toNat!, rest)
+      | 'i' :: 'n' :: n => do
+        let (x, rest) ← tparse rest
+        let rec items : Nat → List String → Option (Truth.E × List String)
+          | 0, rest => some (.lit (.bool false), rest)
+          | n + 1, rest => do
+            let (i, rest) ← tparse rest
+            let (tl, rest) ← items n rest
+            pure (.or (.cmp .eq x i) tl, rest)
+        items (String.ofList n).toNat! rest
+      | _ => some (.lit (tvalue w), rest)
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -160,6 +204,14 @@ def answer (line : String) : String :=
     let r := Sync.diff ((items x).map num) ((items fs).filterMap edge) ((items st).filterMap edge) []
     let cr := r.1.map fun e => s!"{keyText (Sync.key e)}:{e.c}"
     s!"{if cr.isEmpty then "-" else ",".intercalate cr} {if r.2.isEmpty then "-" else ",".intercalate (r.2.map keyText)}"
+  | "truth" :: row :: e => match tparse e with
+    | some (e, []) =>
+      let vs := (row.splitOn ",").map tvalue
+      match Truth.eval3 (fun k => vs.getD k .null) e with
+      | some true => "t"
+      | some false => "f"
+      | none => "u"
+    | _ => s!"unknown request: {line}"
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

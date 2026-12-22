@@ -15,5 +15,8 @@ ahash = { workspace = true, features = ["serde"] }
 dr-strange-core = { workspace = true }
 nom = "8"
 
+[dev-dependencies]
+dr-strange-lean = { path = "../dr-strange-lean" }
+
 [lints]
 workspace = true

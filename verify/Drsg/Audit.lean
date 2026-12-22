@@ -5,6 +5,7 @@ import Drsg.Floor
 import Drsg.Wal
 import Drsg.Follow
 import Drsg.Sync
+import Drsg.Truth
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -178,3 +179,12 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Sync.relabel_lost_its_edges' does not depend on any axioms -/
 #guard_msgs in #print axioms Sync.relabel_lost_its_edges
+
+/-- info: 'Drsg.Truth.is_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Truth.is_exact
+
+/-- info: 'Drsg.Truth.filter_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Truth.filter_exact
+
+/-- info: 'Drsg.Truth.two_valued_keeps_unknown' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Truth.two_valued_keeps_unknown

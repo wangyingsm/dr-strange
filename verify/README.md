@@ -114,6 +114,16 @@ tested by `preprocess::sync::lean_tests`.
 | `sync_holds_the_facts` | So after the node cascade, the deletes and the creates, the plane holds exactly the edges the tree asserts, those on a re-created node included (B13). |
 | `relabel_lost_its_edges` | Why: judged unchanged, an edge on a re-created node was left to the cascade and never written back. |
 
+`Drsg/Truth.lean`: how a Cypher predicate becomes a core filter,
+`crates/dr-strange-parser/src/compile/truth.rs`, against openCypher's
+three-valued logic, tested by `dr-strange-parser`'s `lean_truth`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `is_exact` | Each predicate's two compiled forms hold in core exactly where openCypher calls it true and where it calls it false, however predicates nest: under `NOT`, `AND`, `OR`, `IS NULL`, and as operands of a comparison or `IN`. |
+| `filter_exact` | So a `WHERE` keeps a row exactly where openCypher calls the predicate true, and a missing value never satisfies a negation. |
+| `two_valued_keeps_unknown` | Why: compiled straight to core, `(n.a > 1) = false` kept a node with no `a`, which openCypher calls unknown. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -121,8 +131,8 @@ tested by `preprocess::sync::lean_tests`.
   real bundles, and the engine's on every read of 40 random scenarios — commits,
   retention, reopens, crashes between unlinks, format-1 upgrades, restores and
   replicated batches whose sequence jumps — 200 WAL scenarios under armed
-  faults, 4 000 feeds a socket garbles, and 20 000 edge plans, including edge values, mangled keys
-  and noise (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  faults, 4 000 feeds a socket garbles, 20 000 edge plans, including edge values, mangled keys
+  and noise, and 1 800 rows under 300 random predicates, each run with and without `NOT` (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -133,6 +143,11 @@ tested by `preprocess::sync::lean_tests`.
   `the_model_reads_bodies_as_postcard_writes_them` pins.
 - **That `lexLt` is Rust's slice order.** It is defined to be: lexicographic,
   a proper prefix first.
+- **That a value expression is a leaf.** The predicate model reads a property,
+  an arithmetic and a function alike as some value, as the compiler passes
+  each through; it has no floats, so not the `NaN` an ordered comparison's
+  negation drops, and `x IN [a, b]` is modelled as `x = a OR x = b`, which is
+  how `truth.rs` compiles it.
 - **That `validUtf8` is `String::from_utf8`.** The theorems take any validator;
   the oracle uses Lean's, and the test compares the two on every declaration
   it parses.
