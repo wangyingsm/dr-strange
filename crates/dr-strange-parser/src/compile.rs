@@ -1107,27 +1107,21 @@ fn compile_expr(
         PExpr::ExternalKey { var } => scope.read(var, Expr::ExternalKey)?,
         PExpr::EdgeTypeOf { var } => scope.read_edge(var, Expr::EdgeType)?,
         PExpr::EdgeDirOf { var } => scope.read_edge(var, Expr::EdgeDir)?,
-        // `x IN [a, b]` is sugar for `x = a OR x = b`; an empty list is
-        // constantly false. (A source-anchored `key(n) IN […]` never reaches
-        // here — it became a `SeekKeys` seek.)
-        PExpr::In { lhs, list } => {
-            let lhs = compile_expr(lhs, embedder, params, scope)?;
-            let mut eqs = Vec::with_capacity(list.len());
-            for item in list {
-                eqs.push(Expr::Compare {
-                    op: CmpOp::Eq,
-                    lhs: Box::new(lhs.clone()),
-                    rhs: sub(item)?,
-                });
-            }
-            balanced(LogicOp::Or, eqs).unwrap_or(Expr::Literal(PropValue::Bool(false)))
-        }
+        // A source-anchored `key(n) IN […]` never reaches here: it became a `SeekKeys` seek.
+        PExpr::In { lhs, list } => compile_in(lhs, list, embedder, params, scope)?,
         // Not sugar, unlike `PExpr::In`: the haystack is a per-row value, so
         // it stays an operator the executor evaluates.
-        PExpr::InValue { lhs, haystack } => Expr::In {
-            needle: sub(lhs)?,
-            haystack: sub(haystack)?,
-        },
+        PExpr::InValue { lhs, haystack } => {
+            let found = Expr::In {
+                needle: sub(lhs)?,
+                haystack: sub(haystack)?,
+            };
+            if is_predicate(lhs) {
+                null_guarded(found, &[lhs], embedder, params, scope)?
+            } else {
+                found
+            }
+        }
         PExpr::StringMatch { op, lhs, rhs } => Expr::StringMatch {
             op: *op,
             lhs: sub(lhs)?,
@@ -1155,18 +1149,10 @@ fn compile_expr(
                 lhs: sub(lhs)?,
                 rhs: sub(rhs)?,
             };
-            match op {
-                // `<>` against a missing value is true in core and null in
-                // openCypher; `=` differs only when *both* sides can be
-                // missing (Null = Null holds in core). The ordered
-                // comparisons are already false on a missing operand.
-                CmpOp::Ne => null_guarded(cmp, &[lhs, rhs], embedder, params, scope)?,
-                CmpOp::Eq
-                    if !is_non_null_constant(lhs, params) && !is_non_null_constant(rhs, params) =>
-                {
-                    null_guarded(cmp, &[lhs, rhs], embedder, params, scope)?
-                }
-                _ => cmp,
+            if unknown_as_false(*op, lhs, rhs, params) {
+                null_guarded(cmp, &[lhs, rhs], embedder, params, scope)?
+            } else {
+                cmp
             }
         }
         PExpr::Logic { op, lhs, rhs } => Expr::Logic {
@@ -1210,6 +1196,32 @@ fn compile_expr(
     })
 }
 
+/// `lhs IN [list]`, sugar for `lhs = a OR lhs = b`, each disjunct guarded as
+/// `=` would be; an empty list is constantly false.
+fn compile_in(
+    lhs: &PExpr,
+    list: &[PExpr],
+    embedder: Option<&dyn Embedder>,
+    params: &crate::Params,
+    scope: &Scope,
+) -> Result<Expr, String> {
+    let needle = compile_expr(lhs, embedder, params, scope)?;
+    let mut eqs = Vec::with_capacity(list.len());
+    for item in list {
+        let eq = Expr::Compare {
+            op: CmpOp::Eq,
+            lhs: Box::new(needle.clone()),
+            rhs: Box::new(compile_expr(item, embedder, params, scope)?),
+        };
+        eqs.push(if unknown_as_false(CmpOp::Eq, lhs, item, params) {
+            null_guarded(eq, &[lhs, item], embedder, params, scope)?
+        } else {
+            eq
+        });
+    }
+    Ok(balanced(LogicOp::Or, eqs).unwrap_or(Expr::Literal(PropValue::Bool(false))))
+}
+
 /// A literal or parameter that is not `null` — an operand that can never be
 /// missing, so needs no guard.
 fn is_non_null_constant(e: &PExpr, params: &crate::Params) -> bool {
@@ -1221,6 +1233,35 @@ fn is_non_null_constant(e: &PExpr, params: &crate::Params) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Whether `lhs op rhs` can hold in core where openCypher calls it unknown, and
+/// so needs [`null_guarded`]. `<>` holds against a missing value; `=` holds
+/// when both sides are missing (`Null = Null` in core); and any comparison
+/// with a predicate operand compares the `false` core gives an unknown
+/// predicate, so `(n.a > 1) = false` holds where `n.a` is missing. An ordered
+/// comparison of two values is already false on a missing one.
+fn unknown_as_false(op: CmpOp, lhs: &PExpr, rhs: &PExpr, params: &crate::Params) -> bool {
+    match op {
+        _ if is_predicate(lhs) || is_predicate(rhs) => true,
+        CmpOp::Ne => true,
+        CmpOp::Eq => !is_non_null_constant(lhs, params) && !is_non_null_constant(rhs, params),
+        _ => false,
+    }
+}
+
+/// A truth-valued expression, which core evaluates to `false` where openCypher
+/// says unknown. `IS NULL` and a label test are never unknown.
+fn is_predicate(e: &PExpr) -> bool {
+    matches!(
+        e,
+        PExpr::Compare { .. }
+            | PExpr::Logic { .. }
+            | PExpr::Not(_)
+            | PExpr::StringMatch { .. }
+            | PExpr::In { .. }
+            | PExpr::InValue { .. }
+    )
 }
 
 /// The sub-expressions of `roots` that can evaluate to `Null`: property reads,

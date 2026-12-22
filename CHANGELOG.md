@@ -114,6 +114,14 @@ All notable changes to Dr Strange are documented here. The format is based on
   took a tool name as a server's if the server's name appeared anywhere before
   the tool's, so with a server `fs`, `offsite_read` counted as its `read` and
   could be served its result. The server must now stand between separators.
+- **A predicate used as a value is unknown where the predicate is.** Core reads
+  an unknown predicate as `false`, so comparing it with `false` held:
+  `(d.year > 2020) = false`, `(d.year <> 2020) = false` and
+  `false IN [d.year > 2020]` kept a node with no `year`, which openCypher
+  drops. `d.year IN [d.nothing]` kept it too, `null = null` being true in
+  core. A comparison or `IN` with a predicate operand is now guarded like
+  `<>`, and each `IN` item like `=`; `x IN [1, null]` now holds for `x = 1`,
+  as in openCypher.
 
 ## [3.3.1] - 2026-12-22
 

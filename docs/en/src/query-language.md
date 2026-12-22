@@ -135,8 +135,13 @@ a missing value, on types it cannot combine, or dividing by zero. So is an
 ordering between values that cannot be ordered, such as a string against a
 number. `d.year / 0 <> 1` and `NOT d.year > 2020` keep neither such row.
 Equality across types is false rather than unknown, so `"x" <> 2020` holds.
+A predicate used as a value is unknown where the predicate is:
+`(d.year > 2020) = false` and `false IN [d.year > 2020]` skip a node without a
+`year`, as `NOT d.year > 2020` does.
 
-The engine reaches this by guarding `<>` and `NOT` with `IS NOT NULL` on the
+The engine reaches this by guarding `<>`, `NOT`, `=` between two values that
+may be missing, and any comparison or `IN` with a predicate operand, with
+`IS NOT NULL` on the
 values they read, and with a test that an ordered comparison's operands can be
 ordered, rather than with three-valued logic, so two cases are stricter than
 openCypher: under `NOT`, a compound predicate whose false branch would have

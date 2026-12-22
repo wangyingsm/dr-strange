@@ -237,3 +237,68 @@ fn the_positive_forms_and_is_null_are_unchanged() {
         assert_eq!(keys(&db, q), want, "for `{q}`");
     }
 }
+
+#[test]
+fn a_predicate_compared_with_a_boolean_is_unknown_where_the_predicate_is() {
+    let db = Database::in_memory().unwrap();
+    docs(&db);
+    let cases: [(&str, &[&str]); 13] = [
+        (
+            "MATCH (d:Doc) WHERE d.year IN [2020, null] RETURN d",
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE NOT d.year IN [2020, null] RETURN d",
+            &[],
+        ),
+        ("MATCH (d:Doc) WHERE d.year IN [d.nothing] RETURN d", &[]),
+        (
+            "MATCH (d:Doc) WHERE 2020 IN [d.year, d.nothing] RETURN d",
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE (d.year <> 2020) = false RETURN d",
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE (d.year > 2020) < true RETURN d",
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE (d.year > 2020) IN [false] RETURN d",
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE false IN [d.year > 2020] RETURN d",
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE (d.year > 2020) = false RETURN d",
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE (d.year > 2020) <> true RETURN d",
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE (d.year IN [2021]) = false RETURN d",
+            &["a"],
+        ),
+        (
+            r#"MATCH (d:Doc) WHERE (d.tag STARTS WITH "y") = false RETURN d"#,
+            &["a"],
+        ),
+        (
+            "MATCH (d:Doc) WHERE (NOT d.year = 2020) = false RETURN d",
+            &["a"],
+        ),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter_map(|(q, want)| {
+            let got = keys(&db, q);
+            (got != *want).then(|| format!("{q} -> {got:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
