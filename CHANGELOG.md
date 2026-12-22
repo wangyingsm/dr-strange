@@ -6,6 +6,22 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.3.1] - 2026-12-22
+
+### Fixed
+
+- **Calls recorded at the same moment under one declared name each keep their
+  own run** (#175). The relay chose a call's run before it held the plane's write
+  lock, so answers that arrived together took the same `<name>~n`: one `Run`
+  node kept the first call's totals and gathered the others' `ENDS` edges. The
+  run is now chosen under the lock, and a new run whose name is already on the
+  plane is refused with a warning naming it, never skipped. A recording made
+  before this shows `Run` nodes with more than one `ENDS` edge.
+- The first calls of a new runs plane no longer race to create it; the one that
+  lost was not recorded (`plane already exists`).
+- A declared name ending in `~n`, such as `x~2`, finds its own runs, so its next
+  run is `x~2~2` rather than another `x~2` merged into the first.
+
 ## [3.3.0] - 2026-12-19
 
 ### Added
@@ -3965,7 +3981,8 @@ dashboard, and a WebSocket change feed.
   <https://wangyingsm.github.io/dr-strange/>.
 - Dual-licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.3.0...HEAD
+[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.3.1...HEAD
+[3.3.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.3.1
 [3.3.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.3.0
 [3.2.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.2.0
 [3.1.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.1.0
