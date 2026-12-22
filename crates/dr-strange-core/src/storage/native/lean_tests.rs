@@ -15,7 +15,7 @@
 //! what each reopen holds must be the model's.
 
 use super::*;
-use crate::lean_oracle::{Rng, agree, cases};
+use dr_strange_lean::{Rng, agree, cases};
 
 /// The keys a scenario writes.
 const KEYS: u64 = 3;

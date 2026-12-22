@@ -21,8 +21,6 @@ pub mod instance;
 #[cfg(feature = "json")]
 pub mod json;
 pub mod keyword;
-#[cfg(test)]
-mod lean_oracle;
 #[cfg(feature = "json")]
 pub mod ops;
 #[cfg(feature = "json")]

@@ -1154,8 +1154,8 @@ mod tests {
 #[cfg(test)]
 mod lean_tests {
     use super::*;
-    use crate::lean_oracle::{Rng, agree, cases, hex};
     use crate::types::{PropDesc, PropValue};
+    use dr_strange_lean::{Rng, agree, cases, hex};
 
     /// The body of each frame in `buf`.
     fn bodies(buf: &[u8]) -> Vec<Vec<u8>> {

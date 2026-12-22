@@ -12,6 +12,7 @@ members = [
     "crates/dr-strange-parser",
     "crates/dr-strange-py",
     "crates/dr-strange-replay",
+    "crates/dr-strange-lean",
     "benchmarks/drsg-bench",
 ]
 # The e2e fixture: a crate for the verbs to answer about, never built here.
