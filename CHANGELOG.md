@@ -80,6 +80,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   2 March, since any day up to 31 passed in any month; leap years are now
   honoured too. A sign in a field passed as well, so `-202-01-01` was the year
   −202 and `T+1:00:00` an hour; every field is now digits only.
+- **A label named twice is one label.** A node created or relabelled with
+  `["A", "A"]` kept both, and `describe_plane` and the plane's counters counted
+  it twice under `A`. Labels are now stored once each, in first-seen order, and
+  a node written before this is counted once per label.
 
 ## [3.3.1] - 2026-12-22
 

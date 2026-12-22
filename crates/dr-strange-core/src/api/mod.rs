@@ -1834,15 +1834,15 @@ impl CounterDelta {
 
     fn node_added(&mut self, labels: &[impl AsRef<str>]) {
         self.nodes += 1;
-        for l in labels {
-            *self.labels.entry(l.as_ref().to_string()).or_default() += 1;
+        for l in graph::distinct(labels) {
+            *self.labels.entry(l.to_string()).or_default() += 1;
         }
     }
 
     fn node_removed(&mut self, labels: &[String]) {
         self.nodes -= 1;
-        for l in labels {
-            *self.labels.entry(l.clone()).or_default() -= 1;
+        for l in graph::distinct(labels) {
+            *self.labels.entry(l.to_string()).or_default() -= 1;
         }
     }
 
@@ -2335,14 +2335,18 @@ impl WriteTxn<'_> {
         let node = graph::get_node(self.txn(), plane, id)?
             .ok_or_else(|| Error::NotFound(format!("node {}", id.0)))?;
         graph::set_node_labels(self.txn(), plane, id, labels)?;
-        for old_label in &node.labels {
-            *self.counters.labels.entry(old_label.clone()).or_default() -= 1;
-        }
-        for new_label in labels {
+        for old_label in graph::distinct(&node.labels) {
             *self
                 .counters
                 .labels
-                .entry((*new_label).to_string())
+                .entry(old_label.to_string())
+                .or_default() -= 1;
+        }
+        for new_label in graph::distinct(labels) {
+            *self
+                .counters
+                .labels
+                .entry(new_label.to_string())
                 .or_default() += 1;
         }
         if !self.decls.is_empty() {
@@ -4076,6 +4080,45 @@ mod change_feed_tests {
         // The maintained row and a fresh scan must always agree.
         let cat = plane.catalog().unwrap();
         assert_eq!((c.nodes, c.edges), (cat.node_count, cat.edge_count));
+    }
+
+    /// A label named twice is one label: stored once, counted once, and
+    /// forgotten once when the node goes.
+    #[test]
+    fn a_label_named_twice_is_one_label() {
+        let db = Database::in_memory().unwrap();
+        let plane = db.plane("startup").unwrap();
+        let (a, b);
+        {
+            let mut w = plane.write().unwrap();
+            a = w.create_node(&["A", "A", "B"], Properties::new()).unwrap();
+            b = w.create_node(&["C"], Properties::new()).unwrap();
+            w.bulk_load(
+                vec![BulkNode {
+                    external_key: Some("k"),
+                    labels: &["K", "K"],
+                    props: Properties::new(),
+                }],
+                vec![],
+            )
+            .unwrap();
+            w.set_labels(b, &["D", "D"]).unwrap();
+            w.commit().unwrap();
+        }
+        assert_eq!(plane.node(a).unwrap().unwrap().labels, vec!["A", "B"]);
+        assert_eq!(plane.node(b).unwrap().unwrap().labels, vec!["D"]);
+        let c = plane.counters().unwrap();
+        let cat = plane.catalog().unwrap();
+        for label in ["A", "B", "D", "K"] {
+            assert_eq!(c.labels[label], 1, "counter {label}");
+            assert_eq!(cat.labels[label].count, 1, "catalog {label}");
+        }
+        {
+            let mut w = plane.write().unwrap();
+            w.delete_node(a).unwrap();
+            w.commit().unwrap();
+        }
+        assert_eq!(plane.counters().unwrap().labels.get("A"), None);
     }
 
     /// A plane reports the key prefixes it holds, grouped by what produced

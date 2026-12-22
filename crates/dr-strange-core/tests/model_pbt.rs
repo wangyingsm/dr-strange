@@ -85,6 +85,17 @@ struct Model {
     all_edges: Vec<EdgeId>,
 }
 
+/// What a node keeps of the labels it was given: each once, in first-seen order.
+fn as_set(labels: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(labels.len());
+    for l in labels {
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out
+}
+
 fn labels_of(indices: &[u8]) -> Vec<String> {
     indices
         .iter()
@@ -180,7 +191,7 @@ impl<'a> Harness<'a> {
         self.model.nodes.insert(
             id,
             NodeModel {
-                labels,
+                labels: as_set(labels),
                 external_key: None,
                 tag: None,
             },
@@ -214,7 +225,7 @@ impl<'a> Harness<'a> {
                 self.model.nodes.insert(
                     id,
                     NodeModel {
-                        labels,
+                        labels: as_set(labels),
                         external_key: Some(key.clone()),
                         tag: None,
                     },
