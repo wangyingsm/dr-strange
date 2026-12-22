@@ -488,7 +488,8 @@ impl Relay {
         c.taken.insert(run.to_string());
     }
 
-    /// The recorded run a call carrying `ids` is bound to, and the runs other channels hold.
+    /// The recorded run a call carrying `ids` is bound to, none when they name
+    /// two, and the runs other channels hold.
     fn binding<'a>(
         &self,
         plane: &str,
@@ -498,7 +499,11 @@ impl Relay {
         let Some(c) = channels.get(plane) else {
             return (None, Vec::new());
         };
-        let own = ids.filter_map(|id| c.bound.get(id)).next().cloned();
+        let runs: AHashSet<&String> = ids.filter_map(|id| c.bound.get(id)).collect();
+        let own = match runs.len() {
+            1 => runs.into_iter().next().cloned(),
+            _ => None,
+        };
         let avoid = c
             .taken
             .iter()
@@ -1719,6 +1724,24 @@ mod tests {
         );
         let (own, _) = relay.binding("p", ["call_b"].into_iter());
         assert_eq!(own.as_deref(), Some("group~2"));
+    }
+
+    #[test]
+    fn a_call_carrying_ids_from_two_runs_binds_neither_in_any_order() {
+        let relay = relay();
+        relay.bind("p", &["call_a".into()], "group");
+        relay.bind("p", &["call_b".into()], "group~2");
+        for ids in [["call_a", "call_b"], ["call_b", "call_a"]] {
+            let (own, avoid) = relay.binding("p", ids.into_iter());
+            assert_eq!(own, None, "{ids:?}");
+            assert_eq!(avoid.len(), 2, "{ids:?}");
+        }
+        let (own, _) = relay.binding("p", ["call_a", "call_a", "unbound"].into_iter());
+        assert_eq!(
+            own.as_deref(),
+            Some("group"),
+            "one run, however often named"
+        );
     }
 
     #[test]

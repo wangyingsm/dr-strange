@@ -96,6 +96,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   `::ffff:0:a.b.c.d` (RFC 2765): `::ffff:0:a9fe:a9fe` reached the cloud
   metadata service. Both are now refused, the second as the IPv4 address it
   carries.
+- **A group replay keeps a call to its run the same way every time.** Under
+  `pin-prefix:`, a call that sent back tool-call ids from the answers of two
+  runs was kept to whichever id the relay happened to read first, and that
+  order changed from one process to the next. Such a call is now held to
+  neither, as a call id both runs issued already was.
 
 ## [3.3.1] - 2026-12-22
 
