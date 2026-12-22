@@ -731,12 +731,20 @@ pub fn partial_cmp(a: &PropValue, b: &PropValue) -> Option<std::cmp::Ordering> {
     match (a, b) {
         (Int(x), Int(y)) => Some(x.cmp(y)),
         (Float(x), Float(y)) => x.partial_cmp(y),
-        (Int(x), Float(y)) => (*x as f64).partial_cmp(y),
-        (Float(x), Int(y)) => x.partial_cmp(&(*y as f64)),
+        (Int(x), Float(y)) => cmp_int_float_partial(*x, *y),
+        (Float(x), Int(y)) => cmp_int_float_partial(*y, *x).map(std::cmp::Ordering::reverse),
         (Bool(x), Bool(y)) => Some(x.cmp(y)),
         (Str(x), Str(y)) => Some(x.cmp(y)),
         _ => None,
     }
+}
+
+/// [`cmp_int_float`] as a filter sees it: `NaN` is incomparable and `-0.0` is zero.
+fn cmp_int_float_partial(x: i64, y: f64) -> Option<std::cmp::Ordering> {
+    if y.is_nan() {
+        return None;
+    }
+    Some(cmp_int_float(x, if y == 0.0 { 0.0 } else { y }))
 }
 
 /// A value's rank in the canonical sort order — mismatched types sort by
@@ -1091,6 +1099,29 @@ mod tests {
         assert_eq!(total_cmp(&lo, &f), Ordering::Equal);
         assert_eq!(total_cmp(&hi, &f), Ordering::Greater);
         assert_eq!(total_cmp(&lo, &hi), Ordering::Less);
+    }
+
+    /// A filter compares an int with a float as exactly as a sort does, so
+    /// `WHERE` and `ORDER BY`/`DISTINCT` never disagree past 2⁵³.
+    #[test]
+    fn filter_comparison_is_exact_past_f64_precision() {
+        use std::cmp::Ordering;
+        let f = PropValue::Float(9_007_199_254_740_992.0);
+        let hi = PropValue::Int(9_007_199_254_740_993);
+        assert!(!compare(CmpOp::Eq, &hi, &f));
+        assert!(compare(CmpOp::Ne, &hi, &f));
+        assert!(compare(CmpOp::Gt, &hi, &f));
+        assert!(compare(CmpOp::Lt, &f, &hi));
+        assert_eq!(partial_cmp(&hi, &f), Some(total_cmp(&hi, &f)));
+        assert_eq!(partial_cmp(&f, &hi), Some(total_cmp(&f, &hi)));
+        assert_eq!(
+            partial_cmp(&PropValue::Int(0), &PropValue::Float(f64::NAN)),
+            None
+        );
+        assert_eq!(
+            partial_cmp(&PropValue::Float(-0.0), &PropValue::Int(0)),
+            Some(Ordering::Equal)
+        );
     }
 
     #[test]

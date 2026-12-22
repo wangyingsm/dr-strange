@@ -50,6 +50,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   declared on `A\0B`.`p` was stored under the same key as one on `A`.`B\0p`,
   so the two overwrote each other and the declaration read back under the
   wrong names. A property may still hold a NUL.
+- **A filter compares an integer with a float exactly**, as `ORDER BY`,
+  `DISTINCT` and grouping already did. It rounded the integer to a float, so
+  past 2⁵³ `WHERE n.a = 9007199254740992.0` matched `9007199254740993`, which
+  sorting and grouping keep apart.
 
 ## [3.3.1] - 2026-12-22
 
