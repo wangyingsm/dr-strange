@@ -105,6 +105,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   fetcher matched the text after the last `*` at its first occurrence, so
   `Disallow: /*.php$` let `/a.php/b.php` through: the first `.php` is not at
   the end. The last part is now matched against the end of the path.
+- **`affected` reads a changed line that looks like a header as a changed
+  line.** An added line whose text began `++ ` shows in the diff as `+++ …`,
+  and was taken for the next file's header, so every later hunk of the real
+  file was charged to a file of that name and its tests were not named. A hunk's
+  lines are now counted from its `@@` header and read as content to the last.
 
 ## [3.3.1] - 2026-12-22
 

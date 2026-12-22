@@ -439,7 +439,28 @@ fn holds(root: &Path, dir: &Path, manifest: &str) -> bool {
 fn hunks(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
     let mut out: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
     let mut path: Option<String> = None;
+    let (mut old_left, mut new_left) = (0usize, 0usize);
     for line in diff.lines() {
+        // Inside a hunk a line is content, even one that reads `+++ x`.
+        if old_left + new_left > 0 {
+            match line.bytes().next() {
+                Some(b' ') | None => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
+                    continue;
+                }
+                Some(b'-') => {
+                    old_left = old_left.saturating_sub(1);
+                    continue;
+                }
+                Some(b'+') => {
+                    new_left = new_left.saturating_sub(1);
+                    continue;
+                }
+                Some(b'\\') => continue,
+                Some(_) => (old_left, new_left) = (0, 0),
+            }
+        }
         if let Some(rest) = line.strip_prefix("+++ ") {
             // A file the change deletes has no new side. What called it
             // changed too, and that is where the tests are found.
@@ -449,25 +470,30 @@ fn hunks(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
             };
             continue;
         }
-        let (Some(file), Some(rest)) = (path.as_ref(), line.strip_prefix("@@ ")) else {
+        let Some(rest) = line.strip_prefix("@@ ") else {
             continue;
         };
-        if let Some((start, len)) = new_side(rest) {
-            // A hunk with no new lines is a deletion, and the line it was
-            // taken from is what the change reaches.
-            let start = start.max(1);
-            out.entry(file.clone())
-                .or_default()
-                .push((start, start + len.saturating_sub(1)));
-        }
+        (old_left, new_left) = (
+            side(rest, '-').map_or(0, |s| s.1),
+            side(rest, '+').map_or(0, |s| s.1),
+        );
+        let (Some(file), Some((start, len))) = (path.as_ref(), side(rest, '+')) else {
+            continue;
+        };
+        // A hunk with no new lines is a deletion, and the line it was
+        // taken from is what the change reaches.
+        let start = start.max(1);
+        out.entry(file.clone())
+            .or_default()
+            .push((start, start + len.saturating_sub(1)));
     }
     out
 }
 
-/// `@@ -12,3 +12,5 @@` — the `+` side, start and length.
-fn new_side(header: &str) -> Option<(usize, usize)> {
-    let plus = header.split_whitespace().find(|t| t.starts_with('+'))?;
-    let mut parts = plus[1..].split(',');
+/// `@@ -12,3 +12,5 @@` — the side `sign` names, start and length.
+fn side(header: &str, sign: char) -> Option<(usize, usize)> {
+    let token = header.split_whitespace().find(|t| t.starts_with(sign))?;
+    let mut parts = token[1..].split(',');
     let start = parts.next()?.parse().ok()?;
     let len = match parts.next() {
         Some(len) => len.parse().ok()?,
