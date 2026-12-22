@@ -61,6 +61,12 @@ All notable changes to Dr Strange are documented here. The format is based on
   division by zero) and an ordering of values that cannot be ordered (a string
   against a number) counted as known: `d.year / 0 <> 1` kept every row, and
   `NOT d.year > 2020` kept a `year` of `"x"`. openCypher keeps neither.
+- **Integer overflow is `null`, and `sum` no longer depends on row order.**
+  `+`, `-`, `*` and `/` wrapped past `i64` to a number of the other sign; they
+  now give `null`, as a division by zero does. `sum` capped at the `i64`
+  limit, so `[MAX, 1, -1]` summed to `MAX - 1` in one order and `MAX` in
+  another; it now adds exactly and is `null` only when the total itself does
+  not fit.
 
 ## [3.3.1] - 2026-12-22
 

@@ -865,14 +865,14 @@ fn compare(op: CmpOp, a: &PropValue, b: &PropValue) -> bool {
 fn arith(op: ArithOp, a: &PropValue, b: &PropValue) -> PropValue {
     use PropValue::*;
     match (a, b) {
+        // An overflow or a division by zero has no integer answer: Null.
         (Int(x), Int(y)) => match op {
-            ArithOp::Add => Int(x.wrapping_add(*y)),
-            ArithOp::Sub => Int(x.wrapping_sub(*y)),
-            ArithOp::Mul => Int(x.wrapping_mul(*y)),
-            // integer division by zero is Null, not a panic
-            ArithOp::Div if *y == 0 => Null,
-            ArithOp::Div => Int(x.wrapping_div(*y)),
-        },
+            ArithOp::Add => x.checked_add(*y),
+            ArithOp::Sub => x.checked_sub(*y),
+            ArithOp::Mul => x.checked_mul(*y),
+            ArithOp::Div => x.checked_div(*y),
+        }
+        .map_or(Null, Int),
         // any float operand → float arithmetic (inf/NaN allowed, stays total)
         (Int(_) | Float(_), Int(_) | Float(_)) => {
             let x = as_f64(a);
@@ -1192,6 +1192,18 @@ mod tests {
         assert_eq!(ev(&lit("s").add(1), Some(&n)), PropValue::Null);
         // and a computed comparison
         assert!(b(&p("x").add(5).ge(15), &n));
+    }
+
+    /// An integer result past `i64` is unanswerable, as a division by zero
+    /// is: `Null`, never a wrapped number of the other sign.
+    #[test]
+    fn integer_overflow_is_null() {
+        let n = node(&[], &[("x", PropValue::Int(i64::MAX))]);
+        assert_eq!(ev(&p("x").add(1), Some(&n)), PropValue::Null);
+        assert_eq!(ev(&lit(i64::MIN).sub(1), Some(&n)), PropValue::Null);
+        assert_eq!(ev(&p("x").mul(2), Some(&n)), PropValue::Null);
+        assert_eq!(ev(&lit(i64::MIN).div(-1), Some(&n)), PropValue::Null);
+        assert_eq!(ev(&p("x").sub(1), Some(&n)), PropValue::Int(i64::MAX - 1));
     }
 
     #[test]

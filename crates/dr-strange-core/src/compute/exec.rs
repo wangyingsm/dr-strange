@@ -1015,9 +1015,11 @@ enum Acc {
     Key,
     Count(i64),
     /// Exact while every value is an integer, demoted to `f64` by the first
-    /// float, so an integer sum never rounds past 2⁵³.
+    /// float, so an integer sum never rounds past 2⁵³. Integers add in 128
+    /// bits, which no row count can overflow, so the total is the same in any
+    /// row order and `Null` only when the total itself is past `i64`.
     Sum {
-        ints: i64,
+        ints: i128,
         floats: f64,
         floated: bool,
     },
@@ -1088,7 +1090,7 @@ impl Acc {
                 floats,
                 floated,
             } => match value {
-                PropValue::Int(i) => *ints = ints.saturating_add(*i),
+                PropValue::Int(i) => *ints += i128::from(*i),
                 PropValue::Float(f) => {
                     *floated = true;
                     *floats += f;
@@ -1134,7 +1136,7 @@ impl Acc {
                 floated,
             } => match floated {
                 true => PropValue::Float(ints as f64 + floats),
-                false => PropValue::Int(ints),
+                false => i64::try_from(ints).map_or(PropValue::Null, PropValue::Int),
             },
             // The mean of nothing is unanswerable; the sum of nothing is 0.
             Acc::Avg { total, n } => match n {
@@ -1546,6 +1548,23 @@ mod tests {
             .rows,
             vec![vec![PropValue::Float(1.5)]]
         );
+    }
+
+    #[test]
+    fn an_integer_sum_is_exact_in_any_row_order_and_null_past_i64() {
+        let plan = agg_plan(vec![ProjItem::agg("sum", Agg::of(AggFunc::Sum, p("year")))]);
+        let sum = |years: &[i64]| {
+            let years = years.iter().map(|y| Some(PropValue::Int(*y))).collect();
+            run_table(papers(years), &plan).rows[0][0].clone()
+        };
+        // An intermediate total past i64 does not decide the answer.
+        let max = PropValue::Int(i64::MAX);
+        assert_eq!(sum(&[i64::MAX, 1, -1]), max);
+        assert_eq!(sum(&[i64::MAX, -1, 1]), max);
+        assert_eq!(sum(&[1, i64::MAX, -1]), max);
+        // A total that is past i64 has no answer.
+        assert_eq!(sum(&[i64::MAX, 1]), PropValue::Null);
+        assert_eq!(sum(&[i64::MIN, -1]), PropValue::Null);
     }
 
     #[test]
