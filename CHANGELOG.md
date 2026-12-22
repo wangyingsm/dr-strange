@@ -76,6 +76,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   `decay` above 1 all ran and returned meaningless scores. Each is now refused
   with an error naming it, on every surface: RPC, MCP, Cypher `CALL` and the
   CLI.
+- **A date that does not exist is refused.** `AS OF "2024-02-31"` read as
+  2 March, since any day up to 31 passed in any month; leap years are now
+  honoured too. A sign in a field passed as well, so `-202-01-01` was the year
+  −202 and `T+1:00:00` an hour; every field is now digits only.
 
 ## [3.3.1] - 2026-12-22
 
