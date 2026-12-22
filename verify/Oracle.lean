@@ -212,6 +212,13 @@ def answer (line : String) : String :=
       | some false => "f"
       | none => "u"
     | _ => s!"unknown request: {line}"
+  | ["rmatch", pat, path] => verdict (Robots.matchesPath pat.toList path.toList)
+  | "rallow" :: path :: rules =>
+    let rule := fun (w : String) => match w.toList with
+      | '+' :: p => (true, p)
+      | _ :: p => (false, p)
+      | [] => (false, [])
+    verdict (Robots.allows (rules.map rule) path.toList)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

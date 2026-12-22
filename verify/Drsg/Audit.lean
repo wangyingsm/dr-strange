@@ -6,6 +6,7 @@ import Drsg.Wal
 import Drsg.Follow
 import Drsg.Sync
 import Drsg.Truth
+import Drsg.Robots
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -188,3 +189,12 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Truth.two_valued_keeps_unknown' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Truth.two_valued_keeps_unknown
+
+/-- info: 'Drsg.Robots.matches_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Robots.matches_iff
+
+/-- info: 'Drsg.Robots.allows_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Robots.allows_iff
+
+/-- info: 'Drsg.Robots.leftmost_tail_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Robots.leftmost_tail_refused

@@ -197,6 +197,9 @@ fn matches(pattern: &str, path: &str) -> bool {
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
