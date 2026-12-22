@@ -84,6 +84,12 @@ All notable changes to Dr Strange are documented here. The format is based on
   `["A", "A"]` kept both, and `describe_plane` and the plane's counters counted
   it twice under `A`. Labels are now stored once each, in first-seen order, and
   a node written before this is counted once per label.
+- **A streamed answer cannot ask the replay proxy for terabytes.** A part's
+  `index` in an Anthropic or OpenAI stream sized the list it was filed in, so
+  one chunk naming `"index": 1099511627776` aborted the process on an
+  allocation of 35 TB. An index the stream's own length cannot reach is now
+  refused as a broken stream. A line ended by a bare carriage return, which
+  server-sent events allow, also ran into the next line and lost both.
 
 ## [3.3.1] - 2026-12-22
 
