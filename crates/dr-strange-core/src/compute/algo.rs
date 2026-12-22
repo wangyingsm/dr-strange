@@ -112,6 +112,8 @@ pub fn pagerank<R: GraphReader + ?Sized>(
     label: Option<&str>,
     opts: PageRankOptions,
 ) -> Result<Vec<(NodeId, f64)>> {
+    within("damping", opts.damping, 0.0, 1.0)?;
+    within("tolerance", opts.tolerance, 0.0, f64::INFINITY)?;
     let frame = Frame::build(reader, label, None)?;
     let n = frame.len();
     if n == 0 {
@@ -401,6 +403,17 @@ impl PartialOrd for DijkstraState {
     }
 }
 
+/// Refuses `value` unless it is a number in `lo..=hi`, naming the option.
+pub(crate) fn within(name: &str, value: f64, lo: f64, hi: f64) -> Result<()> {
+    if (lo..=hi).contains(&value) {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "`{name}` must be between {lo} and {hi}, not {value}"
+        )))
+    }
+}
+
 // ---- Louvain community detection -----------------------------------------
 
 /// Louvain tuning. The default runs the full multi-level algorithm to a fixed
@@ -432,6 +445,7 @@ pub fn louvain<R: GraphReader + ?Sized>(
     label: Option<&str>,
     opts: LouvainOptions,
 ) -> Result<(Vec<(NodeId, NodeId)>, usize)> {
+    within("min_gain", opts.min_gain, 0.0, f64::MAX)?;
     let frame = Frame::build(reader, label, None)?;
     let n = frame.len();
     if n == 0 {
@@ -904,6 +918,40 @@ mod tests {
         assert!((sum - 1.0).abs() < 1e-6, "sum={sum}");
         // The hub is the most important node.
         assert_eq!(ranks[0].0, h);
+    }
+
+    /// A knob outside its range is refused by name, before any graph is read.
+    #[test]
+    fn out_of_range_tuning_is_refused() {
+        let db = db();
+        let plane = db.plane("startup").unwrap();
+        let refused = |e: crate::Error, name: &str| {
+            assert!(
+                matches!(&e, crate::Error::InvalidArgument(m) if m.contains(name)),
+                "{e}"
+            );
+        };
+        for damping in [2.0, -0.1, f64::NAN] {
+            let opts = PageRankOptions {
+                damping,
+                ..PageRankOptions::default()
+            };
+            refused(plane.algo().pagerank(opts).unwrap_err(), "damping");
+        }
+        let opts = PageRankOptions {
+            tolerance: f64::NAN,
+            ..PageRankOptions::default()
+        };
+        refused(plane.algo().pagerank(opts).unwrap_err(), "tolerance");
+        for min_gain in [-1.0, f64::NAN, f64::INFINITY] {
+            let opts = LouvainOptions {
+                min_gain,
+                ..LouvainOptions::default()
+            };
+            refused(plane.algo().louvain(opts).unwrap_err(), "min_gain");
+        }
+        assert!(plane.algo().pagerank(PageRankOptions::default()).is_ok());
+        assert!(plane.algo().louvain(LouvainOptions::default()).is_ok());
     }
 
     #[test]

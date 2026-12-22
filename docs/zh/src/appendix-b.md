@@ -211,6 +211,10 @@ value          ::= param | literal
 | `CALL louvain` 参数 | `max_levels: 10, min_gain: 1e-9` | |
 | `CALL shortest_path` 的 `dir` | `out` | `from` 与 `to` 为必需 |
 
+超出取值范围的值会被拒绝并报错指出其名称，而不会照常运行：`damping` 与 `DECAY` 取
+`0..=1`，`tolerance`、`min_gain` 与每个 `WEIGHT` 不小于 `0`。它们都不能为 `NaN`，
+`min_gain` 与权重还须为有限值。
+
 `MATCHING` 没有默认属性：关键词索引按 `(标签, 属性)` 声明，这些属性没有约定俗成的
 命名，所以 `ON` 是必需的；出于同样的理由，标签也是必需的。
 

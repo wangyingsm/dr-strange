@@ -71,6 +71,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   `+∞`, `NaN` or below zero cost nothing, so the path ran through an edge
   weighted infinite to mean impassable. `+∞` now keeps the path off that edge,
   and `NaN` or a negative weight counts as 1, as a missing one does.
+- **Algorithm and hybrid tuning is range-checked.** A `damping` of 2, a `NaN`
+  tolerance, a negative `min_gain`, a negative or infinite hybrid weight and a
+  `decay` above 1 all ran and returned meaningless scores. Each is now refused
+  with an error naming it, on every surface: RPC, MCP, Cypher `CALL` and the
+  CLI.
 
 ## [3.3.1] - 2026-12-22
 
