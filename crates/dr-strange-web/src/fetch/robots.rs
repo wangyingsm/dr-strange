@@ -167,8 +167,15 @@ fn matches(pattern: &str, path: &str) -> bool {
         Some(p) => (p, true),
         None => (pattern, false),
     };
+    let parts: Vec<&str> = pattern.split('*').collect();
+    // With a `$` after a `*`, the last part is pinned to the path's end, not found leftmost.
+    let tail = match parts.split_last() {
+        Some((last, head)) if anchored && !head.is_empty() => Some((*last, head)),
+        _ => None,
+    };
+    let walked = tail.map_or(parts.as_slice(), |(_, head)| head);
     let mut pos = 0usize;
-    for (i, part) in pattern.split('*').enumerate() {
+    for (i, part) in walked.iter().enumerate() {
         if part.is_empty() {
             continue;
         }
@@ -183,9 +190,10 @@ fn matches(pattern: &str, path: &str) -> bool {
             None => return false,
         }
     }
-    // With a `$`, whatever matched last has to have reached the end. A pattern
-    // ending in `*$` consumed everything by construction.
-    !anchored || pos == path.len() || pattern.ends_with('*')
+    match tail {
+        Some((last, _)) => path.len() >= pos + last.len() && path.ends_with(last),
+        None => !anchored || pos == path.len(),
+    }
 }
 
 #[cfg(test)]
@@ -240,6 +248,17 @@ mod tests {
         assert!(r.allows("/papers/x.pdf.html"), "$ anchors the end");
         assert!(!r.allows("/a/anything/b"));
         assert!(r.allows("/a/anything/c"));
+    }
+
+    #[test]
+    fn an_anchored_pattern_matches_its_last_occurrence_not_its_first() {
+        assert!(matches("/*.php$", "/a.php/b.php"));
+        assert!(matches("/a*b$", "/axbxb"));
+        assert!(matches("/*/x*.y$", "/p/x1.y/x2.y"));
+        assert!(!matches("/*.php$", "/a.php/b.phps"));
+        assert!(!matches("/ab*b$", "/ab"), "the two parts may not overlap");
+        assert!(matches("/a.php$", "/a.php"));
+        assert!(!matches("/a.php$", "/a.php/b.php"));
     }
 
     #[test]

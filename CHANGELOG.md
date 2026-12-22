@@ -101,6 +101,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   runs was kept to whichever id the relay happened to read first, and that
   order changed from one process to the next. Such a call is now held to
   neither, as a call id both runs issued already was.
+- **A robots.txt rule ending in `$` matches wherever its end falls.** The URL
+  fetcher matched the text after the last `*` at its first occurrence, so
+  `Disallow: /*.php$` let `/a.php/b.php` through: the first `.php` is not at
+  the end. The last part is now matched against the end of the path.
 
 ## [3.3.1] - 2026-12-22
 
