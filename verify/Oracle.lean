@@ -167,6 +167,12 @@ partial def hgroups : List (Hunks.Line × Nat × Nat) → List String
     let rs := ((p, s, e) :: same).map fun r => s!"{r.2.1}-{r.2.2}"
     s!"{String.ofList p}:{",".intercalate rs}" :: hgroups other
 
+/-- An ordering as the test writes it. -/
+def ordWord : Ordering → String
+  | .lt => "lt"
+  | .eq => "eq"
+  | .gt => "gt"
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -269,6 +275,10 @@ def answer (line : String) : String :=
     | none => "float"
     | some none => "null"
     | some (some z) => toString z
+  | ["cmpif", x, b] => ordWord (Compare.ct x.toInt! (Compare.decode b.toNat!))
+  | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
+    | some o => ordWord o
+    | none => "none"
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

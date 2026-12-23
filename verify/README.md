@@ -180,6 +180,17 @@ which addresses the server may connect to when a client names a URL, tested by
 | `acc_fits_i128` | The 128-bit accumulator never overflows on fewer than 2⁶⁴ rows, so its additions are the mathematical ones. |
 | `saturating_depends_on_order` | Why: the `i64` total saturating at each row summed `MAX, 1, -1` to `MAX - 1` and `MAX, -1, 1` to `MAX`. |
 
+`Drsg/Compare.lean`: an integer against a float, `cmp_int_float` and
+`cmp_int_float_partial` in `crates/dr-strange-core/src/compute/expr.rs`, which
+`ORDER BY`, `DISTINCT` and `WHERE` use for an `Int` against a `Float`, tested by
+`compute::expr::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `cmp_exact` | Rounding the integer, comparing in IEEE `totalOrder` and settling a tie in integers answers the exact order of the integer and the float's value, for every `i64` and `f64`. |
+| `partial_exact` | So a filter compares exactly too, a NaN incomparable and `-0.0` equal to `0`. |
+| `rounded_alone_ties` | Why the tie is settled: `2⁵³ + 1` rounds to `2⁵³`, and a filter comparing the rounded integer alone called the two equal. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -191,8 +202,8 @@ which addresses the server may connect to when a client names a URL, tested by
   and noise, 1 800 rows under 300 random predicates, each run with and without `NOT`, and
   20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
   whose content lines read like headers, 20 000 each of dates, day numbers
-  and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations and 10 000
-  sums (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
+  sums and 20 000 integers against floats (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -228,6 +239,14 @@ which addresses the server may connect to when a client names a URL, tested by
   rest as the exact result when it fits; the sum model marks a float and
   computes nothing for it, so no theorem speaks for a float total, whose
   value depends on the order the rows are added in.
+- **That `x as f64` rounds as IEEE round-to-nearest does.** The comparison
+  theorems hold for any rounding with the three properties in `Rounding`: it
+  never carries an integer across a float, it leaves an integer that is a
+  float alone, and it keeps an `i64` within 2⁶³. Those are facts of IEEE
+  rounding, not proved here; `exactRounding` shows they are consistent. The
+  test does not rely on them: the oracle reads each float exactly from its bits
+  and answers the exact comparison, and the test draws integers at the edges
+  of `i64` against floats a few ulps either side of them.
 - **That a `robots.txt` path is ASCII.** The model compares characters, the
   code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
   path reaches the fetcher percent-encoded.

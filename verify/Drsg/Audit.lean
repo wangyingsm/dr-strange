@@ -11,6 +11,7 @@ import Drsg.Hunks
 import Drsg.Calendar
 import Drsg.Guard
 import Drsg.Sum
+import Drsg.Compare
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -247,3 +248,12 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Sum.saturating_depends_on_order' does not depend on any axioms -/
 #guard_msgs in #print axioms Sum.saturating_depends_on_order
+
+/-- info: 'Drsg.Compare.cmp_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Compare.cmp_exact
+
+/-- info: 'Drsg.Compare.partial_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Compare.partial_exact
+
+/-- info: 'Drsg.Compare.rounded_alone_ties' does not depend on any axioms -/
+#guard_msgs in #print axioms Compare.rounded_alone_ties
