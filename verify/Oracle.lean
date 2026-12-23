@@ -256,6 +256,19 @@ def answer (line : String) : String :=
   | ["ip6", s0, s1, s2, s3, s4, s5, s6, s7] =>
     (Guard.classify6 ⟨s0.toNat!, s1.toNat!, s2.toNat!, s3.toNat!, s4.toNat!, s5.toNat!, s6.toNat!,
       s7.toNat!⟩).getD "ok"
+  | ["arith", op, x, y] =>
+    let op := match op with
+      | "+" => Sum.Op.add | "-" => Sum.Op.sub | "*" => Sum.Op.mul | _ => Sum.Op.div
+    match Sum.arith op x.toInt! y.toInt! with
+    | some z => toString z
+    | none => "null"
+  | "sum" :: vs =>
+    let val : String → Sum.Val := fun
+      | "f" => .float | "n" => .null | "s" => .other | w => .int w.toInt!
+    match Sum.sum (vs.map val) with
+    | none => "float"
+    | some none => "null"
+    | some (some z) => toString z
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

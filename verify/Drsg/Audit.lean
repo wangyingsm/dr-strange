@@ -10,6 +10,7 @@ import Drsg.Robots
 import Drsg.Hunks
 import Drsg.Calendar
 import Drsg.Guard
+import Drsg.Sum
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -231,3 +232,18 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Guard.translated_and_site_local_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Guard.translated_and_site_local_passed
+
+/-- info: 'Drsg.Sum.arith_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sum.arith_exact
+
+/-- info: 'Drsg.Sum.sum_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sum.sum_exact
+
+/-- info: 'Drsg.Sum.sum_perm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sum.sum_perm
+
+/-- info: 'Drsg.Sum.acc_fits_i128' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sum.acc_fits_i128
+
+/-- info: 'Drsg.Sum.saturating_depends_on_order' does not depend on any axioms -/
+#guard_msgs in #print axioms Sum.saturating_depends_on_order

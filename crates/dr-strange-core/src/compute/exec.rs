@@ -1280,6 +1280,9 @@ fn cmp_keys(a: &[PropValue], b: &[PropValue], keys: &[SortKey]) -> std::cmp::Ord
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::cache::UncachedReader;

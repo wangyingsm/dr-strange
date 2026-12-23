@@ -167,6 +167,19 @@ which addresses the server may connect to when a client names a URL, tested by
 | `every_spelling_refused` | So no spelling of a refused v4 address is fetched. |
 | `translated_and_site_local_passed` | Why the last two were added: `::ffff:0:127.0.0.1` and `fec0::1` lie in refused space, and the guard let both through. |
 
+`Drsg/Sum.lean`: integer arithmetic and `sum`, `arith` in
+`crates/dr-strange-core/src/compute/expr.rs` and the `Sum` accumulator in
+`compute/exec.rs`, tested by `compute::expr::lean_tests` and
+`compute::exec::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `arith_exact` | An integer `+`, `-`, `*` or `/` answers the mathematical result, division truncating, or `Null` where that is outside `i64` or the divisor is zero: never a wrapped number. |
+| `sum_exact` | An integer `sum` answers the mathematical total of its integers, nulls and non-numbers skipped, or `Null` where the total is outside `i64`. |
+| `sum_perm` | So the order of the rows does not decide it. |
+| `acc_fits_i128` | The 128-bit accumulator never overflows on fewer than 2⁶⁴ rows, so its additions are the mathematical ones. |
+| `saturating_depends_on_order` | Why: the `i64` total saturating at each row summed `MAX, 1, -1` to `MAX - 1` and `MAX, -1, 1` to `MAX`. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -178,7 +191,8 @@ which addresses the server may connect to when a client names a URL, tested by
   and noise, 1 800 rows under 300 random predicates, each run with and without `NOT`, and
   20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
   whose content lines read like headers, 20 000 each of dates, day numbers
-  and instants, and 20 000 each of v4 and v6 addresses (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations and 10 000
+  sums (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -209,6 +223,11 @@ which addresses the server may connect to when a client names a URL, tested by
   `s & 0xffc0 == 0xfe80` as the prefix it selects. The test draws addresses
   from each block, at its edges and just outside it, and in each of the six
   forms.
+- **That `checked_*` is `None` exactly out of range, and a float sum is not
+  exact.** The arithmetic model takes std's documented `checked_add` and the
+  rest as the exact result when it fits; the sum model marks a float and
+  computes nothing for it, so no theorem speaks for a float total, whose
+  value depends on the order the rows are added in.
 - **That a `robots.txt` path is ASCII.** The model compares characters, the
   code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
   path reaches the fetcher percent-encoded.

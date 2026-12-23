@@ -898,6 +898,9 @@ fn as_f64(v: &PropValue) -> f64 {
 }
 
 #[cfg(test)]
+pub(crate) mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{PlaneId, PropDesc};
