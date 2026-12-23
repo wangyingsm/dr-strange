@@ -155,6 +155,18 @@ tested by `time::lean_tests`.
 | `written_reads_back` | So an instant `epoch_ms_to_rfc3339` writes is a valid date and time that `rfc3339_to_epoch_ms` reads back as the same second. |
 | `feb_30_was_march_2` | Why a date is validated: `2023-02-30` does not exist, and read without validation it was `2023-03-02`. |
 
+`Drsg/Guard.lean`: the fetch guard's address policy, `classify` and
+`embedded_v4` in `crates/dr-strange-web/src/fetch/guard.rs`, which decides
+which addresses the server may connect to when a client names a URL, tested by
+`fetch::guard::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `v4_iff` | A v4 address is refused exactly where it lies in one of IANA's special-purpose blocks: `0/8`, loopback, the private ranges, link-local, broadcast, multicast, documentation, CGNAT, benchmarking, IETF assignments and reserved space. |
+| `v6_iff` | A v6 address is refused exactly where it lies in a special-purpose v6 block (`::`, `::1`, multicast, unique-local, link-local, site-local, local-use NAT64, documentation), or carries a refused v4 address in one of six forms: v4-mapped, v4-translated, NAT64, v4-compatible, 6to4 and Teredo. |
+| `every_spelling_refused` | So no spelling of a refused v4 address is fetched. |
+| `translated_and_site_local_passed` | Why the last two were added: `::ffff:0:127.0.0.1` and `fec0::1` lie in refused space, and the guard let both through. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -165,8 +177,8 @@ tested by `time::lean_tests`.
   faults, 4 000 feeds a socket garbles, 20 000 edge plans, including edge values, mangled keys
   and noise, 1 800 rows under 300 random predicates, each run with and without `NOT`, and
   20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
-  whose content lines read like headers, and 20 000 each of dates, day numbers
-  and instants (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  whose content lines read like headers, 20 000 each of dates, day numbers
+  and instants, and 20 000 each of v4 and v6 addresses (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -191,6 +203,12 @@ tested by `time::lean_tests`.
   model proves the fields, not the text; the test reads the text back into
   fields for years 0 through 9999, which `{year:04}` writes and `civil_date`
   reads, and checks that `rfc3339_to_epoch_ms` reads it back.
+- **That std's address predicates are the ranges they document.**
+  `classify_v4` calls `is_private`, `is_link_local` and the rest; the model
+  spells each as the octet test std documents, and reads a mask test such as
+  `s & 0xffc0 == 0xfe80` as the prefix it selects. The test draws addresses
+  from each block, at its edges and just outside it, and in each of the six
+  forms.
 - **That a `robots.txt` path is ASCII.** The model compares characters, the
   code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
   path reaches the fetcher percent-encoded.

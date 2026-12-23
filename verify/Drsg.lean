@@ -11,4 +11,5 @@ import Drsg.Truth
 import Drsg.Robots
 import Drsg.Hunks
 import Drsg.Calendar
+import Drsg.Guard
 import Drsg.Audit

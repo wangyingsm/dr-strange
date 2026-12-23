@@ -251,6 +251,11 @@ def answer (line : String) : String :=
   | ["instant", ms] =>
     let ((y, m, d), h, mi, s) := Calendar.fields ms.toInt!
     s!"{y} {m} {d} {h} {mi} {s}"
+  | ["ip4", a, b, c, d] =>
+    (Guard.classifyV4 a.toNat! b.toNat! c.toNat! d.toNat!).getD "ok"
+  | ["ip6", s0, s1, s2, s3, s4, s5, s6, s7] =>
+    (Guard.classify6 ⟨s0.toNat!, s1.toNat!, s2.toNat!, s3.toNat!, s4.toNat!, s5.toNat!, s6.toNat!,
+      s7.toNat!⟩).getD "ok"
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

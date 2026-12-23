@@ -337,6 +337,9 @@ impl Resolver for PublicOnly {
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use dr_strange_net::{NoProxy, ProxyUrl};
