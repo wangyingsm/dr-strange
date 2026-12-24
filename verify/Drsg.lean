@@ -18,4 +18,5 @@ import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
 import Drsg.Binding
+import Drsg.Canon
 import Drsg.Audit

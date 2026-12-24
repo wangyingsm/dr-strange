@@ -16,6 +16,7 @@ import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
 import Drsg.Binding
+import Drsg.Canon
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -318,3 +319,18 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Binding.first_id_decided' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Binding.first_id_decided
+
+/-- info: 'Drsg.Canon.message_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Canon.message_exact
+
+/-- info: 'Drsg.Canon.parts_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Canon.parts_exact
+
+/-- info: 'Drsg.Canon.conversation_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Canon.conversation_exact
+
+/-- info: 'Drsg.Canon.positions_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Canon.positions_iff
+
+/-- info: 'Drsg.Canon.tags_alone_collide' does not depend on any axioms -/
+#guard_msgs in #print axioms Canon.tags_alone_collide

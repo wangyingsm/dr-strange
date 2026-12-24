@@ -229,6 +229,23 @@ def runsText : Binding.St → List String → List String
       s!"{own}/{if others.isEmpty then "-" else ",".intercalate (others.map toString)}" :: runsText s ws
     | _ => runsText (Binding.step s .unbind) ws
 
+/-- A block of a `key` request: its letter, then its fields as hex. -/
+def canonBlock (w : String) : Option Canon.Block :=
+  let bytes := fun (w : String) => (unhex w).getD []
+  let rec pairs : List String → List (List Nat × List Nat)
+    | k :: v :: rest => (bytes k, bytes v) :: pairs rest
+    | _ => []
+  match w.splitOn ":" with
+  | ["t", t] => some (.text (bytes t))
+  | ["u", c, n, i] => some (.use (bytes c) (bytes n) (bytes i))
+  | "r" :: c :: e :: t :: ms => some (.result (bytes c) (e == "1") (bytes t) (pairs ms))
+  | ["p", k, v] => some (.part (bytes k) (bytes v))
+  | _ => none
+
+/-- The role a `key` request names. -/
+def canonRole : String → Canon.Role
+  | "system" => .system | "user" => .user | "assistant" => .assistant | _ => .tool
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -340,6 +357,10 @@ def answer (line : String) : String :=
     let text := fun w => ((String.fromUTF8? (ByteArray.mk ((bytes w).map (·.toUInt8)).toArray)).getD "").toList
     verdict (Tools.names (text s) (text t) (text n))
   | "runs" :: ws => " ".intercalate (runsText {} ws)
+  | "key" :: p :: r :: bs =>
+    hex (Canon.childInput (bytes p) ⟨canonRole r, bs.filterMap canonBlock⟩)
+  | "keyof" :: ps => hex (Canon.ofInput (ps.map bytes))
+  | "positions" :: ids => fields (Canon.positions [] ids)
   | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
