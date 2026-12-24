@@ -91,6 +91,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   allocation of 35 TB. An index the stream's own length cannot reach is now
   refused as a broken stream. A line ended by a bare carriage return, which
   server-sent events allow, also ran into the next line and lost both.
+- **A tool result is recorded however its MCP server ends its lines.** The
+  replay proxy missed the result in an event stream whose lines end in a bare
+  carriage return: the client got its answer, the run kept none, and nothing
+  said so. It now reads the stream as it reads a model's.
 - **The URL fetcher refuses two more inward addresses.** Site-local
   `fec0::/10`, deprecated but still routed as local by older stacks, was
   fetched, and so was an IPv4 address in the v4-translated form
