@@ -3476,6 +3476,9 @@ impl<'db> HybridBuilder<'db> {
     }
 }
 
+#[cfg(test)]
+mod lean_tests;
+
 /// Time-travel / AS OF (ROADMAP §4). Native-backend only — the LSM engine keeps
 /// prior versions keyed by commit sequence; these tests pin past snapshots and
 /// check reads see the historical state.

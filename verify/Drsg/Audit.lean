@@ -12,6 +12,7 @@ import Drsg.Calendar
 import Drsg.Guard
 import Drsg.Sum
 import Drsg.Compare
+import Drsg.Counters
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -257,3 +258,15 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Compare.rounded_alone_ties' does not depend on any axioms -/
 #guard_msgs in #print axioms Compare.rounded_alone_ties
+
+/-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counters.counters_are_scan
+
+/-- info: 'Drsg.Counters.scan_counts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counters.scan_counts
+
+/-- info: 'Drsg.Counters.never_clamped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counters.never_clamped
+
+/-- info: 'Drsg.Counters.named_twice_counted_twice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counters.named_twice_counted_twice

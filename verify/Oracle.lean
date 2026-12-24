@@ -173,6 +173,36 @@ def ordWord : Ordering → String
   | .eq => "eq"
   | .gt => "gt"
 
+/-- A mutation of a `history` request: `n:<labels>`, `e:<src>:<dst>:<type>`,
+`l:<node>:<labels>`, `t:<edge>:<type>`, `d:<node>`, `x:<edge>`. -/
+def mutation (w : String) : Option Counters.Op :=
+  let labels := fun (s : String) => (items s).map (·.toNat!)
+  match w.splitOn ":" with
+  | ["n", ls] => some (.node (labels ls))
+  | ["e", a, b, t] => some (.edge a.toNat! b.toNat! t.toNat!)
+  | ["l", n, ls] => some (.relabel n.toNat! (labels ls))
+  | ["t", e, t] => some (.retype e.toNat! t.toNat!)
+  | ["d", n] => some (.dropNode n.toNat!)
+  | ["x", e] => some (.dropEdge e.toNat!)
+  | _ => none
+
+/-- A row as the test writes it, its names all below 8. -/
+def rowText (r : Counters.Row) : String :=
+  let counts := fun (f : Nat → Nat) => match (List.range 8).filter (f · ≠ 0) with
+    | [] => "-"
+    | ks => ",".intercalate (ks.map fun k => s!"{k}={f k}")
+  s!"{r.nodes}/{r.edges}/{counts r.labels}/{counts r.types}"
+
+/-- The row after each transaction of a `history` request, `c` committing the
+mutations before it and `r` dropping them. -/
+def counterRun : Counters.Store × Counters.Row → List Counters.Op → List String → List String
+  | _, _, [] => []
+  | x, ops, w :: ws =>
+    if w == "c" || w == "r" then
+      let x := Counters.run x ⟨ops.reverse, w == "c"⟩
+      rowText x.2 :: counterRun x [] ws
+    else counterRun x ((mutation w).toList ++ ops) ws
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -279,6 +309,7 @@ def answer (line : String) : String :=
   | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
     | some o => ordWord o
     | none => "none"
+  | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

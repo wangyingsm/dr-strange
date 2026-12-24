@@ -191,6 +191,17 @@ which addresses the server may connect to when a client names a URL, tested by
 | `partial_exact` | So a filter compares exactly too, a NaN incomparable and `-0.0` equal to `0`. |
 | `rounded_alone_ties` | Why the tie is settled: `2⁵³ + 1` rounds to `2⁵³`, and a filter comparing the rounded integer alone called the two equal. |
 
+`Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
+transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
+against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `counters_are_scan` | After any transactions, committed or dropped, the stored row is what a scan of the plane would write: nodes, edges, each label and each edge type, through relabels, retypes and deletes that cascade to a node's edges, self-loops included. |
+| `scan_counts` | That scan counts the nodes that carry each label, once each even where a stored node repeats it, and the edges of each type. |
+| `never_clamped` | The clamp at zero never acts, so it hides no miscount. |
+| `named_twice_counted_twice` | Why labels are a set: counted as given, one node labelled `["A", "A"]` was two under `A`. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -203,7 +214,8 @@ which addresses the server may connect to when a client names a URL, tested by
   20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
   whose content lines read like headers, 20 000 each of dates, day numbers
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
-  sums and 20 000 integers against floats (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  sums, 20 000 integers against floats and 1 000 histories of a plane's counters
+  (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -247,6 +259,13 @@ which addresses the server may connect to when a client names a URL, tested by
   test does not rely on them: the oracle reads each float exactly from its bits
   and answers the exact comparison, and the test draws integers at the edges
   of `i64` against floats a few ulps either side of them.
+- **That a counter's map is its non-zero counts.** The counters model reads a
+  map as a function, an absent name as 0; the row drops a count that reaches
+  zero and a scan writes none, and the test compares the two maps whole. It
+  numbers without bound, where the code's counts are 64-bit; it takes a bulk
+  load as a run of single mutations; and it starts from a new plane, or one
+  whose row is already its scan, which `Database::init` makes of a row an
+  older version wrote with a label counted twice.
 - **That a `robots.txt` path is ASCII.** The model compares characters, the
   code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
   path reaches the fetcher percent-encoded.
