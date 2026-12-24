@@ -1466,6 +1466,9 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

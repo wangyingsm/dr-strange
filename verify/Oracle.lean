@@ -216,6 +216,19 @@ def sseText (bs : List Nat) : String :=
     | es => " ".intercalate (es.map fun e =>
       s!"{(e.name.map fun n => "n" ++ hexText n).getD "-"}:{hexText e.data}")
 
+/-- The answer to each `q` of a `runs` request: the run held, and the others served. -/
+def runsText : Binding.St → List String → List String
+  | _, [] => []
+  | s, w :: ws =>
+    let nums := fun (w : String) => (items w).map (·.toNat!)
+    match w.splitOn ":" with
+    | ["b", run, ids] => runsText (Binding.step s (.bind (nums ids) run.toNat!)) ws
+    | ["q", ids] =>
+      let others := (Binding.avoid s (nums ids)).mergeSort
+      let own := ((Binding.held s (nums ids)).map toString).getD "-"
+      s!"{own}/{if others.isEmpty then "-" else ",".intercalate (others.map toString)}" :: runsText s ws
+    | _ => runsText (Binding.step s .unbind) ws
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -326,6 +339,7 @@ def answer (line : String) : String :=
   | ["tool", s, t, n] =>
     let text := fun w => ((String.fromUTF8? (ByteArray.mk ((bytes w).map (·.toUInt8)).toArray)).getD "").toList
     verdict (Tools.names (text s) (text t) (text n))
+  | "runs" :: ws => " ".intercalate (runsText {} ws)
   | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"

@@ -15,6 +15,7 @@ import Drsg.Compare
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
+import Drsg.Binding
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -302,3 +303,18 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Tools.two_servers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Tools.two_servers
+
+/-- info: 'Drsg.Binding.bound_iff' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Binding.bound_iff
+
+/-- info: 'Drsg.Binding.held_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Binding.held_iff
+
+/-- info: 'Drsg.Binding.avoid_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Binding.avoid_iff
+
+/-- info: 'Drsg.Binding.order_does_not_matter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Binding.order_does_not_matter
+
+/-- info: 'Drsg.Binding.first_id_decided' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Binding.first_id_decided

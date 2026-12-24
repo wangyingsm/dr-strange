@@ -17,4 +17,5 @@ import Drsg.Compare
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
+import Drsg.Binding
 import Drsg.Audit

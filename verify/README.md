@@ -226,6 +226,18 @@ result of a call an MCP server is asked, tested by `tools::lean_tests`.
 | `overlap_was_missed` | Why every position is tried: over occurrences that do not overlap, `a_a` is missed in `xa_a_a_read`. |
 | `two_servers` | What a name does not settle: with servers `my-fs` and `fs`, `mcp__my-fs__read` is either's. |
 
+`Drsg/Binding.lean`: which recorded run a call belongs to when several agents
+replay a group at once, `bind`, `binding` and `unbind` of `Relay` in
+`crates/dr-strange-web/src/replay.rs`, tested by `replay::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `bound_iff` | After any answers served since the plane was last unbound, a tool-call id is bound to a run exactly when that run issued it and no other did. |
+| `held_iff` | A call is held to a run exactly when it carries an id only that run issued, and none that only another did. |
+| `avoid_iff` | The runs it is kept out of are the ones served, but the one it is held to. |
+| `order_does_not_matter` | So the order answers were served in, the order ids are read in, and repeats of either never change the run. |
+| `first_id_decided` | Why two runs hold nothing: by the first bound id read, one call was held to either run, as a hash set happened to order it. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -239,7 +251,8 @@ result of a call an MCP server is asked, tested by `tools::lean_tests`.
   whose content lines read like headers, 20 000 each of dates, day numbers
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
   sums, 20 000 integers against floats, 1 000 histories of a plane's counters,
-  20 000 event streams and 20 000 tool names (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  20 000 event streams, 20 000 tool names and 5 000 group replays
+  (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls

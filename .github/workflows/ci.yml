@@ -170,7 +170,7 @@ jobs:
         run: |
           cargo test -p dr-strange-core --test lean_keys
           cargo test -p dr-strange-core --lib lean_tests
-          cargo test -p dr-strange-web --lib with_the_lean_model
+          cargo test -p dr-strange-web --features replay --lib with_the_lean_model
           cargo test -p dr-strange-llm --lib with_the_lean_model
           cargo test -p dr-strange-parser --test lean_truth
           cargo test -p dr-strange-mcp --lib with_the_lean_model
