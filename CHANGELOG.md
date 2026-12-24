@@ -83,7 +83,8 @@ All notable changes to Dr Strange are documented here. The format is based on
 - **A label named twice is one label.** A node created or relabelled with
   `["A", "A"]` kept both, and `describe_plane` and the plane's counters counted
   it twice under `A`. Labels are now stored once each, in first-seen order, and
-  a node written before this is counted once per label.
+  a node written before this is counted once per label. A database an older
+  version wrote is recounted once, the first time it is opened for writing.
 - **A streamed answer cannot ask the replay proxy for terabytes.** A part's
   `index` in an Anthropic or OpenAI stream sized the list it was filed in, so
   one chunk naming `"index": 1099511627776` aborted the process on an

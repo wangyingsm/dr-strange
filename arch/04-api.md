@@ -22,7 +22,9 @@ let paper = db.create_plane("paper-2406.01234", props! {
 
 Opening is not a write. `Database::open` (and `open_read_only`) commits
 only what a read shows to be missing — the initial meta of a fresh database,
-a format migration, a counters row for a plane that predates them — and
+a format migration, a counters row for a plane that predates them, one
+recount of rows that counted a repeated label twice (left to the master on
+a replica) — and
 otherwise leaves the commit sequence exactly where the last writer put it.
 A replica (`serve --follow`) depends on this: its sequence is the master's,
 landed by `apply_replicated`, and a bootstrap commit per open would run it

@@ -149,6 +149,15 @@ impl Engine {
         }
     }
 
+    /// Whether this is a replica's engine, which only its master writes.
+    fn is_read_only(&self) -> bool {
+        match self {
+            #[cfg(feature = "native-backend")]
+            Engine::Native(e) => e.is_read_only(),
+            _ => false,
+        }
+    }
+
     /// Like [`with_write`](Self::with_write), but bypasses `read_only`
     /// (native-only, via `begin_write_unchecked`). Used only by
     /// [`Database::init`]'s one-time-per-open plane/counters bootstrap,
@@ -805,14 +814,17 @@ impl Database {
         // sidecar to match anyway → `None`.
         let prior_seq = engine.with_read(|txn| graph::read_commit_seq(txn)).ok();
         // Open is idempotent: a database that is already initialised, at the
-        // current format, with a counters row per plane, is opened without a
+        // current format, with a sound counters row per plane, is opened without a
         // single write, so its commit sequence is exactly what the last
         // writer left. That matters for a replica (`serve --follow`): its
         // sequence is the master's, landed by `apply_replicated`, and a local
         // bootstrap commit per open would run it ahead of the master's, so
         // that the next replicated batch moves it backwards. Only what a
         // read shows to be missing is written, in one commit.
-        let needs_bootstrap = engine.with_read(|txn| Self::needs_bootstrap(txn))?;
+        // The recount of rows an older version wrote is left to the master for
+        // the same reason: its commit reaches the replica as a batch.
+        let recount = !engine.is_read_only() && engine.with_read(|txn| Self::needs_recount(txn))?;
+        let needs_bootstrap = recount || engine.with_read(|txn| Self::needs_bootstrap(txn))?;
         if needs_bootstrap {
             engine.with_write_bootstrap(|txn| {
                 graph::init(txn)?;
@@ -821,10 +833,17 @@ impl Database {
                 // every later dashboard read is a point lookup (arch/03 §5).
                 for (plane, _name) in graph::list_planes(txn)? {
                     let key = crate::storage::keys::counters_key(plane);
-                    if txn.get(TableId::Meta, &key)?.is_none() {
+                    if recount || txn.get(TableId::Meta, &key)?.is_none() {
                         let counted = catalog::count(txn, plane)?;
                         txn.put(TableId::Meta, &key, &counted.encode())?;
                     }
+                }
+                if recount {
+                    txn.put(
+                        TableId::Meta,
+                        crate::storage::keys::META_COUNTERS_DISTINCT,
+                        &[1],
+                    )?;
                 }
                 Ok(())
             })?;
@@ -1138,6 +1157,16 @@ impl Database {
             }
         }
         Ok(false)
+    }
+
+    /// Whether the counters rows may count a label named twice as two, as
+    /// versions before [`META_COUNTERS_DISTINCT`] did: a node leaving such a
+    /// row would take out one and leave one behind.
+    ///
+    /// [`META_COUNTERS_DISTINCT`]: crate::storage::keys::META_COUNTERS_DISTINCT
+    fn needs_recount(txn: &dyn ReadTransaction) -> Result<bool> {
+        let marker = crate::storage::keys::META_COUNTERS_DISTINCT;
+        Ok(txn.get(TableId::Meta, marker)?.is_none())
     }
 
     /// Whether a vector-index event failed to apply after its commit was
@@ -4293,6 +4322,84 @@ mod maintenance_tests {
             w.commit().unwrap();
         }
         assert_eq!(db.last_maintenance_error(), None);
+    }
+}
+
+/// A database written while a label named twice counted as two.
+#[cfg(all(test, feature = "native-backend"))]
+mod recount_tests {
+    use super::*;
+    use crate::storage::{codec, keys};
+
+    /// Leaves at `path` what version 3.3.1 left after creating one node
+    /// labelled `["A", "A"]`: the repeat in its record, 2 in the row, no mark.
+    fn written_before(path: &Path) -> NodeId {
+        let db = Database::open(path).unwrap();
+        let id = {
+            let mut w = db.plane("startup").unwrap().write().unwrap();
+            let id = w.create_node(&["A"], Properties::new()).unwrap();
+            w.commit().unwrap();
+            id
+        };
+        db.engine
+            .with_write(|txn| {
+                let a = graph::intern_label(txn, "A")?;
+                let record = codec::encode_node_record(None, &[a, a], &Properties::new());
+                let node = keys::node_key(PlaneId::STARTUP, id);
+                txn.put(TableId::Nodes, &node, &record)?;
+                let mut row = catalog::count(txn, PlaneId::STARTUP)?;
+                row.labels.insert("A".into(), 2);
+                let key = keys::counters_key(PlaneId::STARTUP);
+                txn.put(TableId::Meta, &key, &row.encode())?;
+                txn.delete(TableId::Meta, keys::META_COUNTERS_DISTINCT)
+            })
+            .unwrap();
+        id
+    }
+
+    /// How many nodes the stored row counts under `A`.
+    fn counted(db: &Database) -> Option<u64> {
+        let row = db.plane("startup").unwrap().counters().unwrap();
+        row.labels.get("A").copied()
+    }
+
+    #[test]
+    fn an_older_databases_labels_are_recounted_once_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let id = written_before(&path);
+
+        let db = Database::open(&path).unwrap();
+        assert_eq!(counted(&db), Some(1));
+        let seq = db.commit_seq().unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.commit_seq().unwrap(), seq, "the recount runs once");
+
+        let mut w = db.plane("startup").unwrap().write().unwrap();
+        w.delete_node(id).unwrap();
+        w.commit().unwrap();
+        assert_eq!(counted(&db), None, "no count outlives its node");
+    }
+
+    #[test]
+    fn a_replica_leaves_the_recount_to_its_master() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        written_before(&path);
+        let seq = Database::open_read_only(&path)
+            .unwrap()
+            .commit_seq()
+            .unwrap();
+        let db = Database::open_read_only(&path).unwrap();
+        assert_eq!(db.commit_seq().unwrap(), seq);
+        assert_eq!(
+            counted(&db),
+            Some(2),
+            "a replica writes no commit of its own"
+        );
+        drop(db);
+        assert_eq!(counted(&Database::open(&path).unwrap()), Some(1));
     }
 }
 
