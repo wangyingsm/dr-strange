@@ -38,14 +38,22 @@ const BLOCKS6: [(u128, u32); 8] = [
 /// Random bits below `bits` bits wide.
 fn low(rng: &mut Rng, bits: u32) -> u128 {
     let r = (u128::from(rng.bits()) << 64) | u128::from(rng.bits());
-    if bits >= 128 { r } else { r & ((1 << bits) - 1) }
+    if bits >= 128 {
+        r
+    } else {
+        r & ((1 << bits) - 1)
+    }
 }
 
 /// An address in, at the edge of, or just outside a block, or anywhere.
 fn near(rng: &mut Rng, base: u128, len: u32, width: u32) -> u128 {
     let host = width - len;
     let size = if host >= 128 { 0 } else { 1u128 << host };
-    let max = if width == 128 { u128::MAX } else { (1 << width) - 1 };
+    let max = if width == 128 {
+        u128::MAX
+    } else {
+        (1 << width) - 1
+    };
     match rng.below(4) {
         0 => base | low(rng, host),
         1 => base.wrapping_sub(1) & max,

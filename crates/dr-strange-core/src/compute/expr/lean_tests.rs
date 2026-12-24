@@ -102,7 +102,10 @@ fn an_int_against_a_float_agrees_with_the_lean_model() {
         assert_eq!(total_cmp(&f, &i), total.reverse());
         let partial = cmp_int_float_partial(x, y);
         assert_eq!(partial_cmp(&i, &f), partial);
-        assert_eq!(partial_cmp(&f, &i), partial.map(std::cmp::Ordering::reverse));
+        assert_eq!(
+            partial_cmp(&f, &i),
+            partial.map(std::cmp::Ordering::reverse)
+        );
         let bits = y.to_bits();
         requests.push(format!("cmpif {x} {bits}"));
         rust.push(word(total));
