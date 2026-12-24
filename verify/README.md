@@ -214,6 +214,18 @@ tested by `sse::lean_tests`.
 | `events_written` | The events read are exactly the blocks written, in order: each block's `data:` lines joined, under its last `event:`, comments and other fields passed over, a block without data dropped, and a last block kept though nothing closed it. |
 | `bare_cr_ran_together` | Why a bare CR ends a line: read as `str::lines` does, two events became one, its data running on over the other's `data:`. |
 
+`Drsg/Tools.lean`: which tool a name means, `names_tool` in
+`crates/dr-strange-replay/src/tools.rs`, by which a replay finds the recorded
+result of a call an MCP server is asked, tested by `tools::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `names_iff` | A name is a call's exactly when it is the tool's own name, or ends in the tool with the server before it as a whole segment: a separator, or the name's start, before the server, and a separator after it and before the tool. |
+| `agents_forms` | So the forms agents write are matched, for any server and tool: `read`, `mcp__fs__read`, `fs_read`, `fs.read`. |
+| `anywhere_took_a_part` | Why a whole segment: a server looked for anywhere made `offsite_read` the `read` of `fs`. |
+| `overlap_was_missed` | Why every position is tried: over occurrences that do not overlap, `a_a` is missed in `xa_a_a_read`. |
+| `two_servers` | What a name does not settle: with servers `my-fs` and `fs`, `mcp__my-fs__read` is either's. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -226,8 +238,8 @@ tested by `sse::lean_tests`.
   20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
   whose content lines read like headers, 20 000 each of dates, day numbers
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
-  sums, 20 000 integers against floats, 1 000 histories of a plane's counters and
-  20 000 event streams (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  sums, 20 000 integers against floats, 1 000 histories of a plane's counters,
+  20 000 event streams and 20 000 tool names (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls

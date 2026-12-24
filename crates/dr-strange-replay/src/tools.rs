@@ -456,6 +456,9 @@ fn open<'a>(db: &'a Database, plane: &RunsPlane) -> Result<Option<PlaneHandle<'a
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::canon::CallIds;

@@ -323,6 +323,9 @@ def answer (line : String) : String :=
     | some o => ordWord o
     | none => "none"
   | ["sse", s] => sseText (bytes s)
+  | ["tool", s, t, n] =>
+    let text := fun w => ((String.fromUTF8? (ByteArray.mk ((bytes w).map (·.toUInt8)).toArray)).getD "").toList
+    verdict (Tools.names (text s) (text t) (text n))
   | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"

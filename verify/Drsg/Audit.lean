@@ -14,6 +14,7 @@ import Drsg.Sum
 import Drsg.Compare
 import Drsg.Counters
 import Drsg.Sse
+import Drsg.Tools
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -286,3 +287,18 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Sse.bare_cr_ran_together' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Sse.bare_cr_ran_together
+
+/-- info: 'Drsg.Tools.names_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.names_iff
+
+/-- info: 'Drsg.Tools.agents_forms' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.agents_forms
+
+/-- info: 'Drsg.Tools.anywhere_took_a_part' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.anywhere_took_a_part
+
+/-- info: 'Drsg.Tools.overlap_was_missed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.overlap_was_missed
+
+/-- info: 'Drsg.Tools.two_servers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.two_servers
