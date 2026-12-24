@@ -488,7 +488,7 @@ fn calibrate(rule: &JudgeRule, pairs: &[(bool, bool)], flips: (usize, usize)) ->
         runs,
         agreed,
         kappa,
-        flip_rate: (flips.1 > 0).then(|| flips.0 as f64 / flips.1 as f64),
+        flip_rate: (flips.1 > 0).then_some(flips.0 as f64 / flips.1 as f64),
         calibrated: runs >= rule.min_runs && kappa.is_some_and(|k| k >= rule.min_kappa.0),
     }
 }
@@ -503,7 +503,7 @@ fn kappa(pairs: &[(bool, bool)]) -> Option<f64> {
     let a = pairs.iter().filter(|(a, _)| *a).count() as f64 / n;
     let b = pairs.iter().filter(|(_, b)| *b).count() as f64 / n;
     let chance = a * b + (1.0 - a) * (1.0 - b);
-    (chance < 1.0).then(|| (observed - chance) / (1.0 - chance))
+    (chance < 1.0).then_some((observed - chance) / (1.0 - chance))
 }
 
 /// The samples cached on a node, as `{judge: {key: [pass, …]}}`.

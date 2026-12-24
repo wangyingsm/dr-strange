@@ -29,7 +29,7 @@ pub struct Tally {
 impl Tally {
     /// The share that passed; `None` with no runs.
     pub fn rate(self) -> Option<f64> {
-        (self.runs > 0).then(|| self.passed as f64 / self.runs as f64)
+        (self.runs > 0).then_some(self.passed as f64 / self.runs as f64)
     }
 }
 

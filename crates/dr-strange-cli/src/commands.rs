@@ -5690,6 +5690,148 @@ pub fn restore(db: &Database, in_path: &Path, out: &mut dyn Write) -> Result<()>
     Ok(())
 }
 
+/// How much a command says about the files it read (issue #36).
+///
+/// A newtype rather than a bare `u8` so the levels are named once here instead
+/// of as `>= 2` at every call site.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Verbosity(u8);
+
+impl Verbosity {
+    /// From clap's repeat count.
+    pub fn new(count: u8) -> Self {
+        Self(count)
+    }
+
+    // The three levels are read only by `report_files`, which only a build
+    // that can digest has.
+    /// `-v`: how many files were read, of how many.
+    #[cfg(feature = "digest")]
+    fn counts(self) -> bool {
+        self.0 >= 1
+    }
+
+    /// `-vv`: which files an ignore rule withheld, and which rule.
+    #[cfg(feature = "digest")]
+    fn withheld(self) -> bool {
+        self.0 >= 2
+    }
+
+    /// `-vvv`: every file, and what read it.
+    #[cfg(feature = "digest")]
+    fn every_file(self) -> bool {
+        self.0 >= 3
+    }
+}
+
+/// What the walk read, for the server's log.
+///
+/// The daemon's counterpart to `report_files`: same numbers, same warning, but
+/// as events rather than lines on a stdout nobody is reading. A walk that fails
+/// here is not worth failing the rebuild for — the rebuild itself walks, and
+/// will report the real error.
+#[cfg(feature = "digest")]
+fn trace_walk(host: &dr_strange_llm::LocalFiles, dir: &Path) {
+    let report = match host.report() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::debug!(error = format!("{e:#}"), "could not account for the walk");
+            return;
+        }
+    };
+    let (read, total) = (report.admitted.len(), report.total);
+    tracing::info!(dir = %dir.display(), read, total, "walked the tree");
+    if report.skipped_share() >= OVER_EXCLUDED && !report.skipped.is_empty() {
+        let named = report
+            .culprits()
+            .iter()
+            .map(|(f, n)| format!("{} ({n})", f.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::warn!(
+            withheld = report.skipped.len(),
+            total,
+            by = %named,
+            "most of the tree was withheld by ignore rules — `--ignore-files` chooses which apply"
+        );
+    }
+}
+
+/// The share of a tree that has to be withheld before it is said unasked.
+///
+/// Half. A repository that declares away most of itself is either doing
+/// something deliberate — a vendored monorepo subtree — or has the bug this
+/// threshold exists to catch, and both are worth one line.
+#[cfg(feature = "digest")]
+const OVER_EXCLUDED: f64 = 0.5;
+
+/// Say what the walk read, at the level asked for, and warn when a tree is
+/// mostly withheld whether or not anything was asked.
+///
+/// The warning is not gated on verbosity: nine nodes where six thousand were
+/// expected is exactly the case where nobody thought to pass a flag.
+#[cfg(feature = "digest")]
+fn report_files(
+    report: &dr_strange_llm::WalkReport,
+    plugins: Option<&dr_strange_llm::Plugins>,
+    handler: Option<&str>,
+    v: Verbosity,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let read = report.admitted.len();
+    let total = report.total;
+    let pct = |n: usize| {
+        if total == 0 {
+            100.0
+        } else {
+            n as f64 * 100.0 / total as f64
+        }
+    };
+
+    if v.counts() {
+        writeln!(out, "read {read} of {total} files ({:.1}%)", pct(read))?;
+    }
+
+    if v.every_file() {
+        for path in &report.admitted {
+            let name = path.display().to_string();
+            match plugins {
+                Some(p) => {
+                    let by = dr_strange_llm::owner_of(p, &name, handler)
+                        .unwrap_or_else(|| "document reader".to_string());
+                    writeln!(out, "  read     {name}  [{by}]")?;
+                }
+                // `init` has loaded no plugins yet, and loading them to name a
+                // handler would cost more than the name is worth.
+                None => writeln!(out, "  read     {name}")?,
+            }
+        }
+    }
+    if v.withheld() {
+        for s in &report.skipped {
+            writeln!(out, "  withheld {}  {}", s.path.display(), s.reason)?;
+        }
+    }
+
+    // Named files, not just a count: the one thing the operator needs is which
+    // file to go and edit.
+    if report.skipped_share() >= OVER_EXCLUDED && !report.skipped.is_empty() {
+        let culprits = report.culprits();
+        let named = culprits
+            .iter()
+            .map(|(f, n)| format!("{} ({n})", f.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(
+            out,
+            "warning: {} of {total} files were withheld by ignore rules — {named}. \
+             If that is not what you meant, `--ignore-files` chooses which of them apply.",
+            report.skipped.len()
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8754,146 +8896,4 @@ mod tests {
         let wide = "字".repeat(20);
         assert_eq!(redacted(&wide), "字字字字…字字字字 <20 characters>");
     }
-}
-
-/// How much a command says about the files it read (issue #36).
-///
-/// A newtype rather than a bare `u8` so the levels are named once here instead
-/// of as `>= 2` at every call site.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Verbosity(u8);
-
-impl Verbosity {
-    /// From clap's repeat count.
-    pub fn new(count: u8) -> Self {
-        Self(count)
-    }
-
-    // The three levels are read only by `report_files`, which only a build
-    // that can digest has.
-    /// `-v`: how many files were read, of how many.
-    #[cfg(feature = "digest")]
-    fn counts(self) -> bool {
-        self.0 >= 1
-    }
-
-    /// `-vv`: which files an ignore rule withheld, and which rule.
-    #[cfg(feature = "digest")]
-    fn withheld(self) -> bool {
-        self.0 >= 2
-    }
-
-    /// `-vvv`: every file, and what read it.
-    #[cfg(feature = "digest")]
-    fn every_file(self) -> bool {
-        self.0 >= 3
-    }
-}
-
-/// What the walk read, for the server's log.
-///
-/// The daemon's counterpart to `report_files`: same numbers, same warning, but
-/// as events rather than lines on a stdout nobody is reading. A walk that fails
-/// here is not worth failing the rebuild for — the rebuild itself walks, and
-/// will report the real error.
-#[cfg(feature = "digest")]
-fn trace_walk(host: &dr_strange_llm::LocalFiles, dir: &Path) {
-    let report = match host.report() {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::debug!(error = format!("{e:#}"), "could not account for the walk");
-            return;
-        }
-    };
-    let (read, total) = (report.admitted.len(), report.total);
-    tracing::info!(dir = %dir.display(), read, total, "walked the tree");
-    if report.skipped_share() >= OVER_EXCLUDED && !report.skipped.is_empty() {
-        let named = report
-            .culprits()
-            .iter()
-            .map(|(f, n)| format!("{} ({n})", f.display()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        tracing::warn!(
-            withheld = report.skipped.len(),
-            total,
-            by = %named,
-            "most of the tree was withheld by ignore rules — `--ignore-files` chooses which apply"
-        );
-    }
-}
-
-/// The share of a tree that has to be withheld before it is said unasked.
-///
-/// Half. A repository that declares away most of itself is either doing
-/// something deliberate — a vendored monorepo subtree — or has the bug this
-/// threshold exists to catch, and both are worth one line.
-#[cfg(feature = "digest")]
-const OVER_EXCLUDED: f64 = 0.5;
-
-/// Say what the walk read, at the level asked for, and warn when a tree is
-/// mostly withheld whether or not anything was asked.
-///
-/// The warning is not gated on verbosity: nine nodes where six thousand were
-/// expected is exactly the case where nobody thought to pass a flag.
-#[cfg(feature = "digest")]
-fn report_files(
-    report: &dr_strange_llm::WalkReport,
-    plugins: Option<&dr_strange_llm::Plugins>,
-    handler: Option<&str>,
-    v: Verbosity,
-    out: &mut dyn Write,
-) -> Result<()> {
-    let read = report.admitted.len();
-    let total = report.total;
-    let pct = |n: usize| {
-        if total == 0 {
-            100.0
-        } else {
-            n as f64 * 100.0 / total as f64
-        }
-    };
-
-    if v.counts() {
-        writeln!(out, "read {read} of {total} files ({:.1}%)", pct(read))?;
-    }
-
-    if v.every_file() {
-        for path in &report.admitted {
-            let name = path.display().to_string();
-            match plugins {
-                Some(p) => {
-                    let by = dr_strange_llm::owner_of(p, &name, handler)
-                        .unwrap_or_else(|| "document reader".to_string());
-                    writeln!(out, "  read     {name}  [{by}]")?;
-                }
-                // `init` has loaded no plugins yet, and loading them to name a
-                // handler would cost more than the name is worth.
-                None => writeln!(out, "  read     {name}")?,
-            }
-        }
-    }
-    if v.withheld() {
-        for s in &report.skipped {
-            writeln!(out, "  withheld {}  {}", s.path.display(), s.reason)?;
-        }
-    }
-
-    // Named files, not just a count: the one thing the operator needs is which
-    // file to go and edit.
-    if report.skipped_share() >= OVER_EXCLUDED && !report.skipped.is_empty() {
-        let culprits = report.culprits();
-        let named = culprits
-            .iter()
-            .map(|(f, n)| format!("{} ({n})", f.display()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        writeln!(
-            out,
-            "warning: {} of {total} files were withheld by ignore rules — {named}. \
-             If that is not what you meant, `--ignore-files` chooses which of them apply.",
-            report.skipped.len()
-        )?;
-    }
-    Ok(())
 }
