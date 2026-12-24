@@ -246,6 +246,40 @@ def canonBlock (w : String) : Option Canon.Block :=
 def canonRole : String → Canon.Role
   | "system" => .system | "user" => .user | "assistant" => .assistant | _ => .tool
 
+/-- The text a hex word spells in UTF-8. -/
+def charsOf (w : String) : List Char :=
+  ((String.fromUTF8? (ByteArray.mk (((unhex w).getD []).map (·.toUInt8)).toArray)).getD "").toList
+
+mutual
+
+/-- A value of a `json` request, and the words after it: `z`, `y` and `n` for
+null, true and false, `#` a number, `s` a string, `[` items `]`, and `{` pairs
+`}`, each a key and a value. -/
+partial def jsonValue : List String → Json.Value × List String
+  | "z" :: ws => (.null, ws)
+  | "y" :: ws => (.bool true, ws)
+  | "n" :: ws => (.bool false, ws)
+  | "#" :: t :: ws => (.num (charsOf t), ws)
+  | "s" :: t :: ws => (.str (charsOf t), ws)
+  | "[" :: ws => let (xs, ws) := jsonItems ws; (.arr xs, ws)
+  | "{" :: ws => let (ps, ws) := jsonPairs ws; (.obj ps, ws)
+  | ws => (.null, ws.drop 1)
+
+/-- The items up to the `]`. -/
+partial def jsonItems : List String → List Json.Value × List String
+  | [] => ([], [])
+  | "]" :: ws => ([], ws)
+  | ws => let (x, ws) := jsonValue ws; let (xs, ws) := jsonItems ws; (x :: xs, ws)
+
+/-- The pairs up to the `}`. -/
+partial def jsonPairs : List String → List (List Char × Json.Value) × List String
+  | [] => ([], [])
+  | "}" :: ws => ([], ws)
+  | k :: ws =>
+    let (x, ws) := jsonValue ws; let (ps, ws) := jsonPairs ws; ((charsOf k, x) :: ps, ws)
+
+end
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -361,6 +395,7 @@ def answer (line : String) : String :=
     hex (Canon.childInput (bytes p) ⟨canonRole r, bs.filterMap canonBlock⟩)
   | "keyof" :: ps => hex (Canon.ofInput (ps.map bytes))
   | "positions" :: ids => fields (Canon.positions [] ids)
+  | "json" :: ws => hexText (Json.sortedJson (jsonValue ws).1)
   | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"

@@ -1,7 +1,7 @@
 //! Replay keys against the Lean model of what they hash
 //! (`verify/Drsg/Canon.lean`): the model writes the bytes of a random message,
 //! and the key must be their digest; and call ids are numbered as it numbers
-//! them.
+//! them. Sorted JSON against its own model (`verify/Drsg/Json.lean`).
 
 use super::*;
 use dr_strange_lean::{Rng, agree, ask, cases, hex};
@@ -140,6 +140,95 @@ fn call_ids_with_the_lean_model() {
         }
         requests.push(request);
         rust.push(numbers.join(" "));
+    }
+    agree(&requests, &rust);
+}
+
+/// Random text among the characters JSON escapes and those around them.
+fn string(rng: &mut Rng) -> String {
+    (0..rng.below(5))
+        .map(|_| match rng.below(4) {
+            0 => char::from(rng.below(0x22) as u8),
+            1 => ['"', '\\', '/', '\u{7f}', ',', ':', '}', ']'][rng.below(8) as usize],
+            2 => ['é', '\u{2028}', '\u{ffff}', '😀'][rng.below(4) as usize],
+            _ => ['a', 'b'][rng.below(2) as usize],
+        })
+        .collect()
+}
+
+/// A random number of each kind JSON holds.
+fn number(rng: &mut Rng) -> Value {
+    match rng.below(4) {
+        0 => json!(rng.bits()),
+        1 => json!(rng.bits() as i64),
+        2 => json!(rng.below(3) as f64 - 1.0),
+        _ => json!(Some(f64::from_bits(rng.bits())).filter(|f| f.is_finite())),
+    }
+}
+
+/// A random value, its words added to `request` with each object's pairs in
+/// the order they were made.
+fn value(rng: &mut Rng, depth: u64, request: &mut String) -> Value {
+    let h = |s: &str| hex(s.as_bytes());
+    match rng.below(if depth == 0 { 4 } else { 7 }) {
+        0 => {
+            request.push_str(" z");
+            Value::Null
+        }
+        1 => {
+            let b = rng.below(2) == 1;
+            request.push_str(if b { " y" } else { " n" });
+            Value::Bool(b)
+        }
+        2 => {
+            let n = number(rng);
+            if n.is_null() {
+                request.push_str(" z");
+            } else {
+                request.push_str(&format!(" # {}", h(&n.to_string())));
+            }
+            n
+        }
+        3 => {
+            let s = string(rng);
+            request.push_str(&format!(" s {}", h(&s)));
+            Value::String(s)
+        }
+        4 => {
+            request.push_str(" [");
+            let items = (0..rng.below(4))
+                .map(|_| value(rng, depth - 1, request))
+                .collect();
+            request.push_str(" ]");
+            Value::Array(items)
+        }
+        _ => {
+            request.push_str(" {");
+            let mut map = serde_json::Map::new();
+            for _ in 0..rng.below(6) {
+                let key = string(rng);
+                if map.contains_key(&key) {
+                    continue;
+                }
+                request.push_str(&format!(" {}", h(&key)));
+                let held = value(rng, depth - 1, request);
+                map.insert(key, held);
+            }
+            request.push_str(" }");
+            Value::Object(map)
+        }
+    }
+}
+
+#[test]
+fn sorted_json_with_the_lean_model() {
+    let mut rng = Rng::seeded(0x6a73_6f6e);
+    let (mut requests, mut rust) = (Vec::new(), Vec::new());
+    for _ in 0..cases(20_000) {
+        let mut request = String::from("json");
+        let value = value(&mut rng, 3, &mut request);
+        requests.push(request);
+        rust.push(hex(sorted_json(&value).as_bytes()));
     }
     agree(&requests, &rust);
 }
