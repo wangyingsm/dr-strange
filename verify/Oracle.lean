@@ -203,6 +203,19 @@ def counterRun : Counters.Store × Counters.Row → List Counters.Op → List St
       rowText x.2 :: counterRun x [] ws
     else counterRun x ((mutation w).toList ++ ops) ws
 
+/-- A text as hex of its UTF-8. -/
+def hexText (cs : List Char) : String := hex ((String.ofList cs).toUTF8.toList.map (·.toNat))
+
+/-- The events of a stream given as UTF-8, `-` for none: each its name, `n` before
+it and `-` for none, and its data. -/
+def sseText (bs : List Nat) : String :=
+  match String.fromUTF8? (ByteArray.mk (bs.map (·.toUInt8)).toArray) with
+  | none => "err"
+  | some s => match Sse.events s.toList with
+    | [] => "-"
+    | es => " ".intercalate (es.map fun e =>
+      s!"{(e.name.map fun n => "n" ++ hexText n).getD "-"}:{hexText e.data}")
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -309,6 +322,7 @@ def answer (line : String) : String :=
   | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
     | some o => ordWord o
     | none => "none"
+  | ["sse", s] => sseText (bytes s)
   | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"

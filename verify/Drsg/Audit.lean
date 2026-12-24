@@ -13,6 +13,7 @@ import Drsg.Guard
 import Drsg.Sum
 import Drsg.Compare
 import Drsg.Counters
+import Drsg.Sse
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -270,3 +271,18 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Counters.named_twice_counted_twice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counters.named_twice_counted_twice
+
+/-- info: 'Drsg.Sse.lines_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.lines_written
+
+/-- info: 'Drsg.Sse.every_stream' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.every_stream
+
+/-- info: 'Drsg.Sse.endings_do_not_matter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.endings_do_not_matter
+
+/-- info: 'Drsg.Sse.events_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.events_written
+
+/-- info: 'Drsg.Sse.bare_cr_ran_together' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.bare_cr_ran_together

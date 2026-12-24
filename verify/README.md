@@ -202,6 +202,18 @@ against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
 | `never_clamped` | The clamp at zero never acts, so it hides no miscount. |
 | `named_twice_counted_twice` | Why labels are a set: counted as given, one node labelled `["A", "A"]` was two under `A`. |
 
+`Drsg/Sse.lean`: a streamed answer read as server-sent events, `lines` and
+`events` in `crates/dr-strange-replay/src/sse.rs`, before it is recorded,
+tested by `sse::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `lines_written` | The lines read are exactly the lines written, each ended by CRLF, LF or a bare CR, mixed as the server likes. |
+| `every_stream` | Every text is some lines written so: no stream falls outside the theorem. |
+| `endings_do_not_matter` | So the endings chosen never change the events. |
+| `events_written` | The events read are exactly the blocks written, in order: each block's `data:` lines joined, under its last `event:`, comments and other fields passed over, a block without data dropped, and a last block kept though nothing closed it. |
+| `bare_cr_ran_together` | Why a bare CR ends a line: read as `str::lines` does, two events became one, its data running on over the other's `data:`. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -214,8 +226,8 @@ against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
   20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
   whose content lines read like headers, 20 000 each of dates, day numbers
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
-  sums, 20 000 integers against floats and 1 000 histories of a plane's counters
-  (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  sums, 20 000 integers against floats, 1 000 histories of a plane's counters and
+  20 000 event streams (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -266,6 +278,11 @@ against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
   load as a run of single mutations; and it starts from a new plane, or one
   whose row is already its scan, which `Database::init` makes of a row an
   older version wrote with a label counted twice.
+- **That an event stream is UTF-8, and `trim` is Unicode's `White_Space`.** The
+  event model reads characters, where `assemble` first replaces what is not
+  UTF-8; it spells out the characters an event's name is trimmed of, and the
+  test sends some of them. It stops at the events: what each format assembles
+  from them is not modelled.
 - **That a `robots.txt` path is ASCII.** The model compares characters, the
   code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
   path reaches the fetcher percent-encoded.

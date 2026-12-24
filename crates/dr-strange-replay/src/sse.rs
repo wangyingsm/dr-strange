@@ -606,6 +606,9 @@ fn merge(into: &mut Value, from: &Map<String, Value>) {
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::canon::{Block, CallIds};
