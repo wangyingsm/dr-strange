@@ -258,9 +258,11 @@ pub fn names_tool(name: &str, call: ToolCall<'_>) -> bool {
     const SEP: [char; 4] = ['_', '.', '-', '/'];
     prefix.ends_with(SEP)
         && !call.server.is_empty()
-        && prefix.match_indices(call.server).any(|(at, _)| {
+        && prefix.char_indices().any(|(at, _)| {
             (at == 0 || prefix[..at].ends_with(SEP))
-                && prefix[at + call.server.len()..].starts_with(SEP)
+                && prefix[at..]
+                    .strip_prefix(call.server)
+                    .is_some_and(|rest| rest.starts_with(SEP))
         })
 }
 
@@ -766,6 +768,8 @@ mod tests {
         for name in ["mcp__my-fs__read", "my-fs_read", "team.my-fs.read"] {
             assert!(names_tool(name, call("my-fs")), "{name}");
         }
+        // The whole segment starts inside an earlier occurrence.
+        assert!(names_tool("xa_a_a_read", call("a_a")));
     }
 
     #[test]
