@@ -50,6 +50,91 @@ All notable changes to Dr Strange are documented here. The format is based on
   declared on `A\0B`.`p` was stored under the same key as one on `A`.`B\0p`,
   so the two overwrote each other and the declaration read back under the
   wrong names. A property may still hold a NUL.
+- **A filter compares an integer with a float exactly**, as `ORDER BY`,
+  `DISTINCT` and grouping already did. It rounded the integer to a float, so
+  past 2⁵³ `WHERE n.a = 9007199254740992.0` matched `9007199254740993`, which
+  sorting and grouping keep apart.
+- **A seek yields each node once.** `MATCH (n) WHERE key(n) IN ["a", "a"]`, and
+  a builder `seek_keys`/`seek_ids` naming a node twice, returned it twice.
+- **`<>` and `NOT` keep no row whose value is unknown.** A value computed as
+  null (arithmetic on a missing value or a type it cannot combine, or a
+  division by zero) and an ordering of values that cannot be ordered (a string
+  against a number) counted as known: `d.year / 0 <> 1` kept every row, and
+  `NOT d.year > 2020` kept a `year` of `"x"`. openCypher keeps neither.
+- **Integer overflow is `null`, and `sum` no longer depends on row order.**
+  `+`, `-`, `*` and `/` wrapped past `i64` to a number of the other sign; they
+  now give `null`, as a division by zero does. `sum` capped at the `i64`
+  limit, so `[MAX, 1, -1]` summed to `MAX - 1` in one order and `MAX` in
+  another; it now adds exactly and is `null` only when the total itself does
+  not fit.
+- **An infinite edge weight bars the edge in a shortest path.** A weight of
+  `+∞`, `NaN` or below zero cost nothing, so the path ran through an edge
+  weighted infinite to mean impassable. `+∞` now keeps the path off that edge,
+  and `NaN` or a negative weight counts as 1, as a missing one does.
+- **Algorithm and hybrid tuning is range-checked.** A `damping` of 2, a `NaN`
+  tolerance, a negative `min_gain`, a negative or infinite hybrid weight and a
+  `decay` above 1 all ran and returned meaningless scores. Each is now refused
+  with an error naming it, on every surface: RPC, MCP, Cypher `CALL` and the
+  CLI.
+- **A date that does not exist is refused.** `AS OF "2024-02-31"` read as
+  2 March, since any day up to 31 passed in any month; leap years are now
+  honoured too. A sign in a field passed as well, so `-202-01-01` was the year
+  −202 and `T+1:00:00` an hour; every field is now digits only.
+- **A label named twice is one label.** A node created or relabelled with
+  `["A", "A"]` kept both, and `describe_plane` and the plane's counters counted
+  it twice under `A`. Labels are now stored once each, in first-seen order, and
+  a node written before this is counted once per label. A database an older
+  version wrote is recounted once, the first time it is opened for writing.
+- **A streamed answer cannot ask the replay proxy for terabytes.** A part's
+  `index` in an Anthropic or OpenAI stream sized the list it was filed in, so
+  one chunk naming `"index": 1099511627776` aborted the process on an
+  allocation of 35 TB. An index the stream's own length cannot reach is now
+  refused as a broken stream. A line ended by a bare carriage return, which
+  server-sent events allow, also ran into the next line and lost both.
+- **A tool result is recorded however its MCP server ends its lines.** The
+  replay proxy missed the result in an event stream whose lines end in a bare
+  carriage return: the client got its answer, the run kept none, and nothing
+  said so. It now reads the stream as it reads a model's.
+- **The URL fetcher refuses two more inward addresses.** Site-local
+  `fec0::/10`, deprecated but still routed as local by older stacks, was
+  fetched, and so was an IPv4 address in the v4-translated form
+  `::ffff:0:a.b.c.d` (RFC 2765): `::ffff:0:a9fe:a9fe` reached the cloud
+  metadata service. Both are now refused, the second as the IPv4 address it
+  carries.
+- **A group replay keeps a call to its run the same way every time.** Under
+  `pin-prefix:`, a call that sent back tool-call ids from the answers of two
+  runs was kept to whichever id the relay happened to read first, and that
+  order changed from one process to the next. Such a call is now held to
+  neither, as a call id both runs issued already was.
+- **A robots.txt rule ending in `$` matches wherever its end falls.** The URL
+  fetcher matched the text after the last `*` at its first occurrence, so
+  `Disallow: /*.php$` let `/a.php/b.php` through: the first `.php` is not at
+  the end. The last part is now matched against the end of the path.
+- **`affected` reads a changed line that looks like a header as a changed
+  line.** An added line whose text began `++ ` shows in the diff as `+++ …`,
+  and was taken for the next file's header, so every later hunk of the real
+  file was charged to a file of that name and its tests were not named. A hunk's
+  lines are now counted from its `@@` header and read as content to the last.
+- **A tool call is matched to its server by the server's whole name.** Replay
+  took a tool name as a server's if the server's name appeared anywhere before
+  the tool's, so with a server `fs`, `offsite_read` counted as its `read` and
+  could be served its result. The server must now stand between separators.
+- **A predicate used as a value is unknown where the predicate is.** Core reads
+  an unknown predicate as `false`, so comparing it with `false` held:
+  `(d.year > 2020) = false`, `(d.year <> 2020) = false` and
+  `false IN [d.year > 2020]` kept a node with no `year`, which openCypher
+  drops. `d.year IN [d.nothing]` kept it too, `null = null` being true in
+  core. A comparison or `IN` with a predicate operand is now guarded like
+  `<>`, and each `IN` item like `=`; `x IN [1, null]` now holds for `x = 1`,
+  as in openCypher.
+- **Predicates follow openCypher's three-valued logic however they nest.**
+  The null guards did not reach a predicate inside a comparison inside
+  another, or under `IS NULL`: `((d.year > 2020) = false) = false` and
+  `NOT ((d.year > 2020) IN [false])` kept a node with no `year`, and
+  `(d.year > 2020) IS NULL` matched nothing. Each predicate now compiles to
+  where it is true and where it is false, so `NOT (d.a = 1 AND d.b = 2)` also
+  keeps a node with `b = 3` and no `a`, as openCypher does, where it was
+  dropped.
 
 ## [3.3.1] - 2026-12-22
 

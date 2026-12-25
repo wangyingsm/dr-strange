@@ -112,6 +112,8 @@ pub fn pagerank<R: GraphReader + ?Sized>(
     label: Option<&str>,
     opts: PageRankOptions,
 ) -> Result<Vec<(NodeId, f64)>> {
+    within("damping", opts.damping, 0.0, 1.0)?;
+    within("tolerance", opts.tolerance, 0.0, f64::INFINITY)?;
     let frame = Frame::build(reader, label, None)?;
     let n = frame.len();
     if n == 0 {
@@ -241,7 +243,8 @@ impl UnionFind {
 // ---- Shortest path -------------------------------------------------------
 
 /// Shortest-path tuning: which direction to follow, and an optional numeric
-/// edge property to use as weight (missing/non-numeric ⇒ weight 1.0).
+/// edge property to use as weight (missing/non-numeric/NaN/negative ⇒ weight
+/// 1.0, `+∞` ⇒ the edge is not taken).
 #[derive(Debug, Clone)]
 pub struct ShortestPathOptions {
     /// Edge direction to traverse (`Out` = follow edges forward).
@@ -270,7 +273,7 @@ pub struct Path {
 
 /// Weighted shortest path from `src` to `dst` (Dijkstra). Returns `None` if
 /// either endpoint is outside the scanned universe or `dst` is unreachable.
-/// Weights must be non-negative; a negative/non-finite weight is clamped to 0.
+/// An infinite weight bars its edge; a NaN or negative one counts as 1.
 pub fn shortest_path<R: GraphReader + ?Sized>(
     reader: &R,
     label: Option<&str>,
@@ -350,9 +353,9 @@ pub fn shortest_path<R: GraphReader + ?Sized>(
     }))
 }
 
-/// Look up a directed edge's weight from `prop`; unit weight when no property
-/// is requested, the edge is gone, or the value isn't a finite non-negative
-/// number.
+/// Look up a directed edge's weight from `prop`: `+∞` bars the edge, and unit
+/// weight stands in when no property is requested, the edge is gone, or the
+/// value isn't a non-negative number (NaN, `-∞` and negatives included).
 fn edge_weight<R: GraphReader + ?Sized>(
     reader: &R,
     edge: EdgeId,
@@ -369,7 +372,7 @@ fn edge_weight<R: GraphReader + ?Sized>(
         },
         None => 1.0,
     };
-    Ok(if w.is_finite() && w >= 0.0 { w } else { 0.0 })
+    Ok(if w >= 0.0 { w } else { 1.0 })
 }
 
 /// Dijkstra frontier entry — a min-heap by cost (via reversed `Ord`).
@@ -397,6 +400,17 @@ impl Ord for DijkstraState {
 impl PartialOrd for DijkstraState {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+/// Refuses `value` unless it is a number in `lo..=hi`, naming the option.
+pub(crate) fn within(name: &str, value: f64, lo: f64, hi: f64) -> Result<()> {
+    if (lo..=hi).contains(&value) {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "`{name}` must be between {lo} and {hi}, not {value}"
+        )))
     }
 }
 
@@ -431,6 +445,7 @@ pub fn louvain<R: GraphReader + ?Sized>(
     label: Option<&str>,
     opts: LouvainOptions,
 ) -> Result<(Vec<(NodeId, NodeId)>, usize)> {
+    within("min_gain", opts.min_gain, 0.0, f64::MAX)?;
     let frame = Frame::build(reader, label, None)?;
     let n = frame.len();
     if n == 0 {
@@ -905,6 +920,40 @@ mod tests {
         assert_eq!(ranks[0].0, h);
     }
 
+    /// A knob outside its range is refused by name, before any graph is read.
+    #[test]
+    fn out_of_range_tuning_is_refused() {
+        let db = db();
+        let plane = db.plane("startup").unwrap();
+        let refused = |e: crate::Error, name: &str| {
+            assert!(
+                matches!(&e, crate::Error::InvalidArgument(m) if m.contains(name)),
+                "{e}"
+            );
+        };
+        for damping in [2.0, -0.1, f64::NAN] {
+            let opts = PageRankOptions {
+                damping,
+                ..PageRankOptions::default()
+            };
+            refused(plane.algo().pagerank(opts).unwrap_err(), "damping");
+        }
+        let opts = PageRankOptions {
+            tolerance: f64::NAN,
+            ..PageRankOptions::default()
+        };
+        refused(plane.algo().pagerank(opts).unwrap_err(), "tolerance");
+        for min_gain in [-1.0, f64::NAN, f64::INFINITY] {
+            let opts = LouvainOptions {
+                min_gain,
+                ..LouvainOptions::default()
+            };
+            refused(plane.algo().louvain(opts).unwrap_err(), "min_gain");
+        }
+        assert!(plane.algo().pagerank(PageRankOptions::default()).is_ok());
+        assert!(plane.algo().louvain(LouvainOptions::default()).is_ok());
+    }
+
     #[test]
     fn components_finds_disjoint_groups() {
         let db = db();
@@ -984,6 +1033,42 @@ mod tests {
                 .is_some(),
             "Both direction reaches 0 from 3"
         );
+    }
+
+    /// An infinite weight bars its edge; one that is not a usable cost (NaN,
+    /// negative) counts as a unit step, as a missing one does. Neither is free.
+    #[test]
+    fn shortest_path_bars_an_infinite_weight_and_counts_an_unusable_one_as_one() {
+        let route = |direct: f64| {
+            let db = db();
+            let plane = db.plane("startup").unwrap();
+            let mut txn = plane.write().unwrap();
+            let n: Vec<NodeId> = (0..4)
+                .map(|_| txn.create_node(&["N"], Properties::new()).unwrap())
+                .collect();
+            for i in 0..3 {
+                txn.create_edge(n[i], n[i + 1], "E", Properties::new())
+                    .unwrap();
+            }
+            let w = [("w".to_string(), PropDesc::new(PropValue::Float(direct)))];
+            txn.create_edge(n[0], n[3], "E", w.into_iter().collect())
+                .unwrap();
+            txn.commit().unwrap();
+            let opts = ShortestPathOptions {
+                dir: Dir::Out,
+                weight: Some("w".to_string()),
+            };
+            let path = plane.algo().shortest_path(n[0], n[3], &opts).unwrap();
+            path.map(|p| (p.nodes.len() - 1, p.cost))
+        };
+        assert_eq!(
+            route(f64::INFINITY),
+            Some((3, 3.0)),
+            "the chain, around the barred edge"
+        );
+        assert_eq!(route(f64::NAN), Some((1, 1.0)));
+        assert_eq!(route(-5.0), Some((1, 1.0)));
+        assert_eq!(route(2.5), Some((1, 2.5)));
     }
 
     #[test]

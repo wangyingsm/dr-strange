@@ -103,6 +103,132 @@ def items (w : String) : List String := if w == "-" then [] else w.splitOn ","
 /-- An edge key as a sync answer writes it, `src:ty:dst`. -/
 def keyText (k : Sync.Key) : String := s!"{k.1}:{k.2.1}:{k.2.2}"
 
+/-- A value of a `truth` request: `n` null, `t` or `f`, `i<int>`, `s<text>`. -/
+def tvalue (w : String) : Truth.V :=
+  match w.toList with
+  | ['n'] => .null
+  | ['t'] => .bool true
+  | ['f'] => .bool false
+  | 'i' :: n => .int (String.ofList n).toInt!
+  | 's' :: s => .str (String.ofList s)
+  | _ => .null
+
+/-- A predicate in prefix form: a value, `p<k>` a property, an operator and its
+operands, `in<n>` a needle and `n` items. -/
+partial def tparse : List String → Option (Truth.E × List String)
+  | [] => none
+  | w :: rest =>
+    let two := fun (f : Truth.E → Truth.E → Truth.E) => do
+      let (a, rest) ← tparse rest
+      let (b, rest) ← tparse rest
+      pure (f a b, rest)
+    let cmp := fun op => two (Truth.E.cmp op)
+    match w with
+    | "=" => cmp .eq
+    | "<>" => cmp .ne
+    | "<" => cmp .lt
+    | "<=" => cmp .le
+    | ">" => cmp .gt
+    | ">=" => cmp .ge
+    | "and" => two .and
+    | "or" => two .or
+    | "not" => do let (a, rest) ← tparse rest; pure (.not a, rest)
+    | "null" => do let (a, rest) ← tparse rest; pure (.isNull a, rest)
+    | _ => match w.toList with
+      | 'p' :: k => some (.prop (String.ofList k).toNat!, rest)
+      | 'i' :: 'n' :: n => do
+        let (x, rest) ← tparse rest
+        let rec items : Nat → List String → Option (Truth.E × List String)
+          | 0, rest => some (.lit (.bool false), rest)
+          | n + 1, rest => do
+            let (i, rest) ← tparse rest
+            let (tl, rest) ← items n rest
+            pure (.or (.cmp .eq x i) tl, rest)
+        items (String.ofList n).toNat! rest
+      | _ => some (.lit (tvalue w), rest)
+
+/-- The files of a `hunks` request: `f:<path>` or `d` (deleted) opens a file,
+`h:<start>:<len>` adds a hunk with that new side. -/
+partial def hfiles : List String → List Hunks.File
+  | [] => []
+  | w :: ws =>
+    let (hs, rest) := (ws.span (·.startsWith "h:"))
+    let hunk := fun (h : String) => match h.splitOn ":" with
+      | [_, s, l] => some (⟨0, 0, s.toNat!, l.toNat!, []⟩ : Hunks.Hunk)
+      | _ => none
+    let path := if w.startsWith "f:" then some (w.toList.drop 2) else none
+    ⟨[], path, hs.filterMap hunk⟩ :: hfiles rest
+
+/-- Ranges grouped by consecutive file, `path:start-end,…`. -/
+partial def hgroups : List (Hunks.Line × Nat × Nat) → List String
+  | [] => []
+  | (p, s, e) :: rest =>
+    let (same, other) := rest.span (·.1 == p)
+    let rs := ((p, s, e) :: same).map fun r => s!"{r.2.1}-{r.2.2}"
+    s!"{String.ofList p}:{",".intercalate rs}" :: hgroups other
+
+/-- An ordering as the test writes it. -/
+def ordWord : Ordering → String
+  | .lt => "lt"
+  | .eq => "eq"
+  | .gt => "gt"
+
+/-- A mutation of a `history` request: `n:<labels>`, `e:<src>:<dst>:<type>`,
+`l:<node>:<labels>`, `t:<edge>:<type>`, `d:<node>`, `x:<edge>`. -/
+def mutation (w : String) : Option Counters.Op :=
+  let labels := fun (s : String) => (items s).map (·.toNat!)
+  match w.splitOn ":" with
+  | ["n", ls] => some (.node (labels ls))
+  | ["e", a, b, t] => some (.edge a.toNat! b.toNat! t.toNat!)
+  | ["l", n, ls] => some (.relabel n.toNat! (labels ls))
+  | ["t", e, t] => some (.retype e.toNat! t.toNat!)
+  | ["d", n] => some (.dropNode n.toNat!)
+  | ["x", e] => some (.dropEdge e.toNat!)
+  | _ => none
+
+/-- A row as the test writes it, its names all below 8. -/
+def rowText (r : Counters.Row) : String :=
+  let counts := fun (f : Nat → Nat) => match (List.range 8).filter (f · ≠ 0) with
+    | [] => "-"
+    | ks => ",".intercalate (ks.map fun k => s!"{k}={f k}")
+  s!"{r.nodes}/{r.edges}/{counts r.labels}/{counts r.types}"
+
+/-- The row after each transaction of a `history` request, `c` committing the
+mutations before it and `r` dropping them. -/
+def counterRun : Counters.Store × Counters.Row → List Counters.Op → List String → List String
+  | _, _, [] => []
+  | x, ops, w :: ws =>
+    if w == "c" || w == "r" then
+      let x := Counters.run x ⟨ops.reverse, w == "c"⟩
+      rowText x.2 :: counterRun x [] ws
+    else counterRun x ((mutation w).toList ++ ops) ws
+
+/-- A text as hex of its UTF-8. -/
+def hexText (cs : List Char) : String := hex ((String.ofList cs).toUTF8.toList.map (·.toNat))
+
+/-- The events of a stream given as UTF-8, `-` for none: each its name, `n` before
+it and `-` for none, and its data. -/
+def sseText (bs : List Nat) : String :=
+  match String.fromUTF8? (ByteArray.mk (bs.map (·.toUInt8)).toArray) with
+  | none => "err"
+  | some s => match Sse.events s.toList with
+    | [] => "-"
+    | es => " ".intercalate (es.map fun e =>
+      s!"{(e.name.map fun n => "n" ++ hexText n).getD "-"}:{hexText e.data}")
+
+/-- The answer to each `q` of a `runs` request: the run held, and the others served. -/
+def runsText : Binding.St → List String → List String
+  | _, [] => []
+  | s, w :: ws =>
+    let nums := fun (w : String) => (items w).map (·.toNat!)
+    match w.splitOn ":" with
+    | ["b", run, ids] => runsText (Binding.step s (.bind (nums ids) run.toNat!)) ws
+    | ["q", ids] =>
+      let others := (Binding.avoid s (nums ids)).mergeSort
+      let own := ((Binding.held s (nums ids)).map toString).getD "-"
+      s!"{own}/{if others.isEmpty then "-" else ",".intercalate (others.map toString)}" :: runsText s ws
+    | _ => runsText (Binding.step s .unbind) ws
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -160,6 +286,61 @@ def answer (line : String) : String :=
     let r := Sync.diff ((items x).map num) ((items fs).filterMap edge) ((items st).filterMap edge) []
     let cr := r.1.map fun e => s!"{keyText (Sync.key e)}:{e.c}"
     s!"{if cr.isEmpty then "-" else ",".intercalate cr} {if r.2.isEmpty then "-" else ",".intercalate (r.2.map keyText)}"
+  | "truth" :: row :: e => match tparse e with
+    | some (e, []) =>
+      let vs := (row.splitOn ",").map tvalue
+      match Truth.eval3 (fun k => vs.getD k .null) e with
+      | some true => "t"
+      | some false => "f"
+      | none => "u"
+    | _ => s!"unknown request: {line}"
+  | ["rmatch", pat, path] => verdict (Robots.matchesPath pat.toList path.toList)
+  | "rallow" :: path :: rules =>
+    let rule := fun (w : String) => match w.toList with
+      | '+' :: p => (true, p)
+      | _ :: p => (false, p)
+      | [] => (false, [])
+    verdict (Robots.allows (rules.map rule) path.toList)
+  | "hunks" :: ws => match hgroups (Hunks.ranges (hfiles ws)) with
+    | [] => "-"
+    | gs => " ".intercalate gs
+  | ["civil", y, m, d] =>
+    let (y, m, d) := (y.toInt!, m.toInt!, d.toInt!)
+    if decide (Calendar.Valid y m d) then toString (Calendar.fromCivil y m d) else "err"
+  | ["days", n] =>
+    let (y, m, d) := Calendar.toCivil n.toInt!
+    s!"{y} {m} {d}"
+  | ["instant", ms] =>
+    let ((y, m, d), h, mi, s) := Calendar.fields ms.toInt!
+    s!"{y} {m} {d} {h} {mi} {s}"
+  | ["ip4", a, b, c, d] =>
+    (Guard.classifyV4 a.toNat! b.toNat! c.toNat! d.toNat!).getD "ok"
+  | ["ip6", s0, s1, s2, s3, s4, s5, s6, s7] =>
+    (Guard.classify6 ⟨s0.toNat!, s1.toNat!, s2.toNat!, s3.toNat!, s4.toNat!, s5.toNat!, s6.toNat!,
+      s7.toNat!⟩).getD "ok"
+  | ["arith", op, x, y] =>
+    let op := match op with
+      | "+" => Sum.Op.add | "-" => Sum.Op.sub | "*" => Sum.Op.mul | _ => Sum.Op.div
+    match Sum.arith op x.toInt! y.toInt! with
+    | some z => toString z
+    | none => "null"
+  | "sum" :: vs =>
+    let val : String → Sum.Val := fun
+      | "f" => .float | "n" => .null | "s" => .other | w => .int w.toInt!
+    match Sum.sum (vs.map val) with
+    | none => "float"
+    | some none => "null"
+    | some (some z) => toString z
+  | ["cmpif", x, b] => ordWord (Compare.ct x.toInt! (Compare.decode b.toNat!))
+  | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
+    | some o => ordWord o
+    | none => "none"
+  | ["sse", s] => sseText (bytes s)
+  | ["tool", s, t, n] =>
+    let text := fun w => ((String.fromUTF8? (ByteArray.mk ((bytes w).map (·.toUInt8)).toArray)).getD "").toList
+    verdict (Tools.names (text s) (text t) (text n))
+  | "runs" :: ws => " ".intercalate (runsText {} ws)
+  | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"
 

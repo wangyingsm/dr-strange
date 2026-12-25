@@ -257,14 +257,22 @@ fn node_with_no_labels_and_no_props() {
 }
 
 #[test]
-fn duplicate_labels_are_preserved_as_given() {
-    // Soft schema: storage does not deduplicate; documents behavior.
+fn duplicate_labels_are_stored_once_in_first_seen_order() {
     let eng = MemoryEngine::new();
     let mut txn = eng.begin_write().unwrap();
     init(&mut txn).unwrap();
-    let n = create_node(&mut txn, PlaneId::STARTUP, &["A", "A"], &Properties::new()).unwrap();
+    let n = create_node(
+        &mut txn,
+        PlaneId::STARTUP,
+        &["B", "A", "B"],
+        &Properties::new(),
+    )
+    .unwrap();
     let rec = get_node(&txn, PlaneId::STARTUP, n).unwrap().unwrap();
-    assert_eq!(rec.labels, vec!["A".to_string(), "A".to_string()]);
+    assert_eq!(rec.labels, vec!["B".to_string(), "A".to_string()]);
+    set_node_labels(&mut txn, PlaneId::STARTUP, n, &["C", "C"]).unwrap();
+    let rec = get_node(&txn, PlaneId::STARTUP, n).unwrap().unwrap();
+    assert_eq!(rec.labels, vec!["C".to_string()]);
 }
 
 #[test]

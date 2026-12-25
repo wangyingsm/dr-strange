@@ -397,7 +397,8 @@ from the traffic.
 Answers that carry no call ids, as Gemini's may not, leave the relay only the
 tool calls to go by, and an id that answers of two runs both issued, as a
 server numbering its calls `call_0`, `call_1`, … does, is not used to tell them
-apart. The hold applies only on a plane whose tools reach the relay through
+apart; nor is a call that sends back ids from the answers of two runs held to
+either. The hold applies only on a plane whose tools reach the relay through
 `drsg replay mcp` or the HTTP MCP route.
 
 ## Runs and commits

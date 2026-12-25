@@ -45,6 +45,17 @@ fn create_node_impl(
     Ok(id)
 }
 
+/// `labels` without repeats, in first-seen order: a node's labels are a set.
+pub(crate) fn distinct<T: AsRef<str>>(labels: &[T]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::with_capacity(labels.len());
+    for l in labels {
+        if !out.contains(&l.as_ref()) {
+            out.push(l.as_ref());
+        }
+    }
+    out
+}
+
 /// Writes a node under a caller-chosen, already-allocated id. Split out of
 /// [`create_node_impl`] so a batched allocator (`meta::IdAllocator`) can supply
 /// the id without duplicating the write logic — see `api::WriteTxn`.
@@ -72,7 +83,7 @@ pub(crate) fn insert_node(
         )));
     }
     let mut label_ids = Vec::with_capacity(labels.len());
-    for l in labels {
+    for l in distinct(labels) {
         label_ids.push(intern_label(txn, l)?);
     }
     let record = codec::encode_node_record(external_key, &label_ids, props);
@@ -242,7 +253,7 @@ pub fn set_node_labels(
     let (external_key, old_label_ids, props) = codec::decode_node_record(&buf)?;
     // Intern the new labels first, so a failure leaves the index untouched.
     let mut new_label_ids = Vec::with_capacity(labels.len());
-    for l in labels {
+    for l in distinct(labels) {
         new_label_ids.push(intern_label(txn, l)?);
     }
     for lid in &old_label_ids {

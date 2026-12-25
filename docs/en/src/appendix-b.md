@@ -222,6 +222,10 @@ caller's parameter map at parse time — the injection-safe way to pass values.
 | `CALL louvain` args | `max_levels: 10, min_gain: 1e-9` | |
 | `CALL shortest_path` `dir` | `out` | `from` and `to` are required |
 
+A value outside its range is refused with an error naming it, never run: `damping`
+and `DECAY` lie in `0..=1`, and `tolerance`, `min_gain` and each `WEIGHT` are at
+least `0`. None of them may be `NaN`, and `min_gain` and a weight must be finite.
+
 `MATCHING` has no property default: keyword indexes are declared per `(label,
 property)` and those properties follow no convention, so `ON` is required — as
 is a label, for the same reason.

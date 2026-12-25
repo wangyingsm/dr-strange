@@ -248,8 +248,8 @@ pub fn count(txn: &dyn ReadTransaction, plane: PlaneId) -> Result<PlaneCounters>
             continue;
         };
         out.nodes += 1;
-        for label in &node.labels {
-            *out.labels.entry(label.clone()).or_default() += 1;
+        for label in graph::distinct(&node.labels) {
+            *out.labels.entry(label.to_string()).or_default() += 1;
         }
     }
     for id in graph::scan_edges(txn, plane)? {
@@ -301,8 +301,8 @@ pub fn compute(txn: &dyn ReadTransaction, plane: PlaneId) -> Result<CatalogSnaps
                 .or_default()
                 .insert(prefix.to_string());
         }
-        for label in &node.labels {
-            let ls = cat.labels.entry(label.clone()).or_default();
+        for label in graph::distinct(&node.labels) {
+            let ls = cat.labels.entry(label.to_string()).or_default();
             ls.count += 1;
             for (key, prop) in &node.properties {
                 let ps = ls.properties.entry(key.clone()).or_default();

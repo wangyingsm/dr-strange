@@ -731,12 +731,20 @@ pub fn partial_cmp(a: &PropValue, b: &PropValue) -> Option<std::cmp::Ordering> {
     match (a, b) {
         (Int(x), Int(y)) => Some(x.cmp(y)),
         (Float(x), Float(y)) => x.partial_cmp(y),
-        (Int(x), Float(y)) => (*x as f64).partial_cmp(y),
-        (Float(x), Int(y)) => x.partial_cmp(&(*y as f64)),
+        (Int(x), Float(y)) => cmp_int_float_partial(*x, *y),
+        (Float(x), Int(y)) => cmp_int_float_partial(*y, *x).map(std::cmp::Ordering::reverse),
         (Bool(x), Bool(y)) => Some(x.cmp(y)),
         (Str(x), Str(y)) => Some(x.cmp(y)),
         _ => None,
     }
+}
+
+/// [`cmp_int_float`] as a filter sees it: `NaN` is incomparable and `-0.0` is zero.
+fn cmp_int_float_partial(x: i64, y: f64) -> Option<std::cmp::Ordering> {
+    if y.is_nan() {
+        return None;
+    }
+    Some(cmp_int_float(x, if y == 0.0 { 0.0 } else { y }))
 }
 
 /// A value's rank in the canonical sort order — mismatched types sort by
@@ -857,14 +865,14 @@ fn compare(op: CmpOp, a: &PropValue, b: &PropValue) -> bool {
 fn arith(op: ArithOp, a: &PropValue, b: &PropValue) -> PropValue {
     use PropValue::*;
     match (a, b) {
+        // An overflow or a division by zero has no integer answer: Null.
         (Int(x), Int(y)) => match op {
-            ArithOp::Add => Int(x.wrapping_add(*y)),
-            ArithOp::Sub => Int(x.wrapping_sub(*y)),
-            ArithOp::Mul => Int(x.wrapping_mul(*y)),
-            // integer division by zero is Null, not a panic
-            ArithOp::Div if *y == 0 => Null,
-            ArithOp::Div => Int(x.wrapping_div(*y)),
-        },
+            ArithOp::Add => x.checked_add(*y),
+            ArithOp::Sub => x.checked_sub(*y),
+            ArithOp::Mul => x.checked_mul(*y),
+            ArithOp::Div => x.checked_div(*y),
+        }
+        .map_or(Null, Int),
         // any float operand → float arithmetic (inf/NaN allowed, stays total)
         (Int(_) | Float(_), Int(_) | Float(_)) => {
             let x = as_f64(a);
@@ -888,6 +896,9 @@ fn as_f64(v: &PropValue) -> f64 {
         _ => f64::NAN,
     }
 }
+
+#[cfg(test)]
+pub(crate) mod lean_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1093,6 +1104,29 @@ mod tests {
         assert_eq!(total_cmp(&lo, &hi), Ordering::Less);
     }
 
+    /// A filter compares an int with a float as exactly as a sort does, so
+    /// `WHERE` and `ORDER BY`/`DISTINCT` never disagree past 2⁵³.
+    #[test]
+    fn filter_comparison_is_exact_past_f64_precision() {
+        use std::cmp::Ordering;
+        let f = PropValue::Float(9_007_199_254_740_992.0);
+        let hi = PropValue::Int(9_007_199_254_740_993);
+        assert!(!compare(CmpOp::Eq, &hi, &f));
+        assert!(compare(CmpOp::Ne, &hi, &f));
+        assert!(compare(CmpOp::Gt, &hi, &f));
+        assert!(compare(CmpOp::Lt, &f, &hi));
+        assert_eq!(partial_cmp(&hi, &f), Some(total_cmp(&hi, &f)));
+        assert_eq!(partial_cmp(&f, &hi), Some(total_cmp(&f, &hi)));
+        assert_eq!(
+            partial_cmp(&PropValue::Int(0), &PropValue::Float(f64::NAN)),
+            None
+        );
+        assert_eq!(
+            partial_cmp(&PropValue::Float(-0.0), &PropValue::Int(0)),
+            Some(Ordering::Equal)
+        );
+    }
+
     #[test]
     fn property_and_missing_property() {
         let n = node(&[], &[("year", PropValue::Int(2020))]);
@@ -1161,6 +1195,18 @@ mod tests {
         assert_eq!(ev(&lit("s").add(1), Some(&n)), PropValue::Null);
         // and a computed comparison
         assert!(b(&p("x").add(5).ge(15), &n));
+    }
+
+    /// An integer result past `i64` is unanswerable, as a division by zero
+    /// is: `Null`, never a wrapped number of the other sign.
+    #[test]
+    fn integer_overflow_is_null() {
+        let n = node(&[], &[("x", PropValue::Int(i64::MAX))]);
+        assert_eq!(ev(&p("x").add(1), Some(&n)), PropValue::Null);
+        assert_eq!(ev(&lit(i64::MIN).sub(1), Some(&n)), PropValue::Null);
+        assert_eq!(ev(&p("x").mul(2), Some(&n)), PropValue::Null);
+        assert_eq!(ev(&lit(i64::MIN).div(-1), Some(&n)), PropValue::Null);
+        assert_eq!(ev(&p("x").sub(1), Some(&n)), PropValue::Int(i64::MAX - 1));
     }
 
     #[test]

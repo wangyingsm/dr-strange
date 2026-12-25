@@ -21,6 +21,7 @@ use ahash::AHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{GraphReader, VectorQuery};
+use crate::compute::algo::within;
 use crate::error::{Error, Result};
 use crate::storage::vector::Metric;
 use crate::types::{Dir, NodeId};
@@ -110,6 +111,22 @@ pub struct GraphChannel {
 /// them. The single implementation behind both `plane.hybrid()` and a
 /// `Source::Hybrid` plan node, so the two can never drift.
 pub fn run<R: GraphReader + ?Sized>(reader: &R, spec: &HybridSpec) -> Result<Vec<HybridHit>> {
+    let w = spec.weights;
+    for (name, weight) in [
+        ("vector", w.vector),
+        ("keyword", w.keyword),
+        ("graph", w.graph),
+    ] {
+        within(
+            &format!("{name} weight"),
+            f64::from(weight),
+            0.0,
+            f64::from(f32::MAX),
+        )?;
+    }
+    if let Some(g) = &spec.graph {
+        within("decay", f64::from(g.decay), 0.0, 1.0)?;
+    }
     let label = spec.label.as_deref();
 
     let vector = match &spec.vector {
@@ -342,6 +359,64 @@ mod tests {
             hits: hits.iter().map(|&(n, s)| (NodeId(n), s)).collect(),
             higher_better,
         }
+    }
+
+    /// A weight or decay outside its range is refused by name.
+    #[test]
+    fn out_of_range_weights_and_decay_are_refused() {
+        use crate::compute::plan::{LogicalPlan, Source};
+        let db = crate::Database::in_memory().unwrap();
+        let plane = db.plane("startup").unwrap();
+        let spec = |weights: HybridWeights, decay: f32| HybridSpec {
+            label: Some("Doc".into()),
+            vector: Some(VectorChannel {
+                property: "emb".into(),
+                query: vec![1.0, 0.0],
+                metric: Metric::Cosine,
+            }),
+            keyword: None,
+            graph: Some(GraphChannel {
+                hops: 1,
+                decay,
+                seeds: 3,
+            }),
+            weights,
+            candidates: 10,
+            k: 5,
+        };
+        let run = |s: HybridSpec| {
+            plane
+                .query_from_plan(LogicalPlan::new(Source::Hybrid(Box::new(s))))
+                .ids()
+        };
+        let ok = HybridWeights::default();
+        for (weights, decay, name) in [
+            (HybridWeights { vector: -1.0, ..ok }, 0.5, "vector"),
+            (
+                HybridWeights {
+                    keyword: f32::NAN,
+                    ..ok
+                },
+                0.5,
+                "keyword",
+            ),
+            (
+                HybridWeights {
+                    graph: f32::INFINITY,
+                    ..ok
+                },
+                0.5,
+                "graph",
+            ),
+            (ok, 2.0, "decay"),
+            (ok, f32::NAN, "decay"),
+        ] {
+            match run(spec(weights, decay)) {
+                Err(Error::InvalidArgument(m)) => assert!(m.contains(name), "{m}"),
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        assert!(run(spec(ok, 0.5)).is_ok());
     }
 
     #[test]
