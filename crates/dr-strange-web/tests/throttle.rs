@@ -169,3 +169,29 @@ async fn a_forwarded_client_is_throttled_apart_from_the_others_behind_the_proxy(
     // And so is a request the proxy did not forward — the peer itself.
     assert_eq!(stats_as(&client, &base, TOKEN).await.status(), 200);
 }
+
+/// A proxy may append its own `X-Forwarded-For` line after the client's
+/// rather than extend it, so a guesser that forges a new line each time is
+/// still counted as the address the proxy saw.
+#[tokio::test]
+async fn a_forged_forwarded_line_does_not_buy_a_fresh_allowance() {
+    let addr = spawn_server();
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let mut last = 0;
+    for i in 0..=dr_strange_web::FREE_FAILURES {
+        last = client
+            .post(format!("{base}/rpc"))
+            .header("authorization", "Bearer nope")
+            .header("x-forwarded-for", format!("10.0.0.{i}"))
+            .header("x-forwarded-for", "203.0.113.9")
+            .json(&json!({ "jsonrpc": "2.0", "method": "db.stats", "id": 1 }))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+    }
+    assert_eq!(last, 429);
+}

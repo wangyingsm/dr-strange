@@ -350,8 +350,9 @@ fn relay(_: &ServeOptions) -> anyhow::Result<Relay> {
 /// The TCP peer, except behind a reverse proxy on this machine: then every
 /// client on the internet is the same loopback peer, and one wrong guesser
 /// would lock the token out for all of them. A proxy names the client it
-/// forwards for in `X-Forwarded-For`; the rightmost entry is the one the
-/// nearest proxy appended, so it is the only one this server can take at
+/// forwards for in `X-Forwarded-For`; the last entry of the last such header is
+/// the one the nearest proxy appended, whether it extends the client's header
+/// or adds its own after it, so it is the only one this server can take at
 /// face value — and only from a loopback peer, since nothing but a process
 /// on this machine can connect from one, so the header was set by our
 /// proxy and not typed by the client to pick its own bucket. A LAN or
@@ -362,7 +363,9 @@ fn throttle_key(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         return peer;
     }
     headers
-        .get("x-forwarded-for")
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|list| list.rsplit(',').next())
         .and_then(|last| last.trim().parse::<IpAddr>().ok())
@@ -2338,6 +2341,11 @@ mod tests {
         let mut forwarded = axum::http::HeaderMap::new();
         forwarded.insert("x-forwarded-for", "10.0.0.1, 203.0.113.9".parse().unwrap());
         assert_eq!(throttle_key(local, &forwarded), client);
+        // A proxy that adds its own line leaves the client's before it.
+        let mut two_lines = axum::http::HeaderMap::new();
+        two_lines.append("x-forwarded-for", "10.0.0.1".parse().unwrap());
+        two_lines.append("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        assert_eq!(throttle_key(local, &two_lines), client);
         // A LAN peer's header could be typed by the client to pick its own
         // bucket: ignored.
         assert_eq!(throttle_key(lan, &forwarded), lan);

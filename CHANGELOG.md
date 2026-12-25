@@ -6,6 +6,14 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **A wrong-token guesser cannot pick a new address behind a proxy.** The
+  failed-login throttle read the first `X-Forwarded-For` header, so behind a
+  proxy on the same machine that adds its own after the client's, rather than
+  extending it, a client that sent a new one with each guess was never made to
+  wait. The last header is now read.
+
 ## [3.4.0] - 2026-12-25
 
 ### Fixed
