@@ -4,12 +4,12 @@ in `crates/dr-strange-core/src/compute/expr.rs`, which `ORDER BY`, `DISTINCT`
 and `WHERE` use for an `Int` against a `Float`.
 
 A float is read as its exact value, `m · 2^e`. The algorithm rounds the integer
-to a float, compares the two in IEEE `totalOrder`, and only when they tie
-compares in integers. The claim: for any rounding with the three properties
+to a float, compares the two as floats, and only when they tie compares in
+integers. The claim: for any rounding with the three properties
 IEEE round-to-nearest has (`Rounding`), that answers the exact comparison of
-the integer with the float's value (`cmp_exact`), and a filter's partial
-comparison the same with `NaN` incomparable and `-0.0` equal to `0`
-(`partial_exact`). Before the fix a filter compared the rounded integer alone,
+the integer with the float's value (`cmp_exact`), `-0.0` being `0` and every
+`NaN` past `+∞`, and a filter's partial comparison the same with `NaN`
+incomparable (`partial_exact`). Before the fix a filter compared the rounded integer alone,
 so `2⁵³ + 1` was equal to the float `2⁵³` (`rounded_alone_ties`).
 -/
 
@@ -27,13 +27,13 @@ inductive F
 /-- The order of two integers. -/
 def cmpI (a b : Int) : Ordering := if a < b then .lt else if a = b then .eq else .gt
 
-/-- Where an integer stands against `y` in IEEE `totalOrder`, exactly: below a
-positive NaN and above a negative one, likewise the infinities, `0` read as
-`+0.0`, which is above `-0.0`, and a finite value compared exactly. -/
+/-- Where an integer stands against `y` in the canonical order, exactly: below
+any NaN and `+∞`, above `-∞`, and a zero of either sign or a finite value
+compared by its value. -/
 def ct (x : Int) : F → Ordering
-  | .nan neg => if neg then .gt else .lt
+  | .nan _ => .lt
   | .inf neg => if neg then .gt else .lt
-  | .zero neg => if x = 0 then (if neg then .gt else .eq) else cmpI x 0
+  | .zero _ => cmpI x 0
   | .fin m e => if 0 ≤ e then cmpI x (m * 2 ^ e.toNat) else cmpI (x * 2 ^ (-e).toNat) m
 
 /-- What the proof needs of `x as f64` on an `i64`, read as the integer the
@@ -95,15 +95,11 @@ theorem cmpI_gt (a b : Int) : cmpI a b = .gt ↔ b < a := by
 theorem tie (n x : Int) (y : F) (h : ct n y = .eq) : ct x y = cmpI x n ∧ trunc y = n ∧
     (big y = true ↔ 2 ^ 63 ≤ n) := by
   cases y with
-  | nan neg => cases neg <;> simp [ct] at h
+  | nan neg => simp [ct] at h
   | inf neg => cases neg <;> simp [ct] at h
   | zero neg =>
-    have hn : n = 0 ∧ neg = false := by
-      cases neg <;> simp only [ct, cmpI] at h <;> (repeat' split at h) <;> simp_all <;> omega
-    obtain ⟨rfl, rfl⟩ := hn
-    refine ⟨?_, rfl, by decide⟩
-    simp only [ct, Bool.false_eq_true, ite_false]
-    split <;> simp_all [cmpI]
+    obtain rfl : n = 0 := (cmpI_eq _ _).1 h
+    exact ⟨rfl, rfl, by cases neg <;> decide⟩
   | fin m e =>
     simp only [ct] at h
     by_cases he : 0 ≤ e
@@ -129,7 +125,7 @@ theorem tie (n x : Int) (y : F) (h : ct n y = .eq) : ct x y = cmpI x n ∧ trunc
         cases hc : cmpI (2 ^ 63 * P) (n * P) <;> simp only [hc] at hg <;> simp at hg ⊢ <;> omega
 
 /-- `cmp_int_float` answers the exact comparison of an `i64` with any `f64`
-value in `totalOrder`. -/
+value in the canonical order. -/
 theorem cmp_exact (r : Rounding) (x : Int) (y : F) (lo : -2 ^ 63 ≤ x) (hi : x < 2 ^ 63) :
     cmpIntFloat r x y = ct x y := by
   unfold cmpIntFloat
@@ -156,11 +152,10 @@ theorem cmp_exact (r : Rounding) (x : Int) (y : F) (lo : -2 ^ 63 ≤ x) (hi : x 
     · rw [r.exact x y hx, hx] at hr; cases hr
     · rfl
 
-/-- `cmp_int_float_partial`: `NaN` is incomparable, and `-0.0` is read as `0.0`. -/
+/-- `cmp_int_float_partial`: `NaN` is incomparable. -/
 def cmpPartial (r : Rounding) (x : Int) (y : F) : Option Ordering :=
   match y with
   | .nan _ => none
-  | .zero _ => some (cmpIntFloat r x (.zero false))
   | y => some (cmpIntFloat r x y)
 
 /-- What a filter compares: the integer against the float's real value, a zero
@@ -173,9 +168,7 @@ def specPartial (x : Int) : F → Option Ordering
 /-- A filter's comparison of an `i64` with an `f64` is the exact one. -/
 theorem partial_exact (r : Rounding) (x : Int) (y : F) (lo : -2 ^ 63 ≤ x) (hi : x < 2 ^ 63) :
     cmpPartial r x y = specPartial x y := by
-  cases y <;> simp only [cmpPartial, specPartial, cmp_exact r x _ lo hi]
-  simp only [ct, Bool.false_eq_true, ite_false]
-  split <;> simp_all [cmpI]
+  cases y <;> simp only [cmpPartial, specPartial, cmp_exact r x _ lo hi, ct]
 
 /-- The filter before the fix: the rounded integer against the float, and no more. -/
 def roundedAlone (r : Rounding) (x : Int) (y : F) : Ordering := ct (r.rnd x) y

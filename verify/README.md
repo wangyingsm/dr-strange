@@ -187,8 +187,8 @@ which addresses the server may connect to when a client names a URL, tested by
 
 | Theorem | What the engine relies on |
 |---|---|
-| `cmp_exact` | Rounding the integer, comparing in IEEE `totalOrder` and settling a tie in integers answers the exact order of the integer and the float's value, for every `i64` and `f64`. |
-| `partial_exact` | So a filter compares exactly too, a NaN incomparable and `-0.0` equal to `0`. |
+| `cmp_exact` | Rounding the integer, comparing as floats and settling a tie in integers answers the exact order of the integer and the float's value, `-0.0` being `0` and a NaN past `+∞`, for every `i64` and `f64`. |
+| `partial_exact` | So a filter compares exactly too, a NaN incomparable. |
 | `rounded_alone_ties` | Why the tie is settled: `2⁵³ + 1` rounds to `2⁵³`, and a filter comparing the rounded integer alone called the two equal. |
 
 `Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write

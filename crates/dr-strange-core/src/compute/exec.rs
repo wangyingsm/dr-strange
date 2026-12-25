@@ -1588,6 +1588,42 @@ mod tests {
         );
     }
 
+    /// `-0.0` is `0` and a NaN is a NaN whatever its sign, to `DISTINCT`, to a
+    /// group and to `ORDER BY`.
+    #[test]
+    fn a_zero_and_a_nan_are_one_value_each_whatever_their_sign() {
+        let years = |values: &[f64]| {
+            papers(
+                values
+                    .iter()
+                    .map(|y| Some(PropValue::Float(*y)))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let counted = agg_plan(vec![
+            ProjItem::value("year", p("year")),
+            ProjItem::agg("n", Agg::count()),
+            ProjItem::agg("d", Agg::of(AggFunc::Count, p("year")).distinct()),
+        ]);
+        let one = |n| vec![PropValue::Int(n), PropValue::Int(1)];
+        let rows = run_table(years(&[-0.0, 0.0]), &counted).rows;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0][1..], one(2));
+        let rows = run_table(years(&[f64::NAN, -f64::NAN]), &counted).rows;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0][1..], one(2));
+
+        let mut sorted = agg_plan(vec![ProjItem::value("year", p("year"))]);
+        let proj = sorted.project.as_mut().unwrap();
+        proj.order_by = vec![TupleSortKey {
+            column: 0,
+            descending: false,
+        }];
+        let rows = run_table(years(&[-f64::NAN, 1.0, f64::NEG_INFINITY]), &sorted).rows;
+        assert_eq!(rows[0][0], PropValue::Float(f64::NEG_INFINITY), "{rows:?}");
+        assert_eq!(rows[1][0], PropValue::Float(1.0));
+    }
+
     #[test]
     fn the_tail_orders_and_slices_groups_like_any_other_tuples() {
         let mut plan = agg_plan(vec![

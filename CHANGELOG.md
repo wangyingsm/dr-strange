@@ -28,6 +28,12 @@ All notable changes to Dr Strange are documented here. The format is based on
   and the relays to anyone it served. A request carrying `Forwarded`,
   `X-Forwarded-*`, `X-Real-IP` or `Via` is now refused, as it already was for
   the page's token and the local dashboard.
+- **`-0.0` and `0` are one value to `DISTINCT`, grouping and `ORDER BY`.** `=`
+  called them equal, but a query listed them as two rows or two groups, counted
+  them twice in `count(DISTINCT …)`, and did not go on to the next `ORDER BY`
+  key between them. A negative NaN, which dividing zero by zero gives on x86,
+  was likewise apart from other NaNs and sorted before every number; every NaN
+  is now one value, sorted after them.
 
 ## [3.4.0] - 2026-12-25
 
