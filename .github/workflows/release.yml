@@ -31,11 +31,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-          - os: macos-latest
+          # Both macOS targets build on Intel (the Xcode SDK is universal):
+          # GitHub cancels a job no arm64 macOS runner takes within 15 minutes,
+          # which blocked v3.3.1's wheels and all of v3.4.0.
+          - os: macos-26-intel
             target: aarch64-apple-darwin
-          # Intel macOS, cross-compiled from the Arm runner (the Xcode SDK is
-          # universal); keeps the one-liner installer working on Intel Macs.
-          - os: macos-latest
+          - os: macos-26-intel
             target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -47,7 +48,7 @@ jobs:
           targets: ${{ matrix.target }}
       # Swatinem/rust-cache's default key does not vary by target, only by OS —
       # so two matrix legs on one runner (the two macOS targets share
-      # macos-latest) or a runner-label change between releases (ubuntu-latest
+      # macos-26-intel) or a runner-label change between releases (ubuntu-latest
       # -> ubuntu-22.04, below) restore a cache built for a DIFFERENT target
       # onto this one. Cargo trusts the fingerprints and skips rebuilding
       # crates whose actual artifacts are missing or incompatible, which
@@ -255,9 +256,9 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-          - os: macos-latest
+          - os: macos-26-intel
             target: aarch64-apple-darwin
-          - os: macos-latest
+          - os: macos-26-intel
             target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
