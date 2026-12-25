@@ -276,6 +276,12 @@ open Drsg Drsg.Keys
 /-- info: 'Drsg.Order.filter_agrees' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Order.filter_agrees
 
+/-- info: 'Drsg.Order.same_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.same_iff
+
+/-- info: 'Drsg.Order.content_parts_lists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.content_parts_lists
+
 /-- info: 'Drsg.Order.nan_last' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Order.nan_last
 

@@ -11,9 +11,10 @@ compare as those lists do, then, for lists and maps, element by element. The
 claims: this is a total preorder at any nesting (`cmp_pre`), which a sort and an
 ordered set need; an integer stands against a float where `cmp_int_float` puts
 it (`int_float`); and wherever a filter can compare two values, it finds what
-the order does (`filter_agrees`), so `DISTINCT` never parts what `=` calls
-equal. Before the fix floats followed IEEE `totalOrder`, which puts `-0.0` below
-`0.0` (`total_order_parts_the_zeros`).
+the order does (`filter_agrees`); and `=`, `values_eq` beside them, holds
+exactly where the order ties and no NaN is held (`same_iff`), so `DISTINCT`
+never parts what `=` calls equal. Before the fix floats followed IEEE
+`totalOrder`, which puts `-0.0` below `0.0` (`total_order_parts_the_zeros`).
 -/
 
 namespace Drsg.Order
@@ -47,6 +48,9 @@ theorem Tri.then {ab bc ac ab' bc' ac' : Ordering} (h : Tri ab bc ac)
 
 theorem swap_then (a b : Ordering) : (a.then b).swap = a.swap.then b.swap := by
   cases a <;> rfl
+
+theorem then_eq (a b : Ordering) : a.then b = .eq ↔ a = .eq ∧ b = .eq := by
+  cases a <;> simp [Ordering.then]
 
 theorem Pre.refl {c : α → α → Ordering} (h : Pre c) (x : α) : c x x = .eq := by
   have := h.swap x x
@@ -361,6 +365,193 @@ theorem filter_agrees (a b : Val) (o : Ordering) (h : filter a b = some o) : cmp
   split at h
   · cases h
   · split at h <;> simp_all
+
+/-- A float is a NaN. -/
+def nanF : F → Bool
+  | .nan _ => true
+  | _ => false
+
+/-- Two floats of equal value, neither a NaN: IEEE `==`. -/
+def sameF (x y : F) : Bool := !nanF x && !nanF y && line x == line y
+
+/-- Two vectors float by float. -/
+def sameFs : List F → List F → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => sameF x y && sameFs xs ys
+  | _, _ => false
+
+mutual
+/-- `values_eq`, which `=` and `IN` answer by. -/
+def same : Val → Val → Bool
+  | .null, .null => true
+  | .bool a, .bool b => a == b
+  | .int x, .int y => lineI x == lineI y
+  | .int x, .float y => !nanF y && lineI x == line y
+  | .float x, .int y => !nanF x && line x == lineI y
+  | .float x, .float y => sameF x y
+  | .str s, .str t | .bytes s, .bytes t => s == t
+  | .vector xs, .vector ys => sameFs xs ys
+  | .list xs, .list ys => sames xs ys
+  | .map xs, .map ys => samee xs ys
+  | _, _ => false
+/-- Two lists' items. -/
+def sames : Vals → Vals → Bool
+  | .nil, .nil => true
+  | .cons x xs, .cons y ys => same x y && sames xs ys
+  | _, _ => false
+/-- Two maps' entries. -/
+def samee : Entries → Entries → Bool
+  | .nil, .nil => true
+  | .cons k v d es, .cons k' v' d' es' => k == k' && same v v' && d == d' && samee es es'
+  | _, _ => false
+end
+
+mutual
+/-- A value holds a NaN, itself or at any depth. -/
+def holdsNan : Val → Bool
+  | .float f => nanF f
+  | .vector fs => fs.any nanF
+  | .list vs => itemsHoldNan vs
+  | .map es => entriesHoldNan es
+  | _ => false
+/-- Some item holds one. -/
+def itemsHoldNan : Vals → Bool
+  | .nil => false
+  | .cons v vs => holdsNan v || itemsHoldNan vs
+/-- Some entry's value holds one. -/
+def entriesHoldNan : Entries → Bool
+  | .nil => false
+  | .cons _ v _ es => holdsNan v || entriesHoldNan es
+end
+
+/-- Lists of integers tie only when they are the same. -/
+theorem lex_eq : ∀ xs ys : List Int, lex cmpI xs ys = .eq ↔ xs = ys
+  | [], [] => by simp [lex]
+  | [], _ :: _ => by simp [lex]
+  | _ :: _, [] => by simp [lex]
+  | x :: xs, y :: ys => by
+    simp only [lex, then_eq, Compare.cmpI_eq, lex_eq xs ys, List.cons.injEq]
+
+theorem ofNat_eq : ∀ s t : List Nat, s.map Int.ofNat = t.map Int.ofNat ↔ s = t
+  | [], [] => by simp
+  | [], _ :: _ => by simp
+  | _ :: _, [] => by simp
+  | x :: s, y :: t => by
+    simp only [List.map_cons, List.cons.injEq, ofNat_eq s t, Int.ofNat.injEq]
+
+theorem descr_eq (d d' : Option (List Nat)) : descr d = descr d' ↔ d = d' := by
+  cases d <;> cases d' <;> simp only [descr, List.cons.injEq, true_and, ofNat_eq] <;> simp
+
+theorem line_pair (f : F) : ∃ a b, line f = [a, b] := by
+  cases f with
+  | nan s => exact ⟨_, _, rfl⟩
+  | inf s => cases s <;> exact ⟨_, _, rfl⟩
+  | zero s => exact ⟨_, _, rfl⟩
+  | fin m e => exact ⟨_, _, rfl⟩
+
+theorem nan_line {x y : F} (h : line x = line y) : nanF x = nanF y := by
+  cases x with
+  | nan s => cases y with
+    | inf t => cases t <;> simp [line] at h
+    | _ => simp_all [line, nanF]
+  | inf s => cases y with
+    | nan t => cases s <;> simp [line] at h
+    | _ => rfl
+  | zero s => cases y <;> simp_all [line, nanF]
+  | fin m e => cases y <;> simp_all [line, nanF]
+
+/-- An integer is on the line where no NaN is. -/
+theorem int_nan {x : Int} {y : F} (h : lineI x = line y) : nanF y = false := by
+  obtain ⟨n, hn⟩ : ∃ n, lineI x = [1, n] := ⟨_, rfl⟩
+  rw [hn] at h
+  cases y <;> simp_all [line, nanF]
+
+theorem sameF_iff (x y : F) : sameF x y = true ↔ line x = line y ∧ nanF x = false := by
+  simp only [sameF, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq]
+  exact ⟨fun ⟨⟨h, _⟩, e⟩ => ⟨e, h⟩, fun ⟨e, h⟩ => ⟨⟨h, nan_line e ▸ h⟩, e⟩⟩
+
+theorem sameFs_iff : ∀ xs ys : List F,
+    sameFs xs ys = true ↔ xs.flatMap line = ys.flatMap line ∧ xs.any nanF = false
+  | [], [] => by simp [sameFs]
+  | [], y :: ys => by obtain ⟨a, b, h⟩ := line_pair y; simp [sameFs, h]
+  | x :: xs, [] => by obtain ⟨a, b, h⟩ := line_pair x; simp [sameFs, h]
+  | x :: xs, y :: ys => by
+    obtain ⟨a, b, h⟩ := line_pair x
+    obtain ⟨a', b', h'⟩ := line_pair y
+    simp only [sameFs, Bool.and_eq_true, sameF_iff, sameFs_iff xs ys, List.flatMap_cons, h, h',
+      List.cons_append, List.nil_append, List.cons.injEq, List.any_cons, Bool.or_eq_false_iff]
+    constructor
+    · rintro ⟨⟨⟨p, q, _⟩, r⟩, s, t⟩; exact ⟨⟨p, q, s⟩, r, t⟩
+    · rintro ⟨⟨p, q, s⟩, r, t⟩; exact ⟨⟨⟨p, q, trivial⟩, r⟩, s, t⟩
+
+mutual
+theorem same_iff' : ∀ a b, same a b = true ↔
+    (flat a = flat b ∧ inner a b = .eq) ∧ holdsNan a = false
+  | .list xs, b => by
+    cases b <;> simp [same, flat, rank, body, inner, holdsNan, sames_iff xs]
+  | .map xs, b => by
+    cases b <;> simp [same, flat, rank, body, inner, holdsNan, samee_iff xs]
+  | .null, b => by cases b <;> simp [same, flat, rank, body, inner, holdsNan]
+  | .bool p, b => by
+    cases b <;> simp [same, flat, rank, body, inner, holdsNan]
+    rename_i q; cases p <;> cases q <;> simp
+  | .int x, b => by
+    cases b with
+    | int y => simp only [same, flat, rank, body, inner, holdsNan, beq_iff_eq, List.cons.injEq,
+        true_and, and_true]
+    | float y =>
+      simp only [same, flat, rank, body, inner, holdsNan, beq_iff_eq, List.cons.injEq, true_and,
+        and_true, Bool.and_eq_true, Bool.not_eq_true']
+      exact ⟨fun h => h.2, fun h => ⟨int_nan h, h⟩⟩
+    | _ => simp [same, flat, rank]
+  | .float x, b => by
+    cases b with
+    | int y =>
+      simp only [same, flat, rank, body, inner, holdsNan, beq_iff_eq, List.cons.injEq, true_and,
+        and_true, Bool.and_eq_true, Bool.not_eq_true']
+      exact and_comm
+    | float y => simp only [same, flat, rank, body, inner, holdsNan, sameF_iff, List.cons.injEq,
+        true_and, and_true]
+    | _ => simp [same, flat, rank]
+  | .str s, b => by
+    cases b <;> simp [same, flat, rank, body, inner, holdsNan, ofNat_eq]
+  | .bytes s, b => by
+    cases b <;> simp [same, flat, rank, body, inner, holdsNan, ofNat_eq]
+  | .vector s, b => by
+    cases b <;> simp only [same, flat, rank, body, inner, holdsNan, sameFs_iff] <;> simp
+theorem sames_iff : ∀ xs ys, sames xs ys = true ↔ cmps xs ys = .eq ∧ itemsHoldNan xs = false
+  | .nil, ys => by cases ys <;> simp [sames, cmps, itemsHoldNan]
+  | .cons x xs, .nil => by simp [sames, cmps]
+  | .cons x xs, .cons y ys => by
+    simp only [sames, cmps, itemsHoldNan, Bool.and_eq_true, Bool.or_eq_false_iff, then_eq, lex_eq,
+      same_iff' x y, sames_iff xs ys]
+    constructor
+    · rintro ⟨⟨p, q⟩, r, s⟩; exact ⟨⟨p, r⟩, q, s⟩
+    · rintro ⟨⟨p, r⟩, q, s⟩; exact ⟨⟨p, q⟩, r, s⟩
+theorem samee_iff : ∀ xs ys, samee xs ys = true ↔ cmpe xs ys = .eq ∧ entriesHoldNan xs = false
+  | .nil, ys => by cases ys <;> simp [samee, cmpe, entriesHoldNan]
+  | .cons .., .nil => by simp [samee, cmpe]
+  | .cons k v d es, .cons k' v' d' es' => by
+    simp only [samee, cmpe, entriesHoldNan, Bool.and_eq_true, Bool.or_eq_false_iff, then_eq, lex_eq,
+      same_iff' v v', samee_iff es es', beq_iff_eq, ofNat_eq, descr_eq]
+    constructor
+    · rintro ⟨⟨⟨k, p, q⟩, d⟩, r, s⟩; exact ⟨⟨⟨k, p, d⟩, r⟩, q, s⟩
+    · rintro ⟨⟨⟨k, p, d⟩, r⟩, q, s⟩; exact ⟨⟨⟨k, p, q⟩, d⟩, r, s⟩
+end
+
+/-- `=` holds exactly where the order ties and no NaN is held, at any depth. -/
+theorem same_iff (a b : Val) : same a b = true ↔ cmp a b = .eq ∧ holdsNan a = false := by
+  rw [same_iff', cmp, then_eq, lex_eq]
+
+/-- Why lists are read item by item: compared by type and content, `[1]` was not
+`[1.0]`, which the order ties. -/
+theorem content_parts_lists :
+    let one : Val := .list (.cons (.int 1) .nil)
+    let float : Val := .list (.cons (.float (.fin (2 ^ 52) (-52))) .nil)
+    one ≠ float ∧ same one float = true := by
+  refine ⟨by simp, ?_⟩
+  simp only [same, sames, nanF, lineI, line, scaled]
+  decide +kernel
 
 /-- Every NaN is one value, and every other number precedes it. -/
 theorem nan_last (n n' : Bool) (f : F) : cmp (.float (.nan n)) (.float (.nan n')) = .eq ∧

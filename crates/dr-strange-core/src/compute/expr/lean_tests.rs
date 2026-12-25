@@ -158,7 +158,8 @@ pub(crate) fn value(rng: &mut Rng, depth: u64) -> PropValue {
     }
 }
 
-/// `v` with one of its parts, a map entry's description included, drawn again.
+/// `v` with one of its parts, a map entry's key or description included, drawn
+/// again.
 fn nearly(rng: &mut Rng, v: &PropValue) -> PropValue {
     let mut v = v.clone();
     match &mut v {
@@ -168,11 +169,15 @@ fn nearly(rng: &mut Rng, v: &PropValue) -> PropValue {
         }
         PropValue::Map(es) if !es.is_empty() => {
             let i = rng.below(es.len() as u64) as usize;
-            let desc = es.values_mut().nth(i).unwrap();
-            match rng.below(2) {
+            let key = es.keys().nth(i).unwrap().clone();
+            let mut desc = es.remove(&key).unwrap();
+            let mut renamed = key;
+            match rng.below(3) {
                 0 => desc.value = nearly(rng, &desc.value),
+                1 => renamed.push('b'),
                 _ => desc.description = [None, Some("a".into())][rng.below(2) as usize].clone(),
             }
+            es.insert(renamed, desc);
         }
         _ => v = value(rng, 0),
     }
@@ -250,9 +255,10 @@ fn two_values_agree_with_the_lean_model() {
         };
         requests.push(format!("tcmp {} {}", sent(&a), sent(&b)));
         rust.push(format!(
-            "{} {}",
+            "{} {} {}",
             word(total_cmp(&a, &b)),
-            partial_cmp(&a, &b).map_or("none".into(), word)
+            partial_cmp(&a, &b).map_or("none".into(), word),
+            compare(CmpOp::Eq, &a, &b)
         ));
     }
     agree(&requests, &rust);

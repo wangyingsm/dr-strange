@@ -844,13 +844,19 @@ pub fn total_cmp(a: &PropValue, b: &PropValue) -> std::cmp::Ordering {
     }
 }
 
+/// What `=` answers: numbers by value, a NaN equal to nothing, a list or a map
+/// item by item, and otherwise the same type and content.
 fn values_eq(a: &PropValue, b: &PropValue) -> bool {
     use PropValue::*;
     match (a, b) {
-        // numeric equality across Int/Float
         (Int(_), _) | (Float(_), _) => partial_cmp(a, b) == Some(std::cmp::Ordering::Equal),
-        // everything else: structural equality (Null==Null, Str, Bytes,
-        // Vector, List, Map). NaN inside a Vector/List won't be equal — fine.
+        (List(x), List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| values_eq(p, q)),
+        (Map(x), Map(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y).all(|((ka, pa), (kb, pb))| {
+                    ka == kb && values_eq(&pa.value, &pb.value) && pa.description == pb.description
+                })
+        }
         _ => a == b,
     }
 }
@@ -1161,6 +1167,28 @@ mod tests {
         assert!(b(&p("name").ne(5), &n)); // not-equal of incomparable is true
         // missing property compared → false
         assert!(!b(&p("missing").ge(0), &n));
+    }
+
+    /// `=` and `IN` read a list or a map item by item, as they read the items.
+    #[test]
+    fn equality_reaches_into_lists_and_maps() {
+        let list = |v: PropValue| PropValue::List(vec![v, PropValue::Str("x".into())]);
+        let map = |v: PropValue| PropValue::Map([("k".to_string(), PropDesc::new(v))].into());
+        let (int, float) = (PropValue::Int(1), PropValue::Float(1.0));
+        for nest in [&list as &dyn Fn(PropValue) -> PropValue, &map] {
+            let (a, b) = (nest(int.clone()), nest(float.clone()));
+            assert!(compare(CmpOp::Eq, &a, &b), "{a:?} {b:?}");
+            assert!(compare(CmpOp::Eq, &b, &a));
+            assert!(!compare(CmpOp::Ne, &a, &b));
+            assert!(compare(CmpOp::Eq, &nest(a.clone()), &nest(b.clone())));
+            assert!(member_of(&a, &PropValue::List(vec![b])));
+            let nan = nest(PropValue::Float(f64::NAN));
+            assert!(!compare(CmpOp::Eq, &nan, &nan));
+            assert!(!compare(CmpOp::Eq, &a, &nest(PropValue::Int(2))));
+        }
+        let short = PropValue::List(vec![int.clone()]);
+        assert!(!compare(CmpOp::Eq, &short, &list(int)));
+        assert!(!compare(CmpOp::Eq, &list(float), &short));
     }
 
     #[test]

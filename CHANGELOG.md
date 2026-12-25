@@ -34,6 +34,9 @@ All notable changes to Dr Strange are documented here. The format is based on
   key between them. A negative NaN, which dividing zero by zero gives on x86,
   was likewise apart from other NaNs and sorted before every number; every NaN
   is now one value, sorted after them.
+- **`=` and `IN` compare lists and maps item by item.** `1 = 1.0` held but
+  `[1] = [1.0]` did not, though `DISTINCT` took the two lists for one, so a
+  list or a map holding `7` missed one holding `7.0`.
 
 ## [3.4.0] - 2026-12-25
 

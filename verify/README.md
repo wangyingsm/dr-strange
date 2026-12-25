@@ -191,14 +191,16 @@ which addresses the server may connect to when a client names a URL, tested by
 | `partial_exact` | So a filter compares exactly too, a NaN incomparable. |
 | `rounded_alone_ties` | Why the tie is settled: `2⁵³ + 1` rounds to `2⁵³`, and a filter comparing the rounded integer alone called the two equal. |
 
-`Drsg/Order.lean`: the order over property values, `total_cmp` and
-`partial_cmp` in the same file, tested by the same `lean_tests`.
+`Drsg/Order.lean`: the order over property values and their equality,
+`total_cmp`, `partial_cmp` and `values_eq` in the same file, tested by the same `lean_tests`.
 
 | Theorem | What the engine relies on |
 |---|---|
 | `cmp_pre` | `total_cmp` is a total preorder over every value, lists and maps at any depth: what `sort_by` and an ordered set need of it. |
 | `int_float` | Its place for an integer against a float is the one `cmp_int_float` answers. |
-| `filter_agrees` | Wherever a filter can compare two values, the order answers the same, so `DISTINCT` and grouping never part two booleans, strings or numbers `=` calls equal. |
+| `filter_agrees` | Wherever a filter can compare two values, the order answers the same, so `WHERE` and `ORDER BY` never disagree. |
+| `same_iff` | `=` holds exactly where the order ties and neither value holds a NaN, lists and maps at any depth, so `DISTINCT` and grouping never part what `=` calls equal. |
+| `content_parts_lists` | Why `=` reads a list item by item: by type and content `[1]` was not `[1.0]`, which `DISTINCT` held as one. |
 | `nan_last` | Every NaN is one value, after every other number. |
 | `total_order_parts_the_zeros` | Why floats are not in IEEE `totalOrder`: it parted `-0.0` from `0.0`, which `=` calls equal, and put a negative NaN before every number. |
 

@@ -114,7 +114,9 @@ MATCH (n) WHERE n.year IN [2020, 2021] RETURN n   -- literal list
 ```
 
 A list is tested by element, using the same equality `=` uses, so `7` matches a
-stored `7.0`. A map is tested by **key**, not value. A literal list on the right
+stored `7.0`. Two lists, or two maps, are equal when their items are, so a list
+holding `7` equals one holding `7.0`. As the right-hand side of `IN`, a map is
+tested by **key**, not value. A literal list on the right
 is expanded into equalities at compile time; any other right-hand side is
 evaluated per row.
 
