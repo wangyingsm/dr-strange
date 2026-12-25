@@ -238,6 +238,28 @@ replay a group at once, `bind`, `binding` and `unbind` of `Relay` in
 | `order_does_not_matter` | So the order answers were served in, the order ids are read in, and repeats of either never change the run. |
 | `first_id_decided` | Why two runs hold nothing: by the first bound id read, one call was held to either run, as a hash set happened to order it. |
 
+`Drsg/Canon.lean`: what a replay key covers, `NodeKey::of`, `NodeKey::child` and
+`CallIds::position` in `crates/dr-strange-replay/src/canon.rs`, by which a
+recorded answer is found, tested by `canon::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `message_exact` | The bytes a message's key hashes are those of no other message, and under no other parent: its role, its blocks, their order and boundaries, a result's error flag and media all count. |
+| `parts_exact` | The same for a node that is not a message: its kind and its parts, however they are split. |
+| `conversation_exact` | So two conversations have one key only when they began in the same environment and hold the same messages, or where SHA-256 cut to 96 bits gave two of the inputs they hashed one digest. |
+| `positions_iff` | Tool-call ids are numbered alike in two conversations exactly when the same places share an id in both: the ids a run happened to use never matter, and which call a result answers always does. |
+| `tags_alone_collide` | Why every field has its length: by tags alone, the texts `a` and `b` are written as the one text `aTb`. |
+
+`Drsg/Json.lean`: JSON written with sorted keys, `sorted_json` in
+`crates/dr-strange-replay/src/canon.rs`, the form in which a tool's input and
+its definition enter a replay key, tested by `canon::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `sorted_exact` | Two values are written alike exactly when they are the same but for the order of their objects' keys, at any depth: a client that orders an input otherwise finds its recording, and inputs that differ anywhere never share a key. |
+| `unsorted_differ` | Why the keys are sorted: written in the order its map holds them, one object has two texts. |
+| `unescaped_collide` | Why strings are escaped: without, the array of `a` and `b` is written as that of the one string `a","b`. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -251,7 +273,9 @@ replay a group at once, `bind`, `binding` and `unbind` of `Relay` in
   whose content lines read like headers, 20 000 each of dates, day numbers
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
   sums, 20 000 integers against floats, 1 000 histories of a plane's counters,
-  20 000 event streams, 20 000 tool names and 5 000 group replays
+  20 000 event streams, 20 000 tool names, 5 000 group
+  replays, 20 000 replay keys and 5 000 conversations' call ids, and
+  20 000 JSON values
   (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
@@ -308,6 +332,19 @@ replay a group at once, `bind`, `binding` and `unbind` of `Relay` in
   UTF-8; it spells out the characters an event's name is trimmed of, and the
   test sends some of them. It stops at the events: what each format assembles
   from them is not modelled.
+- **That a replay key's parts are what the readers made of the wire.** The key
+  model starts from a canonical message. What a reader drops or joins on the way
+  there, whitespace round a text or the text parts of one tool result, is not
+  in the key by design, and a picture is keyed as the unmodelled part it was
+  before media was read. An environment's parts are given as text. The hash is
+  any function of 24 digits: the theorem names the collision rather than assume
+  there is none.
+- **That a JSON number is its text.** The JSON model holds a number as the text
+  `serde_json` writes it as, so `1` and `1.0` are two values; that two numbers
+  never share a text is `serde_json`'s claim, not proved here. The keys of an
+  object are distinct, as its map holds them. The gate tests it with
+  `serde_json/preserve_order` on: with the default map, sorted already, a
+  missing sort would not show.
 - **That a `robots.txt` path is ASCII.** The model compares characters, the
   code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
   path reaches the fetcher percent-encoded.

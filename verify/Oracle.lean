@@ -229,6 +229,57 @@ def runsText : Binding.St → List String → List String
       s!"{own}/{if others.isEmpty then "-" else ",".intercalate (others.map toString)}" :: runsText s ws
     | _ => runsText (Binding.step s .unbind) ws
 
+/-- A block of a `key` request: its letter, then its fields as hex. -/
+def canonBlock (w : String) : Option Canon.Block :=
+  let bytes := fun (w : String) => (unhex w).getD []
+  let rec pairs : List String → List (List Nat × List Nat)
+    | k :: v :: rest => (bytes k, bytes v) :: pairs rest
+    | _ => []
+  match w.splitOn ":" with
+  | ["t", t] => some (.text (bytes t))
+  | ["u", c, n, i] => some (.use (bytes c) (bytes n) (bytes i))
+  | "r" :: c :: e :: t :: ms => some (.result (bytes c) (e == "1") (bytes t) (pairs ms))
+  | ["p", k, v] => some (.part (bytes k) (bytes v))
+  | _ => none
+
+/-- The role a `key` request names. -/
+def canonRole : String → Canon.Role
+  | "system" => .system | "user" => .user | "assistant" => .assistant | _ => .tool
+
+/-- The text a hex word spells in UTF-8. -/
+def charsOf (w : String) : List Char :=
+  ((String.fromUTF8? (ByteArray.mk (((unhex w).getD []).map (·.toUInt8)).toArray)).getD "").toList
+
+mutual
+
+/-- A value of a `json` request, and the words after it: `z`, `y` and `n` for
+null, true and false, `#` a number, `s` a string, `[` items `]`, and `{` pairs
+`}`, each a key and a value. -/
+partial def jsonValue : List String → Json.Value × List String
+  | "z" :: ws => (.null, ws)
+  | "y" :: ws => (.bool true, ws)
+  | "n" :: ws => (.bool false, ws)
+  | "#" :: t :: ws => (.num (charsOf t), ws)
+  | "s" :: t :: ws => (.str (charsOf t), ws)
+  | "[" :: ws => let (xs, ws) := jsonItems ws; (.arr xs, ws)
+  | "{" :: ws => let (ps, ws) := jsonPairs ws; (.obj ps, ws)
+  | ws => (.null, ws.drop 1)
+
+/-- The items up to the `]`. -/
+partial def jsonItems : List String → List Json.Value × List String
+  | [] => ([], [])
+  | "]" :: ws => ([], ws)
+  | ws => let (x, ws) := jsonValue ws; let (xs, ws) := jsonItems ws; (x :: xs, ws)
+
+/-- The pairs up to the `}`. -/
+partial def jsonPairs : List String → List (List Char × Json.Value) × List String
+  | [] => ([], [])
+  | "}" :: ws => ([], ws)
+  | k :: ws =>
+    let (x, ws) := jsonValue ws; let (ps, ws) := jsonPairs ws; ((charsOf k, x) :: ps, ws)
+
+end
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -340,6 +391,11 @@ def answer (line : String) : String :=
     let text := fun w => ((String.fromUTF8? (ByteArray.mk ((bytes w).map (·.toUInt8)).toArray)).getD "").toList
     verdict (Tools.names (text s) (text t) (text n))
   | "runs" :: ws => " ".intercalate (runsText {} ws)
+  | "key" :: p :: r :: bs =>
+    hex (Canon.childInput (bytes p) ⟨canonRole r, bs.filterMap canonBlock⟩)
+  | "keyof" :: ps => hex (Canon.ofInput (ps.map bytes))
+  | "positions" :: ids => fields (Canon.positions [] ids)
+  | "json" :: ws => hexText (Json.sortedJson (jsonValue ws).1)
   | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
   | _ => s!"unknown request: {line}"

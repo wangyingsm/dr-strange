@@ -135,6 +135,11 @@ All notable changes to Dr Strange are documented here. The format is based on
   where it is true and where it is false, so `NOT (d.a = 1 AND d.b = 2)` also
   keeps a node with `b = 3` and no `a`, as openCypher does, where it was
   dropped.
+- **A digest merges the names the model said are one.** The model names a pair
+  as `K|Key`, and the answer was split at its first `|`. With entities `a|b` and
+  `a|b|c`, saying they are one left both and folded an unrelated `a` into a new
+  node `b|a|b|c`. The answer is now matched to the pair it was asked about, and
+  a line two pairs share merges neither.
 
 ## [3.3.1] - 2026-12-22
 

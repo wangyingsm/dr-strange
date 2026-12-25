@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ahash::AHashMap;
 use anyhow::Result;
 
 use crate::provider::Chat;
@@ -56,6 +57,13 @@ pub struct IdentityReport {
 struct Pair {
     inner: String,
     outer: String,
+}
+
+impl Pair {
+    /// The line this pair is put to the model as, and named back by.
+    fn line(&self) -> String {
+        format!("{}|{}", self.inner, self.outer)
+    }
 }
 
 /// The model's verdict per pair: `{"same": ["<inner>|<outer>", …]}` — only the
@@ -165,7 +173,8 @@ fn adjudicate(
          `Attention Is All You Need`). When unsure, leave the pair out.\n";
     let mut user = String::from("Pairs:\n");
     for p in pairs {
-        user.push_str(&format!("{}|{}\n", p.inner, p.outer));
+        user.push_str(&p.line());
+        user.push('\n');
     }
     // A one-line description apiece is what makes an abbreviation decidable.
     let described: Vec<&String> = pairs
@@ -196,20 +205,21 @@ fn adjudicate(
 
     let parsed: SameReply =
         serde_json::from_str(crate::ask::extract_json(&reply.text)).unwrap_or_default();
-    let valid: BTreeSet<String> = pairs
-        .iter()
-        .map(|p| format!("{}|{}", p.inner, p.outer))
-        .collect();
+    // `None` where two pairs share a line: a name may hold the separator.
+    let mut asked: AHashMap<String, Option<&Pair>> = AHashMap::with_capacity(pairs.len());
+    for p in pairs {
+        asked
+            .entry(p.line())
+            .and_modify(|pair| *pair = None)
+            .or_insert(Some(p));
+    }
     let mut renames = Renames::new();
     for line in parsed.same {
-        let line = line.trim();
-        if !valid.contains(line) {
-            continue; // invented pair — ignore
-        }
-        if let Some((inner, outer)) = line.split_once('|') {
+        // A line no pair was put as, or more than one, merges nothing.
+        if let Some(Some(pair)) = asked.get(line.trim()) {
             // The longer, more explicit name survives: it is the one a reader
             // (or a later question) is most likely to use.
-            renames.insert(inner.to_string(), outer.to_string());
+            renames.insert(pair.inner.clone(), pair.outer.clone());
         }
     }
     Ok(resolve_chains(renames))
@@ -329,6 +339,32 @@ mod tests {
             let (renames, _) = resolve(&chat, &c, &BTreeMap::new(), &BTreeMap::new()).unwrap();
             assert!(renames.is_empty(), "reply {reply:?} should merge nothing");
         }
+    }
+
+    #[test]
+    fn a_name_holding_the_separator_merges_the_pair_that_was_named() {
+        let chat = MockProvider::new(vec![r#"{"same":["a|b|a|b|c"]}"#.into()], 4);
+        let c = counts(&[("a|b", 1), ("a|b|c", 1), ("z", 1)]);
+        let (renames, report) = resolve(&chat, &c, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+        assert_eq!(
+            renames.into_iter().collect::<Vec<_>>(),
+            [("a|b".to_string(), "a|b|c".to_string())]
+        );
+        assert_eq!(report.after, 2);
+    }
+
+    #[test]
+    fn a_line_two_pairs_are_written_as_merges_neither() {
+        let c = counts(&[("a", 1), ("a|xaay", 1), ("a|a", 1), ("xaay", 1)]);
+        let keys: Vec<String> = c.keys().cloned().collect();
+        let written = containment_pairs(&keys, &BTreeMap::new())
+            .iter()
+            .filter(|p| p.line() == "a|a|xaay")
+            .count();
+        assert_eq!(written, 2, "the line must be ambiguous for this to test it");
+        let chat = MockProvider::new(vec![r#"{"same":["a|a|xaay"]}"#.into()], 4);
+        let (renames, _) = resolve(&chat, &c, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
     #[test]
