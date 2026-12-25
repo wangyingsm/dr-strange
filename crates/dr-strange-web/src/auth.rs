@@ -204,8 +204,8 @@ pub const MAX_LOCKOUT: Duration = Duration::from_secs(300);
 /// client rotating source addresses: past this the idle-longest entry is
 /// forgotten, which weakens the throttle for that flood and nothing else.
 pub const TRACKED_PEERS: usize = 4096;
-/// A peer that has been quiet this long is forgotten — its failures no
-/// longer count, and its entry no longer costs memory.
+/// A peer quiet this long is the first to be forgotten when the table is full;
+/// until then its failures count, however old.
 const FORGET_AFTER: Duration = Duration::from_secs(15 * 60);
 
 /// Per-peer brute-force protection on the bearer check, in memory and
