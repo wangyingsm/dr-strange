@@ -18,6 +18,7 @@ import Drsg.Tools
 import Drsg.Binding
 import Drsg.Canon
 import Drsg.Json
+import Drsg.Gate
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -344,3 +345,45 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Json.unescaped_collide' does not depend on any axioms -/
 #guard_msgs in #print axioms Json.unescaped_collide
+
+/-- info: 'Drsg.Gate.ctEq_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.ctEq_iff
+
+/-- info: 'Drsg.Gate.admits_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.admits_iff
+
+/-- info: 'Drsg.Gate.network_needs_the_token' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.network_needs_the_token
+
+/-- info: 'Drsg.Gate.tokenless_is_local' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.tokenless_is_local
+
+/-- info: 'Drsg.Gate.a_replica_only_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.a_replica_only_reads
+
+/-- info: 'Drsg.Gate.carriesToken_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.carriesToken_iff
+
+/-- info: 'Drsg.Gate.relay_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.relay_iff
+
+/-- info: 'Drsg.Gate.a_proxy_was_let_in' does not depend on any axioms -/
+#guard_msgs in #print axioms Gate.a_proxy_was_let_in
+
+/-- info: 'Drsg.Gate.counted_as_the_proxy_saw' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.counted_as_the_proxy_saw
+
+/-- info: 'Drsg.Gate.the_client_chose' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.the_client_chose
+
+/-- info: 'Drsg.Gate.others_are_untouched' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.others_are_untouched
+
+/-- info: 'Drsg.Gate.the_token_clears' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.the_token_clears
+
+/-- info: 'Drsg.Gate.compared_cost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.compared_cost
+
+/-- info: 'Drsg.Gate.guesses_a_day' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.guesses_a_day

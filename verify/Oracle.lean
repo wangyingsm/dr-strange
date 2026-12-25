@@ -280,6 +280,43 @@ partial def jsonPairs : List String → List (List Char × Json.Value) × List S
 
 end
 
+/-- A flag. -/
+def flag (w : String) : Bool := w == "1"
+
+/-- A token, or `none` for one not set or not presented. -/
+def tokenWord (w : String) : Option (List Nat) := if w == "none" then none else some ((unhex w).getD [])
+
+/-- An origin by its class. -/
+def origin : String → Gate.Origin
+  | "absent" => .absent
+  | "loopback" => .loopback
+  | "network" => .network
+  | _ => .foreign
+
+/-- What a method needs, by name. -/
+def access : String → Gate.Access
+  | "read" => .read
+  | "write" => .write
+  | _ => .admin
+
+/-- The addresses the test forwards, in the form Rust prints. -/
+def client (s : List Char) : Option String :=
+  let s := String.ofList s
+  if ["10.0.0.1", "203.0.113.9", "2001:db8::7", "127.0.0.1"].contains s then some s else none
+
+/-- A presented token: address, milliseconds, whether it is the right one. -/
+def guess (w : String) : Option Gate.Try :=
+  match w.splitOn ":" with
+  | [p, t, r] => some ⟨p.toNat!, t.toNat!, flag r⟩
+  | _ => none
+
+/-- What a presented token met. -/
+def met : Gate.Verdict → String
+  | .locked w => s!"l{w}"
+  | .passed => "p"
+  | .wrong => "w"
+  | .throttled w => s!"t{w}"
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -398,6 +435,16 @@ def answer (line : String) : String :=
   | "json" :: ws => hexText (Json.sortedJson (jsonValue ws).1)
   | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
+  | ["starts", b, t, f, n] => verdict (Gate.starts ⟨flag b, tokenWord t, flag f, flag n⟩)
+  | ["admit", b, t, f, n, a, o, fwd, g] =>
+    verdict (Gate.admits ⟨flag b, tokenWord t, flag f, flag n⟩ (access a) ⟨origin o, flag fwd, tokenWord g⟩)
+  | ["page", b, t, f, n, pt, fwd, peer, host] =>
+    verdict (Gate.carriesToken ⟨flag b, tokenWord t, flag f, flag n⟩ (flag pt) (flag fwd) (flag peer)
+      (flag host))
+  | ["relays", peer, fwd, host, o] => verdict (Gate.relays (flag peer) (flag fwd) (flag host) (origin o))
+  | "counted" :: here :: peer :: ls =>
+    Gate.key client (flag here) peer (ls.map fun l => (bytes l).map Char.ofNat)
+  | "guesses" :: ws => " ".intercalate ((Gate.verdicts Gate.empty (ws.filterMap guess)).map met)
   | _ => s!"unknown request: {line}"
 
 /-- Answers every line of stdin. -/

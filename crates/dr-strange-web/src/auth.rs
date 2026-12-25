@@ -329,6 +329,12 @@ impl AllowedOrigins {
         Self { extra }
     }
 
+    /// Exactly these configured origins (tests).
+    #[cfg(test)]
+    pub(crate) fn of(extra: Vec<String>) -> Self {
+        Self { extra }
+    }
+
     /// Is this `Origin` header value trusted? A loopback host (any port) or an
     /// exact configured origin. `null` and non-loopback hosts are not.
     pub fn allows(&self, origin: &str) -> bool {

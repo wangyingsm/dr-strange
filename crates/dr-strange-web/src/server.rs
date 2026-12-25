@@ -216,6 +216,24 @@ fn resolve_credentials(
     headers: &HeaderMap,
     ws_token: Option<String>,
 ) -> Result<Credentials, Box<Response>> {
+    credentials_of(&state.origins, state.bind_is_loopback, headers, ws_token).ok_or_else(|| {
+        Box::new(
+            (
+                StatusCode::FORBIDDEN,
+                "cross-origin request refused (Origin not allowed)",
+            )
+                .into_response(),
+        )
+    })
+}
+
+/// The credentials a request presents, or `None` for a disallowed `Origin`.
+fn credentials_of(
+    origins: &AllowedOrigins,
+    bind_is_loopback: bool,
+    headers: &HeaderMap,
+    ws_token: Option<String>,
+) -> Option<Credentials> {
     // An allowed Origin is only "our own local UI" when the listener is
     // loopback-bound, the origin itself is loopback, and nothing forwarded
     // the request: on any other bind the same page is served to whoever can
@@ -227,21 +245,11 @@ fn resolve_credentials(
     // *disallowed* Origin stands regardless — that is the CSRF guard, not
     // the fallback.
     let local_ui = match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        Some(origin) if state.origins.allows(origin) => {
-            local_ui_for(origin, state.bind_is_loopback, headers)
-        }
-        Some(_) => {
-            return Err(Box::new(
-                (
-                    StatusCode::FORBIDDEN,
-                    "cross-origin request refused (Origin not allowed)",
-                )
-                    .into_response(),
-            ));
-        }
+        Some(origin) if origins.allows(origin) => local_ui_for(origin, bind_is_loopback, headers),
+        Some(_) => return None,
         None => false,
     };
-    Ok(Credentials {
+    Some(Credentials {
         bearer: bearer_of(headers).or(ws_token),
         local_ui,
     })
@@ -2297,6 +2305,9 @@ async fn stats_notification(state: &Arc<AppState>) -> Option<String> {
         .flatten()?;
     Some(json!({ "jsonrpc": "2.0", "method": "db.stats", "params": stats }).to_string())
 }
+
+#[cfg(test)]
+mod lean_tests;
 
 #[cfg(test)]
 mod tests {

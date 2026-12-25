@@ -260,6 +260,22 @@ its definition enter a replay key, tested by `canon::lean_tests`.
 | `unsorted_differ` | Why the keys are sorted: written in the order its map holds them, one object has two texts. |
 | `unescaped_collide` | Why strings are escaped: without, the array of `a` and `b` is written as that of the one string `a","b`. |
 
+`Drsg/Gate.lean`: who the server answers and how fast a token can be guessed,
+`auth.rs`, `server.rs`, `assets.rs` and `replay.rs` in `crates/dr-strange-web/src`,
+tested by `server::lean_tests`.
+
+| Theorem | What the server relies on |
+|---|---|
+| `admits_iff` | A request is admitted exactly where its origin is allowed, it asks no more than a read of a replica, and it presents the token, or none is set and it is a loopback page on a loopback listener that no proxy forwarded. |
+| `network_needs_the_token` | A request that shows it came from elsewhere, by the listener, a proxy's header or its origin, is admitted only with the token. |
+| `tokenless_is_local` | A server that starts without a token listens on loopback and lists no origin off it. |
+| `a_replica_only_reads` | A replica admits no write, token or not. |
+| `carriesToken_iff` | The page carries the token only for a loopback peer and `Host`, on a loopback listener, unforwarded, with no origin listed off loopback. |
+| `relay_iff` | The replay routes, which take no token, answer exactly a loopback peer with a loopback `Host`, no `Origin` and no proxy's header. |
+| `counted_as_the_proxy_saw` | Behind a proxy on this machine a guess is counted against the address the proxy names, whatever the client sent, whether the proxy extends the last `X-Forwarded-For` line or adds its own. |
+| `guesses_a_day` | An address that never presents the token has at most 301 guesses compared with it in a day, whoever else is guessing. |
+| `a_proxy_was_let_in`, `the_client_chose` | Why a proxy's headers are read, and why from the last line: a proxied request opened the replay routes, and a client chose the address it was counted as. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -275,7 +291,8 @@ its definition enter a replay key, tested by `canon::lean_tests`.
   sums, 20 000 integers against floats, 1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and
-  20 000 JSON values
+  20 000 JSON values, 20 000 each of servers, requests and forwarded headers
+  at the auth gate, and 1 000 runs of 60 guesses
   (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
@@ -351,5 +368,12 @@ its definition enter a replay key, tested by `canon::lean_tests`.
 - **That `validUtf8` is `String::from_utf8`.** The theorems take any validator;
   the oracle uses Lean's, and the test compares the two on every declaration
   it parses.
+- **That the throttle remembers an address, and sees its guesses one at a
+  time.** The model's table never fills; the server's holds 4096 addresses and
+  then forgets the quietest, so a guesser with thousands of addresses is
+  bounded per address only until then. Guesses in flight together are all
+  compared before the first is counted. The model takes a header's class
+  (loopback or not, forwarded or not) as given; the test sends real `Host`,
+  `Origin` and peer values of each class.
 - **Lean's kernel and its three standard axioms** (`propext`,
   `Classical.choice`, `Quot.sound`), which `Drsg/Audit.lean` pins per theorem.
