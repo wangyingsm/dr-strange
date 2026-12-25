@@ -17,6 +17,7 @@ import Drsg.Tail
 import Drsg.Nearest
 import Drsg.Cycles
 import Drsg.Shortest
+import Drsg.Components
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
@@ -398,6 +399,18 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Shortest.whole_laws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shortest.whole_laws
+
+/-- info: 'Drsg.Components.one_component_iff_joined' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Components.one_component_iff_joined
+
+/-- info: 'Drsg.Components.named_by_the_smallest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Components.named_by_the_smallest
+
+/-- info: 'Drsg.Components.every_node_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Components.every_node_once
+
+/-- info: 'Drsg.Components.the_count_is_of_components' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Components.the_count_is_of_components
 
 /-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counters.counters_are_scan

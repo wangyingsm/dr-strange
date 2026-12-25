@@ -19,6 +19,7 @@ import Drsg.Tail
 import Drsg.Nearest
 import Drsg.Cycles
 import Drsg.Shortest
+import Drsg.Components
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools

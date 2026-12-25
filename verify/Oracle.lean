@@ -582,6 +582,11 @@ def answer (line : String) : String :=
     match Cycles.cycles succ limit.toNat! nodes with
     | [] => "-"
     | cs => " ".intercalate (cs.map fun c => ",".intercalate (c.map toString))
+  | "components" :: ws =>
+    let (nodes, succ) := graph ws
+    let (rows, count) := Components.components nodes
+      (nodes.flatMap fun v => (succ v).map fun u => (v, u))
+    " ".intercalate (toString count :: rows.map fun r => s!"{r.1}:{r.2}")
   | "path" :: s :: t :: ws =>
     let (nodes, adj) := arcs ws
     let list := fun (xs : List Nat) => if xs.isEmpty then "-" else ",".intercalate (xs.map toString)

@@ -260,6 +260,17 @@ in, tested by `api::cache::lean_tests`.
 | `none_iff_barred` | No path is answered exactly when every way there costs infinity, or there is none. |
 | `whole_laws` | The laws the three ask of costs can be kept: whole numbers keep them. |
 
+`Drsg/Components.lean`: connected components, `connected_components` and its
+`UnionFind` in `crates/dr-strange-core/src/compute/algo.rs`, tested by
+`compute::algo::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `one_component_iff_joined` | Two nodes are given one component exactly when edges join them, whichever way each points. |
+| `named_by_the_smallest` | A component is named by its smallest node, so its name does not depend on the order edges are read in. |
+| `every_node_once` | Every node is answered once, in ascending order. |
+| `the_count_is_of_components` | The count is the number of components. |
+
 `Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
 transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
 against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
@@ -361,7 +372,8 @@ tested by `server::lean_tests`.
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
   sums, 20 000 integers against floats, 20 000 pairs of values, 5 000 `RETURN`s
   run over a real graph, 20 000 each of nearest-`k` cuts and filtered rankings,
-  20 000 each of orders, of cycles found and of shortest paths,
+  20 000 each of orders, of cycles found, of shortest paths and of
+  components,
   1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and

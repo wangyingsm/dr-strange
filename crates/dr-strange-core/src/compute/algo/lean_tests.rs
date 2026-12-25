@@ -1,7 +1,8 @@
 //! `toposort` and `cycles` against the Lean model (`verify/Drsg/Cycles.lean`),
-//! and `shortest_path` against its own (`verify/Drsg/Shortest.lean`), over small
-//! graphs whose nodes scan in any order and whose edges may be said twice, close
-//! on themselves, or leave the scanned nodes.
+//! `shortest_path` against its own (`verify/Drsg/Shortest.lean`) and
+//! `connected_components` against its own (`verify/Drsg/Components.lean`), over
+//! small graphs whose nodes scan in any order and whose edges may be said twice,
+//! close on themselves, or leave the scanned nodes.
 
 use std::sync::Arc;
 
@@ -142,6 +143,24 @@ fn the_cycles_found_agree_with_the_lean_model() {
             true => "-".into(),
             false => found.iter().map(cycle).collect::<Vec<_>>().join(" "),
         });
+    }
+    agree(&requests, &rust);
+}
+
+#[test]
+fn the_components_agree_with_the_lean_model() {
+    let mut rng = Rng::seeded(0xC0B0);
+    let (mut requests, mut rust) = (Vec::new(), Vec::new());
+    for _ in 0..cases(20_000) {
+        let mut graph = Small::random(&mut rng);
+        // Few enough edges that a graph often falls apart.
+        for (_, to) in &mut graph.0 {
+            to.truncate(rng.below(3) as usize);
+        }
+        requests.push(format!("components{}", graph.words()));
+        let (rows, count) = connected_components(&graph, None).unwrap();
+        let row = |(v, c): &(NodeId, NodeId)| format!(" {}:{}", v.0, c.0);
+        rust.push(count.to_string() + &rows.iter().map(row).collect::<String>());
     }
     agree(&requests, &rust);
 }
