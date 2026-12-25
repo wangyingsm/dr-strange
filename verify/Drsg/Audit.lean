@@ -14,6 +14,7 @@ import Drsg.Sum
 import Drsg.Compare
 import Drsg.Order
 import Drsg.Tail
+import Drsg.Nearest
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
@@ -329,6 +330,27 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Tail.page_rest' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Tail.page_rest
+
+/-- info: 'Drsg.Nearest.nearer_pre' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.nearer_pre
+
+/-- info: 'Drsg.Nearest.kept_is_the_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.kept_is_the_first
+
+/-- info: 'Drsg.Nearest.any_order_answers_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.any_order_answers_alike
+
+/-- info: 'Drsg.Nearest.fewer_are_the_first_of_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.fewer_are_the_first_of_more
+
+/-- info: 'Drsg.Nearest.live_is_the_first_let_through' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.live_is_the_first_let_through
+
+/-- info: 'Drsg.Nearest.dropped_last_costs_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.dropped_last_costs_nothing
+
+/-- info: 'Drsg.Nearest.distance_alone_keeps_either' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.distance_alone_keeps_either
 
 /-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counters.counters_are_scan

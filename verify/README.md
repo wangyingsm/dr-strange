@@ -218,6 +218,20 @@ which addresses the server may connect to when a client names a URL, tested by
 | `sort_ordered`, `sort_perm`, `sort_stable` | `ORDER BY` puts the tuples in the order asked for, the same tuples, and leaves those its keys tie as they were. |
 | `pages_join`, `page_rest` | Over one ordering, a page by `SKIP` and `LIMIT` and the next hold every tuple of both once. |
 
+`Drsg/Nearest.lean`: the nearest `k`, `top_k` in
+`crates/dr-strange-core/src/storage/vector.rs`, and `ranked_live` in
+`crates/dr-strange-core/src/api/cache/mod.rs`, which every vector search ends
+in, tested by `api::cache::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `kept_is_the_first` | A heap that pops its last item whenever it holds more than `k` is left with the first `k` of all the items, by distance and then id, however the heap is laid out. |
+| `any_order_answers_alike` | So the order the items came in does not change the answer, |
+| `fewer_are_the_first_of_more` | and asking for fewer answers the first of what asking for more does. |
+| `live_is_the_first_let_through` | Asking for four times as many until `k` hits may be answered gives the first `k` a filter lets through, as if it had run before the cut. |
+| `dropped_last_costs_nothing` | A hit no metric can score ranks last, so dropping it costs no slot, and one search is enough. |
+| `distance_alone_keeps_either` | Why ties are broken by id: by distance alone, which of two tied items was kept was up to the heap. |
+
 `Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
 transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
 against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
@@ -318,7 +332,8 @@ tested by `server::lean_tests`.
   whose content lines read like headers, 20 000 each of dates, day numbers
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
   sums, 20 000 integers against floats, 20 000 pairs of values, 5 000 `RETURN`s
-  run over a real graph, 1 000 histories of a plane's counters,
+  run over a real graph, 20 000 each of nearest-`k` cuts and filtered rankings,
+  1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and
   20 000 JSON values, 20 000 each of servers, requests, forwarded headers and
@@ -373,6 +388,12 @@ tested by `server::lean_tests`.
   rows' values as given and does not model `sum` and `avg`; `Sum.lean` has the
   integer `sum`. `pages_join` is over one table: two queries for two pages
   order ties alike only while the graph is unchanged between them.
+- **That `BinaryHeap` pops a greatest item, and a search answers the first of
+  one ranking.** `kept_is_the_first` holds for any heap that does the first. The
+  second is so of a scan; an index is approximate, and may miss a near vector.
+  A test beside the model's compares the two on graphs small enough that the
+  index reaches every vector. How a distance is computed is not modelled, only
+  that it is never a NaN, which that test checks.
 - **That a counter's map is its non-zero counts.** The counters model reads a
   map as a function, an absent name as 0; the row drops a count that reaches
   zero and a scan writes none, and the test compares the two maps whole. It

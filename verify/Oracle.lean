@@ -535,6 +535,18 @@ def answer (line : String) : String :=
     let rows := tailRows is.length (propVals ws)
     let rows := Tail.table is (dis == "d") keys skip.toNat! limit.toNat? rows
     if rows.isEmpty then "-" else "/".intercalate (rows.map fun r => " ".intercalate (r.map valText))
+  | "topk" :: k :: ws =>
+    let item := fun (w : String) => match w.splitOn ":" with
+      | [i, d] => some (Compare.decode d.toNat!, i.toNat!)
+      | _ => none
+    match Nearest.topK k.toNat! (ws.filterMap item) with
+    | [] => "-"
+    | hits => fields (hits.map (·.2))
+  | "live" :: k :: more :: ws =>
+    let ranked := ws.map fun w => ((String.ofList (w.toList.drop 1)).toNat!, w.startsWith "+")
+    match Nearest.live ranked (·.2) (more == "t") k.toNat! k.toNat! (Nat.le_refl _) with
+    | [] => "-"
+    | hits => fields (hits.map (·.1))
   | ["cmpif", x, b] => ordWord (Compare.ct x.toInt! (Compare.decode b.toNat!))
   | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
     | some o => ordWord o
