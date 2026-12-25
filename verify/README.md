@@ -249,6 +249,17 @@ in, tested by `api::cache::lean_tests`.
 | `fewer_are_the_first_of_more` | A lower limit answers the first of what a higher one does. |
 | `asked_for_none_it_proves_nothing` | Why a limit of 0 is refused: it answered every graph as one without cycles. |
 
+`Drsg/Shortest.lean`: the shortest path, `shortest_path` in
+`crates/dr-strange-core/src/compute/algo.rs`, tested by
+`compute::algo::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `the_answer_is_a_path` | A path answered runs along the graph's edges from one end to the other, repeats no node, and costs exactly what is answered. |
+| `no_walk_costs_less` | No other way there costs less. |
+| `none_iff_barred` | No path is answered exactly when every way there costs infinity, or there is none. |
+| `whole_laws` | The laws the three ask of costs can be kept: whole numbers keep them. |
+
 `Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
 transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
 against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
@@ -350,7 +361,7 @@ tested by `server::lean_tests`.
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
   sums, 20 000 integers against floats, 20 000 pairs of values, 5 000 `RETURN`s
   run over a real graph, 20 000 each of nearest-`k` cuts and filtered rankings,
-  20 000 each of orders and of cycles found,
+  20 000 each of orders, of cycles found and of shortest paths,
   1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and
@@ -417,6 +428,12 @@ tested by `server::lean_tests`.
   colours as lists, where the code indexes arrays; the test compares whole
   answers, over graphs read through a stub, not a store. `cycles` does not
   report every cycle, and no theorem says it does.
+- **That adding a weight never lowers a cost, nor parts two costs from their
+  order.** The path theorems hold for any sum with those two properties, so not
+  for a NaN or a negative weight, which `edge_weight` reads as 1. They are facts
+  of rounded IEEE sums, not proved here; a test beside the model's tries them on
+  costs at the edges of `f64`. The path test's weights are whole, so both sides
+  add them exactly. A way whose finite weights add up past `f64` costs infinity.
 - **That a counter's map is its non-zero counts.** The counters model reads a
   map as a function, an absent name as 0; the row drops a count that reaches
   zero and a scan writes none, and the test compares the two maps whole. It

@@ -431,6 +431,22 @@ def graph (ws : List String) : List Nat × (Nat → List Nat) :=
   let nodes := at_.map (·.1)
   (nodes, fun v => ((at_.lookup v).getD []).filter (nodes.contains ·))
 
+/-- An edge of a `path` request, `target/id/weight`. A whole weight is itself,
+`inf` bars the edge, and any other counts as 1, as `edge_weight` has it. -/
+def arc (w : String) : Option (Shortest.Arc (Option Nat)) :=
+  match w.splitOn "/" with
+  | [u, e, "inf"] => some (u.toNat!, e.toNat!, none)
+  | [u, e, w] => some (u.toNat!, e.toNat!, some (w.toNat?.getD 1))
+  | _ => none
+
+/-- A weighted graph, each node as `id:edge,edge`, `-` for none. -/
+def arcs (ws : List String) : List Nat × (Nat → List (Shortest.Arc (Option Nat))) :=
+  let at_ := ws.filterMap fun w => match w.splitOn ":" with
+    | [v, to] => some (v.toNat!, (items to).filterMap arc)
+    | _ => none
+  let nodes := at_.map (·.1)
+  (nodes, fun v => ((at_.lookup v).getD []).filter (nodes.contains ·.1))
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -566,6 +582,12 @@ def answer (line : String) : String :=
     match Cycles.cycles succ limit.toNat! nodes with
     | [] => "-"
     | cs => " ".intercalate (cs.map fun c => ",".intercalate (c.map toString))
+  | "path" :: s :: t :: ws =>
+    let (nodes, adj) := arcs ws
+    let list := fun (xs : List Nat) => if xs.isEmpty then "-" else ",".intercalate (xs.map toString)
+    match Shortest.shortest Shortest.whole adj nodes s.toNat! t.toNat! with
+    | some (ns, es, some c) => s!"{c} {list ns} {list es}"
+    | _ => "none"
   | ["cmpif", x, b] => ordWord (Compare.ct x.toInt! (Compare.decode b.toNat!))
   | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
     | some o => ordWord o

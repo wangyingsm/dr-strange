@@ -272,7 +272,8 @@ pub struct Path {
 }
 
 /// Weighted shortest path from `src` to `dst` (Dijkstra). Returns `None` if
-/// either endpoint is outside the scanned universe or `dst` is unreachable.
+/// either endpoint is outside the scanned universe or `dst` is unreachable, as
+/// it is where every way to it costs more than an `f64` holds.
 /// An infinite weight bars its edge; a NaN or negative one counts as 1.
 pub fn shortest_path<R: GraphReader + ?Sized>(
     reader: &R,

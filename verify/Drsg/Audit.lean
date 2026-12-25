@@ -16,6 +16,7 @@ import Drsg.Order
 import Drsg.Tail
 import Drsg.Nearest
 import Drsg.Cycles
+import Drsg.Shortest
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
@@ -385,6 +386,18 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Cycles.asked_for_none_it_proves_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Cycles.asked_for_none_it_proves_nothing
+
+/-- info: 'Drsg.Shortest.the_answer_is_a_path' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shortest.the_answer_is_a_path
+
+/-- info: 'Drsg.Shortest.no_walk_costs_less' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shortest.no_walk_costs_less
+
+/-- info: 'Drsg.Shortest.none_iff_barred' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shortest.none_iff_barred
+
+/-- info: 'Drsg.Shortest.whole_laws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shortest.whole_laws
 
 /-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counters.counters_are_scan
