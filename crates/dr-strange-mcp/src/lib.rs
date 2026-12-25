@@ -5398,6 +5398,15 @@ mod tests {
         assert_eq!(none["count"], jval!(0));
         assert_eq!(none["results"], jval!([]));
 
+        // Looking for no cycles would answer the same of any graph.
+        assert!(
+            algo_logic(
+                &db,
+                from_value(jval!({"algo": "cycles", "limit": 0})).unwrap()
+            )
+            .is_err()
+        );
+
         // Missing endpoints and unknown algo are tool-level errors.
         assert!(algo_logic(&db, from_value(jval!({"algo": "shortest_path"})).unwrap()).is_err());
         assert!(algo_logic(&db, from_value(jval!({"algo": "nope"})).unwrap()).is_err());

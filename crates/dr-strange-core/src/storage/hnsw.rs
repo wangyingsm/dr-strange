@@ -163,7 +163,11 @@ fn metric_dist(metric: Metric, d: f32, na: f32, nb: f32) -> f32 {
                 1.0 - (d / denom).clamp(-1.0, 1.0)
             }
         }
-        Metric::L2 => (na * na + nb * nb - 2.0 * d).max(0.0).sqrt(),
+        Metric::L2 => {
+            let sq = na * na + nb * nb - 2.0 * d;
+            // `max` would turn the NaN of an overflow into distance 0.
+            if sq < 0.0 { 0.0 } else { sq.sqrt() }
+        }
     }
 }
 
@@ -179,11 +183,17 @@ struct Query<'a> {
 /// `+∞` — [`super::vector`]'s soft-schema totality posture (such pairs never
 /// rank close, never an error) — which also keeps the unchecked SIMD `dot`
 /// away from slices of different lengths (out-of-bounds reads in release).
+/// Where the cached norms overflow, the metric itself answers.
 fn guarded_dist(metric: Metric, a: &[f32], na: f32, b: &[f32], nb: f32) -> f32 {
     if a.len() != b.len() {
         return f32::INFINITY;
     }
-    metric_dist(metric, dot(a, b), na, nb)
+    let d = metric_dist(metric, dot(a, b), na, nb);
+    if d.is_finite() {
+        d
+    } else {
+        metric.distance(a, b)
+    }
 }
 
 /// Distance from a prepared query to node `idx` — one dot.
@@ -874,9 +884,9 @@ impl VectorIndex for HnswIndex {
         // recall 0.74 at ef=k vs 0.92 at ef=2k; past 2× each +50% ef buys
         // ≲0.03 recall).
         let ef = if filter.is_some() {
-            self.params.ef_search.max(k * 8)
+            self.params.ef_search.max(k.saturating_mul(8))
         } else {
-            self.params.ef_search.max(k * 2)
+            self.params.ef_search.max(k.saturating_mul(2))
         };
         self.search_with_ef(query, k, filter, ef)
     }
@@ -1265,6 +1275,19 @@ mod tests {
         let hits = idx.search(&g.vec(dim), 10, None).unwrap();
         assert_eq!(hits.len(), 10);
         assert!(hits.iter().all(|h| h.id != 1234 && h.distance.is_finite()));
+    }
+
+    /// The beam is a multiple of `k`, and must not wrap round to a narrow one.
+    #[test]
+    fn a_k_whose_multiple_overflows_still_finds_every_vector() {
+        let mut idx = HnswIndex::new(Metric::L2);
+        for id in 0..100 {
+            idx.insert(id, &[id as f32]).unwrap();
+        }
+        let all: HashSet<u64> = (0..100).collect();
+        let k = 1 << (usize::BITS - 1);
+        assert_eq!(idx.search(&[0.0], k, None).unwrap().len(), 100);
+        assert_eq!(idx.search(&[0.0], k, Some(&all)).unwrap().len(), 100);
     }
 
     #[test]

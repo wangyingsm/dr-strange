@@ -685,7 +685,8 @@ async fn clear(
     axum::Json(json!({"plane": plane, "run": null})).into_response()
 }
 
-/// Refuses a peer off loopback, a non-loopback `Host`, and any browser page.
+/// Refuses a peer off loopback, a request a proxy forwarded, a non-loopback
+/// `Host`, and any browser page.
 pub(crate) fn guard(request: &Request) -> Result<(), &'static str> {
     let peer = request
         .extensions()
@@ -693,6 +694,9 @@ pub(crate) fn guard(request: &Request) -> Result<(), &'static str> {
         .map(|ConnectInfo(addr)| addr.ip());
     if !peer.is_some_and(|ip| ip.is_loopback()) {
         return Err("the replay routes answer this machine only");
+    }
+    if crate::assets::is_forwarded(request.headers()) {
+        return Err("the replay routes do not answer through a proxy");
     }
     let host = request
         .headers()

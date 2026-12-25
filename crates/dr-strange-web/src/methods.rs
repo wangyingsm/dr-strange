@@ -1855,7 +1855,7 @@ fn top_by_degree<'db>(
 
     // Ordered so the heap's top is the *weakest* candidate: lowest degree,
     // and among equals the highest id (which the final order puts last).
-    let mut heap: BinaryHeap<Reverse<(usize, Reverse<u64>)>> = BinaryHeap::with_capacity(limit + 1);
+    let mut heap: BinaryHeap<Reverse<(usize, Reverse<u64>)>> = BinaryHeap::new();
     let mut examined = 0usize;
     let mut skip = 0u64;
     'scan: loop {

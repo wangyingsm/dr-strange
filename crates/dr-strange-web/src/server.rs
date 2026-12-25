@@ -40,8 +40,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::ServeOptions;
 use crate::assets::static_handler;
 use crate::auth::{
-    Access, AllowedOrigins, Auth, Authorizer, Credentials, FailedAuthLimiter, ReadOnlyAuthorizer,
-    SharedToken,
+    Access, AllowedOrigins, Attempt, Auth, Authorizer, Credentials, FailedAuthLimiter,
+    ReadOnlyAuthorizer, SharedToken,
 };
 #[cfg(feature = "native-backend")]
 use crate::follow;
@@ -216,6 +216,24 @@ fn resolve_credentials(
     headers: &HeaderMap,
     ws_token: Option<String>,
 ) -> Result<Credentials, Box<Response>> {
+    credentials_of(&state.origins, state.bind_is_loopback, headers, ws_token).ok_or_else(|| {
+        Box::new(
+            (
+                StatusCode::FORBIDDEN,
+                "cross-origin request refused (Origin not allowed)",
+            )
+                .into_response(),
+        )
+    })
+}
+
+/// The credentials a request presents, or `None` for a disallowed `Origin`.
+fn credentials_of(
+    origins: &AllowedOrigins,
+    bind_is_loopback: bool,
+    headers: &HeaderMap,
+    ws_token: Option<String>,
+) -> Option<Credentials> {
     // An allowed Origin is only "our own local UI" when the listener is
     // loopback-bound, the origin itself is loopback, and nothing forwarded
     // the request: on any other bind the same page is served to whoever can
@@ -227,21 +245,11 @@ fn resolve_credentials(
     // *disallowed* Origin stands regardless — that is the CSRF guard, not
     // the fallback.
     let local_ui = match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        Some(origin) if state.origins.allows(origin) => {
-            local_ui_for(origin, state.bind_is_loopback, headers)
-        }
-        Some(_) => {
-            return Err(Box::new(
-                (
-                    StatusCode::FORBIDDEN,
-                    "cross-origin request refused (Origin not allowed)",
-                )
-                    .into_response(),
-            ));
-        }
+        Some(origin) if origins.allows(origin) => local_ui_for(origin, bind_is_loopback, headers),
+        Some(_) => return None,
         None => false,
     };
-    Ok(Credentials {
+    Some(Credentials {
         bearer: bearer_of(headers).or(ws_token),
         local_ui,
     })
@@ -308,18 +316,18 @@ async fn auth_throttle(
     }
     let client = throttle_key(peer, request.headers());
     let now = Instant::now();
-    if let Some(wait) = state.auth_limiter.locked_for(client, now) {
-        return too_many_attempts(wait);
-    }
     let creds = Credentials {
         bearer: Some(bearer),
         local_ui: false,
     };
-    if state.authorizer.allows(Access::Read, &creds) {
-        state.auth_limiter.succeeded(client);
-    } else if let Some(wait) = state.auth_limiter.failed(client, now) {
-        tracing::warn!(%client, wait_secs = wait.as_secs(), "repeated failed authentication; client throttled");
-        return too_many_attempts(wait);
+    let right = || state.authorizer.allows(Access::Read, &creds);
+    match state.auth_limiter.attempt(client, now, right) {
+        Attempt::Locked(wait) => return too_many_attempts(wait),
+        Attempt::Wrong(Some(wait)) => {
+            tracing::warn!(%client, wait_secs = wait.as_secs(), "repeated failed authentication; client throttled");
+            return too_many_attempts(wait);
+        }
+        Attempt::Right | Attempt::Wrong(None) => {}
     }
     next.run(request).await
 }
@@ -350,23 +358,40 @@ fn relay(_: &ServeOptions) -> anyhow::Result<Relay> {
 /// The TCP peer, except behind a reverse proxy on this machine: then every
 /// client on the internet is the same loopback peer, and one wrong guesser
 /// would lock the token out for all of them. A proxy names the client it
-/// forwards for in `X-Forwarded-For`; the rightmost entry is the one the
-/// nearest proxy appended, so it is the only one this server can take at
+/// forwards for in `X-Forwarded-For`; the last entry of the last such header is
+/// the one the nearest proxy appended, whether it extends the client's header
+/// or adds its own after it, so it is the only one this server can take at
 /// face value — and only from a loopback peer, since nothing but a process
 /// on this machine can connect from one, so the header was set by our
 /// proxy and not typed by the client to pick its own bucket. A LAN or
 /// remote peer's header is ignored for exactly that reason, and a header
 /// that does not parse falls back to the peer.
 fn throttle_key(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    let peer = peer.to_canonical();
     if !peer.is_loopback() {
-        return peer;
+        return throttle_block(peer);
     }
-    headers
-        .get("x-forwarded-for")
+    let client = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|list| list.rsplit(',').next())
         .and_then(|last| last.trim().parse::<IpAddr>().ok())
-        .unwrap_or(peer)
+        .unwrap_or(peer);
+    throttle_block(client)
+}
+
+/// The addresses one client may hold, by their first: an IPv4 address alone,
+/// written as IPv6 or not, and the whole /64 of any other IPv6 one.
+fn throttle_block(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            std::net::Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).into()
+        }
+        v4 => v4,
+    }
 }
 
 fn too_many_attempts(wait: Duration) -> Response {
@@ -2296,6 +2321,9 @@ async fn stats_notification(state: &Arc<AppState>) -> Option<String> {
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         FetchQuery, check_bind_policy, fetch_options, local_ui_for, mcp_allowed_hosts,
@@ -2338,6 +2366,16 @@ mod tests {
         let mut forwarded = axum::http::HeaderMap::new();
         forwarded.insert("x-forwarded-for", "10.0.0.1, 203.0.113.9".parse().unwrap());
         assert_eq!(throttle_key(local, &forwarded), client);
+        // A proxy that adds its own line leaves the client's before it.
+        let mut two_lines = axum::http::HeaderMap::new();
+        two_lines.append("x-forwarded-for", "10.0.0.1".parse().unwrap());
+        two_lines.append("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        assert_eq!(throttle_key(local, &two_lines), client);
+        // An IPv6 client is its /64; an IPv4 one is itself, mapped or not.
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert_eq!(throttle_key(ip("2001:db8::7"), &plain), ip("2001:db8::"));
+        assert_eq!(throttle_key(ip("::ffff:192.168.1.20"), &plain), lan);
+        assert_eq!(throttle_key(ip("::ffff:127.0.0.1"), &forwarded), client);
         // A LAN peer's header could be typed by the client to pick its own
         // bucket: ignored.
         assert_eq!(throttle_key(lan, &forwarded), lan);

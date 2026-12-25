@@ -6,6 +6,52 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **A wrong-token guesser cannot pick a new address behind a proxy.** The
+  failed-login throttle read the first `X-Forwarded-For` header, so behind a
+  proxy on the same machine that adds its own after the client's, rather than
+  extending it, a client that sent a new one with each guess was never made to
+  wait. The last header is now read.
+- **A wrong-token guesser cannot move to a new IPv6 address.** Wrong tokens
+  were counted per address, and one IPv6 client usually holds a whole /64 of
+  them, so a new address with each guess was never made to wait. An IPv6 client
+  is now counted, and made to wait, by its /64. An IPv4 client is still
+  counted by its address, also where a server listening on `[::]` sees it as
+  `::ffff:a.b.c.d`; a proxy on the same machine is now recognised there too.
+- **Wrong tokens sent together are counted one at a time.** Each was compared
+  before any was counted, so a burst could have more than the five free
+  guesses read at once, and again after every wait.
+- **The replay routes refuse a request a proxy forwarded.** They take no token
+  because they answer this machine alone, but a proxy on this machine that
+  sends a loopback `Host` passed for a local caller, and opened recorded runs
+  and the relays to anyone it served. A request carrying `Forwarded`,
+  `X-Forwarded-*`, `X-Real-IP` or `Via` is now refused, as it already was for
+  the page's token and the local dashboard.
+- **`-0.0` and `0` are one value to `DISTINCT`, grouping and `ORDER BY`.** `=`
+  called them equal, but a query listed them as two rows or two groups, counted
+  them twice in `count(DISTINCT …)`, and did not go on to the next `ORDER BY`
+  key between them. A negative NaN, which dividing zero by zero gives on x86,
+  was likewise apart from other NaNs and sorted before every number; every NaN
+  is now one value, sorted after them.
+- **`=` and `IN` compare lists and maps item by item.** `1 = 1.0` held but
+  `[1] = [1.0]` did not, though `DISTINCT` took the two lists for one, so a
+  list or a map holding `7` missed one holding `7.0`.
+- **Equally near vectors come back by id.** Which of them made the cut at `k`,
+  and in what order, was up to a heap's internals, so asking for fewer was not
+  the first of asking for more. Keyword and hybrid search already did this.
+- **A vector too large to measure no longer ranks first.** Where a distance
+  overflowed `f32` or met a NaN, an index could answer it as the nearest there
+  is, or rank it first and then drop it, which cost a real hit its place; a
+  beam traversal walked to it. It now ranks last everywhere.
+- **A huge `k` no longer brings the process down.** A vector search, and a
+  `graph.seed` ordered by degree, reserved memory for as many hits as were
+  asked for, so one request for a trillion aborted a server. Only the hits kept
+  take memory now.
+- **A search for no cycles no longer reads as there being none.** `drsg algo
+  cycles --top 0` called any graph a DAG, and `plane.algo` and the MCP `algo`
+  answered `count: 0`, which says the same. A limit of 0 is now an error.
+
 ## [3.4.0] - 2026-12-25
 
 ### Fixed

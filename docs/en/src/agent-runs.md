@@ -267,7 +267,8 @@ the runs that follow, for a harness that labels its own, and
 `POST /replay/<plane>/run` returns to telling them apart by conversation.
 The routes forward the caller's own API key and record bodies only, never
 headers. For that reason they answer this machine alone — a loopback peer, a
-loopback `Host`, no browser `Origin` — and no token opens them from elsewhere:
+loopback `Host`, no browser `Origin`, no header a proxy adds (`Forwarded`,
+`X-Forwarded-*`, `X-Real-IP`, `Via`) — and no token opens them from elsewhere:
 a query-string credential in a base URL is mangled by most official SDKs, and
 an agent that sent a header only a test needs would no longer be the agent in
 production. `[replay.upstream]` moves a provider, to a local OpenAI-compatible

@@ -167,6 +167,97 @@ partial def hgroups : List (Hunks.Line × Nat × Nat) → List String
     let rs := ((p, s, e) :: same).map fun r => s!"{r.2.1}-{r.2.2}"
     s!"{String.ofList p}:{",".intercalate rs}" :: hgroups other
 
+/-- A property value in prefix form and the words after it: `n`, `t`, `f`,
+`i<int>`, `d<f64 bits>`, `s<hex>` text, `b<hex>` bytes, `v<n>` and `n` floats,
+`l<n>` and `n` values, `m<n>` and `n` entries, each a hex key, a value, and `-`
+or `+<hex>` for its description. -/
+partial def propVal : List String → Option (Order.Val × List String)
+  | [] => none
+  | w :: rest =>
+    let arg := String.ofList (w.toList.drop 1)
+    let byteText := fun (w : String) => (unhex w).getD []
+    let rec list : Nat → List String → Option (Order.Vals × List String)
+      | 0, rest => some (.nil, rest)
+      | n + 1, rest => do
+        let (v, rest) ← propVal rest
+        let (vs, rest) ← list n rest
+        pure (.cons v vs, rest)
+    let rec entries : Nat → List String → Option (Order.Entries × List String)
+      | n + 1, k :: rest => do
+        let (v, rest) ← propVal rest
+        let d :: rest := rest | none
+        let (es, rest) ← entries n rest
+        let d := if d == "-" then none else some (byteText (String.ofList (d.toList.drop 1)))
+        pure (.cons (byteText k) v d es, rest)
+      | _, rest => some (.nil, rest)
+    match w.toList.head? with
+    | some 'n' => some (.null, rest)
+    | some 't' => some (.bool true, rest)
+    | some 'f' => some (.bool false, rest)
+    | some 'i' => some (.int arg.toInt!, rest)
+    | some 'd' => some (.float (Compare.decode arg.toNat!), rest)
+    | some 's' => some (.str (byteText arg), rest)
+    | some 'b' => some (.bytes (byteText arg), rest)
+    | some 'v' =>
+      let n := arg.toNat!
+      some (.vector ((rest.take n).map fun b => Compare.decode b.toNat!), rest.drop n)
+    | some 'l' => (list arg.toNat! rest).map fun (vs, rest) => (.list vs, rest)
+    | some 'm' => (entries arg.toNat! rest).map fun (es, rest) => (.map es, rest)
+    | _ => none
+
+/-- Every value of a line. -/
+partial def propVals (ws : List String) : List Order.Val :=
+  match propVal ws with
+  | none => []
+  | some (v, ws) => v :: propVals ws
+
+/-- A float as its parts: sign and kind, or `m` and `e`. -/
+def floatText : Compare.F → String
+  | .nan s => if s then "-nan" else "+nan"
+  | .inf s => if s then "-inf" else "+inf"
+  | .zero s => if s then "-0" else "+0"
+  | .fin m e => s!"{m}e{e}"
+
+mutual
+/-- A value as `propVal` reads it, a float written by its parts. -/
+partial def valText : Order.Val → String
+  | .null => "n"
+  | .bool b => if b then "t" else "f"
+  | .int i => s!"i{i}"
+  | .float f => s!"d{floatText f}"
+  | .str s => s!"s{hex s}"
+  | .bytes s => s!"b{hex s}"
+  | .vector fs => " ".intercalate (s!"v{fs.length}" :: fs.map floatText)
+  | .list vs => let ws := valsText vs; " ".intercalate (s!"l{ws.length}" :: ws)
+  | .map es => let ws := entriesText es; " ".intercalate (s!"m{ws.length}" :: ws)
+/-- Each item of a list. -/
+partial def valsText : Order.Vals → List String
+  | .nil => []
+  | .cons v vs => valText v :: valsText vs
+/-- Each entry of a map. -/
+partial def entriesText : Order.Entries → List String
+  | .nil => []
+  | .cons k v d es =>
+    s!"{hex k} {valText v} {(d.map fun d => "+" ++ hex d).getD "-"}" :: entriesText es
+end
+
+/-- A returned column: `k` a key, or `c`ount, m`i`n, m`a`x, co`l`lect, then `d`
+where distinct and `*` where it has no argument. -/
+def tailItem (w : String) : Option Tail.Item :=
+  let flags := w.toList.drop 1
+  let agg := fun f => some (.agg f (flags.contains 'd') (flags.contains '*'))
+  match w.toList.head? with
+  | some 'k' => some .key
+  | some 'c' => agg .count
+  | some 'i' => agg .min
+  | some 'a' => agg .max
+  | some 'l' => agg .collect
+  | _ => none
+
+/-- Values in rows of `n`. -/
+partial def tailRows (n : Nat) (vs : List Order.Val) : List Tail.Row :=
+  if vs.isEmpty || n == 0 then [] else vs.take n :: tailRows n (vs.drop n)
+
 /-- An ordering as the test writes it. -/
 def ordWord : Ordering → String
   | .lt => "lt"
@@ -280,6 +371,103 @@ partial def jsonPairs : List String → List (List Char × Json.Value) × List S
 
 end
 
+/-- A flag. -/
+def flag (w : String) : Bool := w == "1"
+
+/-- A token, or `none` for one not set or not presented. -/
+def tokenWord (w : String) : Option (List Nat) := if w == "none" then none else some ((unhex w).getD [])
+
+/-- An origin by its class. -/
+def origin : String → Gate.Origin
+  | "absent" => .absent
+  | "loopback" => .loopback
+  | "network" => .network
+  | _ => .foreign
+
+/-- What a method needs, by name. -/
+def access : String → Gate.Access
+  | "read" => .read
+  | "write" => .write
+  | _ => .admin
+
+/-- An address: its version and its bits as a number. -/
+def addrWord (w : String) : Gate.Addr :=
+  match w.splitOn ":" with
+  | ["4", n] => .v4 n.toNat!
+  | [_, n] => .v6 n.toNat!
+  | _ => .v4 0
+
+/-- An address as `addrWord` reads it. -/
+def addrText : Gate.Addr → String
+  | .v4 n => s!"4:{n}"
+  | .v6 n => s!"6:{n}"
+
+/-- The addresses the test forwards, as Rust parses them. -/
+def client (s : List Char) : Option Gate.Addr :=
+  [("10.0.0.1", .v4 0x0a000001), ("203.0.113.9", .v4 0xcb007109), ("127.0.0.1", .v4 0x7f000001),
+    ("2001:db8::7", .v6 0x20010db8000000000000000000000007),
+    ("2001:db8::1:0:0:7", .v6 0x20010db8000000000001000000000007),
+    ("::ffff:203.0.113.9", .v6 0xffffcb007109)].lookup (String.ofList s)
+
+/-- A presented token: address, milliseconds, whether it is the right one. -/
+def guess (w : String) : Option Gate.Try :=
+  match w.splitOn ":" with
+  | [p, t, r] => some ⟨p.toNat!, t.toNat!, flag r⟩
+  | _ => none
+
+/-- What a presented token met. -/
+def met : Gate.Verdict → String
+  | .locked w => s!"l{w}"
+  | .passed => "p"
+  | .wrong => "w"
+  | .throttled w => s!"t{w}"
+
+/-- A graph, each node as `id:target,target`, `-` for none. Targets that are not
+among the nodes are left out, as `Frame::build` leaves them. -/
+def graph (ws : List String) : List Nat × (Nat → List Nat) :=
+  let at_ := ws.filterMap fun w => match w.splitOn ":" with
+    | [v, to] => some (v.toNat!, (items to).map (·.toNat!))
+    | _ => none
+  let nodes := at_.map (·.1)
+  (nodes, fun v => ((at_.lookup v).getD []).filter (nodes.contains ·))
+
+/-- An edge of a `path` request, `target/id/weight`. A whole weight is itself,
+`inf` bars the edge, and any other counts as 1, as `edge_weight` has it. -/
+def arc (w : String) : Option (Shortest.Arc (Option Nat)) :=
+  match w.splitOn "/" with
+  | [u, e, "inf"] => some (u.toNat!, e.toNat!, none)
+  | [u, e, w] => some (u.toNat!, e.toNat!, some (w.toNat?.getD 1))
+  | _ => none
+
+/-- A weighted graph, each node as `id:edge,edge`, `-` for none. -/
+def arcs (ws : List String) : List Nat × (Nat → List (Shortest.Arc (Option Nat))) :=
+  let at_ := ws.filterMap fun w => match w.splitOn ":" with
+    | [v, to] => some (v.toNat!, (items to).filterMap arc)
+    | _ => none
+  let nodes := at_.map (·.1)
+  (nodes, fun v => ((at_.lookup v).getD []).filter (nodes.contains ·.1))
+
+/-- `runs_named`: how many runs, and the first three by name. -/
+def runsNamed (runs : List Diverge.Run) : String :=
+  let names := ", ".intercalate ((runs.take 3).map fun r => toString r.name)
+  let more := if 3 < runs.length then s!" +{runs.length - 3}" else ""
+  s!"{runs.length} run(s) [{names}{more}]"
+
+/-- `step_name`: a position on a path, as a reader counts it. -/
+def stepName : Nat → String
+  | 0 => "the task"
+  | 1 => "the environment"
+  | n => s!"message {n - 1}"
+
+/-- One line of `diverge`, what a branch says left as `…` unless it ends. -/
+def divergeLine : Diverge.Line → String
+  | .together d runs more i =>
+    s!"{"".pushn ' ' (2 * d)}{runsNamed runs} together for {more} more step(s), ending at {stepName i}"
+  | .fork d _ more i ways =>
+    s!"{"".pushn ' ' (2 * d)}{more} step(s) shared, then {ways} branches at {stepName (i + 1)}:"
+  | .branch d _ b =>
+    s!"{"".pushn ' ' (2 * d)}- {runsNamed b.2}: {if b.1.isSome then "…" else "ends here"}"
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -382,6 +570,60 @@ def answer (line : String) : String :=
     | none => "float"
     | some none => "null"
     | some (some z) => toString z
+  | "tcmp" :: ws => match propVal ws with
+    | some (a, ws) => match propVal ws with
+      | some (b, _) => s!"{ordWord (Order.cmp a b)} {((Order.filter a b).map ordWord).getD "none"} {Order.same a b}"
+      | none => "err"
+    | none => "err"
+  | "tail" :: is :: dis :: ks :: skip :: limit :: ws =>
+    let is := (items is).filterMap tailItem
+    let keys := (items ks).map fun w => (⟨(String.ofList (w.toList.drop 1)).toNat!, w.startsWith "-"⟩ : Tail.Key)
+    let rows := tailRows is.length (propVals ws)
+    let rows := Tail.table is (dis == "d") keys skip.toNat! limit.toNat? rows
+    if rows.isEmpty then "-" else "/".intercalate (rows.map fun r => " ".intercalate (r.map valText))
+  | "topk" :: k :: ws =>
+    let item := fun (w : String) => match w.splitOn ":" with
+      | [i, d] => some (Compare.decode d.toNat!, i.toNat!)
+      | _ => none
+    match Nearest.topK k.toNat! (ws.filterMap item) with
+    | [] => "-"
+    | hits => fields (hits.map (·.2))
+  | "live" :: k :: more :: ws =>
+    let ranked := ws.map fun w => ((String.ofList (w.toList.drop 1)).toNat!, w.startsWith "+")
+    match Nearest.live ranked (·.2) (more == "t") k.toNat! k.toNat! (Nat.le_refl _) with
+    | [] => "-"
+    | hits => fields (hits.map (·.1))
+  | "order" :: ws =>
+    let (nodes, succ) := graph ws
+    match Cycles.toposort succ nodes with
+    | .sorted order => ",".intercalate ("sorted" :: order.map fun p => s!"{p.1}:{p.2}")
+    | .cyclic v => s!"cyclic {v}"
+  | "cycles" :: limit :: ws =>
+    let (nodes, succ) := graph ws
+    match Cycles.cycles succ limit.toNat! nodes with
+    | [] => "-"
+    | cs => " ".intercalate (cs.map fun c => ",".intercalate (c.map toString))
+  | "components" :: ws =>
+    let (nodes, succ) := graph ws
+    let (rows, count) := Components.components nodes
+      (nodes.flatMap fun v => (succ v).map fun u => (v, u))
+    " ".intercalate (toString count :: rows.map fun r => s!"{r.1}:{r.2}")
+  | "diverge" :: ws =>
+    let runs := ws.map fun w =>
+      match w.splitOn ":" with
+      | [n, steps] => (⟨n.toNat!, (steps.splitOn ",").filterMap String.toNat?⟩ : Diverge.Run)
+      | _ => ⟨0, []⟩
+    let first := match Diverge.firstFork runs (Diverge.longest runs) 0 with
+      | none => "-"
+      | some (i, bs) => s!"{i} {stepName (i + 1)} " ++ ";".intercalate (bs.map fun b =>
+          ",".intercalate (b.2.map fun r => toString r.name) ++ if b.1.isSome then "" else "!")
+    "/".intercalate (first :: (Diverge.listing runs).map divergeLine)
+  | "path" :: s :: t :: ws =>
+    let (nodes, adj) := arcs ws
+    let list := fun (xs : List Nat) => if xs.isEmpty then "-" else ",".intercalate (xs.map toString)
+    match Shortest.shortest Shortest.whole adj nodes s.toNat! t.toNat! with
+    | some (ns, es, some c) => s!"{c} {list ns} {list es}"
+    | _ => "none"
   | ["cmpif", x, b] => ordWord (Compare.ct x.toInt! (Compare.decode b.toNat!))
   | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
     | some o => ordWord o
@@ -398,6 +640,17 @@ def answer (line : String) : String :=
   | "json" :: ws => hexText (Json.sortedJson (jsonValue ws).1)
   | "history" :: ws => " ".intercalate (counterRun ({}, {}) [] ws)
   | "wal" :: ss => " ".intercalate (walRun (Wal.opened []) 0 ss)
+  | ["starts", b, t, f, n] => verdict (Gate.starts ⟨flag b, tokenWord t, flag f, flag n⟩)
+  | ["admit", b, t, f, n, a, o, fwd, g] =>
+    verdict (Gate.admits ⟨flag b, tokenWord t, flag f, flag n⟩ (access a) ⟨origin o, flag fwd, tokenWord g⟩)
+  | ["page", b, t, f, n, pt, fwd, peer, host] =>
+    verdict (Gate.carriesToken ⟨flag b, tokenWord t, flag f, flag n⟩ (flag pt) (flag fwd) (flag peer)
+      (flag host))
+  | ["relays", peer, fwd, host, o] => verdict (Gate.relays (flag peer) (flag fwd) (flag host) (origin o))
+  | "counted" :: here :: peer :: ls =>
+    addrText (Gate.key client (flag here) (addrWord peer) (ls.map fun l => (bytes l).map Char.ofNat))
+  | ["block", a] => addrText (Gate.block (addrWord a))
+  | "guesses" :: ws => " ".intercalate ((Gate.verdicts Gate.empty (ws.filterMap guess)).map met)
   | _ => s!"unknown request: {line}"
 
 /-- Answers every line of stdin. -/

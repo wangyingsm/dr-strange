@@ -33,28 +33,32 @@ pub enum Metric {
 
 impl Metric {
     /// Distance between two equal-length vectors (smaller = closer).
-    /// Mismatched dimensions yield `+∞` so the pair never ranks as close.
+    /// Mismatched dimensions yield `+∞` so the pair never ranks as close, and
+    /// so does a pair whose sums overflow `f32` or hold a NaN.
     pub fn distance(self, a: &[f32], b: &[f32]) -> f32 {
         if a.len() != b.len() {
             return f32::INFINITY;
         }
-        match self {
+        let d = match self {
             Metric::Cosine => 1.0 - cosine(a, b),
             Metric::Dot => -dot(a, b),
             Metric::L2 => l2(a, b),
-        }
+        };
+        if d.is_finite() { d } else { f32::INFINITY }
     }
 
-    /// Similarity (larger = more similar) — the score-channel value.
+    /// Similarity (larger = more similar) — the score-channel value, `-∞`
+    /// wherever [`distance`](Self::distance) is `+∞`.
     pub fn similarity(self, a: &[f32], b: &[f32]) -> f32 {
         if a.len() != b.len() {
             return f32::NEG_INFINITY;
         }
-        match self {
+        let s = match self {
             Metric::Cosine => cosine(a, b),
             Metric::Dot => dot(a, b),
             Metric::L2 => -l2(a, b),
-        }
+        };
+        if s.is_finite() { s } else { f32::NEG_INFINITY }
     }
 
     /// Recover `similarity` from a `distance` this metric produced, without
@@ -432,48 +436,53 @@ pub struct Hit {
     pub distance: f32,
 }
 
-/// A max-heap entry for top-k: ordered by distance via `f32::total_cmp` (so
-/// NaN is well-ordered rather than panicking). A bounded max-heap keeps the
-/// `k` smallest distances by popping the current largest when it overflows.
-#[derive(PartialEq)]
+/// A max-heap entry for top-k: ordered by distance, `-0.0` as `0.0`, then by
+/// id. A bounded max-heap keeps the `k` first by popping the current last when
+/// it overflows.
 struct HeapItem {
     distance: f32,
     id: u64,
 }
-impl Eq for HeapItem {}
 impl Ord for HeapItem {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.distance.total_cmp(&other.distance)
+        (self.distance + 0.0)
+            .total_cmp(&(other.distance + 0.0))
+            .then(self.id.cmp(&other.id))
     }
 }
+impl PartialEq for HeapItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for HeapItem {}
 impl PartialOrd for HeapItem {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-/// Collects the `k` smallest-distance items from an `(id, distance)` stream.
+/// Collects the `k` smallest-distance items from an `(id, distance)` stream,
+/// ties by ascending id. `k` may be any number: only what is kept takes memory.
 /// Shared by brute force and HNSW's layer-0 result gathering.
 pub(crate) fn top_k(items: impl Iterator<Item = (u64, f32)>, k: usize) -> Vec<Hit> {
     if k == 0 {
         return Vec::new();
     }
-    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(k + 1);
+    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::new();
     for (id, distance) in items {
         heap.push(HeapItem { distance, id });
         if heap.len() > k {
             heap.pop(); // drop the current farthest
         }
     }
-    let mut hits: Vec<Hit> = heap
+    heap.into_sorted_vec()
         .into_iter()
         .map(|h| Hit {
             id: h.id,
             distance: h.distance,
         })
-        .collect();
-    hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-    hits
+        .collect()
 }
 
 /// Exact nearest-neighbour index: stores every vector, scans them all per
@@ -651,6 +660,24 @@ mod tests {
         idx.remove(1).unwrap();
         let hits = idx.search(&[0.0], 5, None).unwrap();
         assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), vec![2]);
+    }
+
+    /// Tied items come out by id, so fewer of them are the first of more.
+    #[test]
+    fn ties_are_broken_by_id() {
+        let items = [(6, 1.0), (2, 1.0), (4, 1.0), (1, 1.0), (5, 0.5), (3, 1.0)];
+        for k in 0..=7 {
+            let ids: Vec<u64> = top_k(items.into_iter(), k).iter().map(|h| h.id).collect();
+            assert_eq!(ids, [5, 1, 2, 3, 4, 6][..k.min(6)], "k = {k}");
+        }
+    }
+
+    /// `k` is a caller's number: asking for more than there are reserves nothing.
+    #[test]
+    fn a_k_past_memory_answers_what_there_is() {
+        for k in [usize::MAX, usize::MAX / 2, 1 << 40] {
+            assert_eq!(top_k([(1, 1.0)].into_iter(), k).len(), 1);
+        }
     }
 
     #[test]

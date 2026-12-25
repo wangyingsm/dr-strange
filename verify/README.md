@@ -187,9 +187,102 @@ which addresses the server may connect to when a client names a URL, tested by
 
 | Theorem | What the engine relies on |
 |---|---|
-| `cmp_exact` | Rounding the integer, comparing in IEEE `totalOrder` and settling a tie in integers answers the exact order of the integer and the float's value, for every `i64` and `f64`. |
-| `partial_exact` | So a filter compares exactly too, a NaN incomparable and `-0.0` equal to `0`. |
+| `cmp_exact` | Rounding the integer, comparing as floats and settling a tie in integers answers the exact order of the integer and the float's value, `-0.0` being `0` and a NaN past `+∞`, for every `i64` and `f64`. |
+| `partial_exact` | So a filter compares exactly too, a NaN incomparable. |
 | `rounded_alone_ties` | Why the tie is settled: `2⁵³ + 1` rounds to `2⁵³`, and a filter comparing the rounded integer alone called the two equal. |
+
+`Drsg/Order.lean`: the order over property values and their equality,
+`total_cmp`, `partial_cmp` and `values_eq` in the same file, tested by the same `lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `cmp_pre` | `total_cmp` is a total preorder over every value, lists and maps at any depth: what `sort_by` and an ordered set need of it. |
+| `int_float` | Its place for an integer against a float is the one `cmp_int_float` answers. |
+| `filter_agrees` | Wherever a filter can compare two values, the order answers the same, so `WHERE` and `ORDER BY` never disagree. |
+| `same_iff` | `=` holds exactly where the order ties and neither value holds a NaN, lists and maps at any depth, so `DISTINCT` and grouping never part what `=` calls equal. |
+| `content_parts_lists` | Why `=` reads a list item by item: by type and content `[1]` was not `[1.0]`, which `DISTINCT` held as one. |
+| `nan_last` | Every NaN is one value, after every other number. |
+| `total_order_parts_the_zeros` | Why floats are not in IEEE `totalOrder`: it parted `-0.0` from `0.0`, which `=` calls equal, and put a negative NaN before every number. |
+
+`Drsg/Tail.lean`: what a `RETURN` answers, `row_tuples`, `grouped_tuples` and
+`execute_table` in `crates/dr-strange-core/src/compute/exec.rs`, tested by
+`compute::exec::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `distinct_snoc` | `DISTINCT` keeps a tuple exactly where no earlier one equals it. |
+| `group_eq`, `group_keeps` | Each distinct key has one group, in the order the keys first appear, holding every row with that key in row order; every row is in one. |
+| `fold_count`, `fold_collect`, `fold_best` | `count` and `collect` are of the values that are not null; `min` and `max` are the least and the greatest of them, the first where several tie. |
+| `fold_distinct` | A `DISTINCT` aggregate is the plain one over the distinct values. |
+| `grouped_distinct` | No two groups' tuples are equal, so `RETURN DISTINCT` beside an aggregate has nothing to drop, which is why `grouped_tuples` ignores it. |
+| `sort_ordered`, `sort_perm`, `sort_stable` | `ORDER BY` puts the tuples in the order asked for, the same tuples, and leaves those its keys tie as they were. |
+| `pages_join`, `page_rest` | Over one ordering, a page by `SKIP` and `LIMIT` and the next hold every tuple of both once. |
+
+`Drsg/Nearest.lean`: the nearest `k`, `top_k` in
+`crates/dr-strange-core/src/storage/vector.rs`, and `ranked_live` in
+`crates/dr-strange-core/src/api/cache/mod.rs`, which every vector search ends
+in, tested by `api::cache::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `kept_is_the_first` | A heap that pops its last item whenever it holds more than `k` is left with the first `k` of all the items, by distance and then id, however the heap is laid out. |
+| `any_order_answers_alike` | So the order the items came in does not change the answer, |
+| `fewer_are_the_first_of_more` | and asking for fewer answers the first of what asking for more does. |
+| `live_is_the_first_let_through` | Asking for four times as many until `k` hits may be answered gives the first `k` a filter lets through, as if it had run before the cut. |
+| `dropped_last_costs_nothing` | A hit no metric can score ranks last, so dropping it costs no slot, and one search is enough. |
+| `distance_alone_keeps_either` | Why ties are broken by id: by distance alone, which of two tied items was kept was up to the heap. |
+
+`Drsg/Cycles.lean`: an order over a graph and the cycles that deny one,
+`toposort`, `cycle_witness` and `cycles` in
+`crates/dr-strange-core/src/compute/algo.rs`, tested by
+`compute::algo::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `every_node_is_placed` | An order holds every node once: it is never cut short. |
+| `an_edge_climbs`, `a_generation_is_a_depth` | A node's generation is above that of every node pointing at it, and one more than some such node's unless it is 0: its longest-path depth, so the nodes of one generation can run side by side. |
+| `no_edge_points_back` | No node of the order points at itself or at one before it. |
+| `the_named_node_is_on_a_cycle` | A node named in place of an order is on a cycle, not merely past one. |
+| `ordered_iff_acyclic` | There is an order exactly when there is no cycle. |
+| `each_reported_is_a_cycle` | Each cycle reported follows the graph's edges from a node back to it, and repeats no node on the way. |
+| `none_iff_acyclic`, `none_iff_ordered` | Asked for one or more, `cycles` reports none exactly when there is none, so it and `toposort` never disagree. |
+| `fewer_are_the_first_of_more` | A lower limit answers the first of what a higher one does. |
+| `asked_for_none_it_proves_nothing` | Why a limit of 0 is refused: it answered every graph as one without cycles. |
+
+`Drsg/Shortest.lean`: the shortest path, `shortest_path` in
+`crates/dr-strange-core/src/compute/algo.rs`, tested by
+`compute::algo::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `the_answer_is_a_path` | A path answered runs along the graph's edges from one end to the other, repeats no node, and costs exactly what is answered. |
+| `no_walk_costs_less` | No other way there costs less. |
+| `none_iff_barred` | No path is answered exactly when every way there costs infinity, or there is none. |
+| `whole_laws` | The laws the three ask of costs can be kept: whole numbers keep them. |
+
+`Drsg/Components.lean`: connected components, `connected_components` and its
+`UnionFind` in `crates/dr-strange-core/src/compute/algo.rs`, tested by
+`compute::algo::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `one_component_iff_joined` | Two nodes are given one component exactly when edges join them, whichever way each points. |
+| `named_by_the_smallest` | A component is named by its smallest node, so its name does not depend on the order edges are read in. |
+| `every_node_once` | Every node is answered once, in ascending order. |
+| `the_count_is_of_components` | The count is the number of components. |
+
+`Drsg/Diverge.lean`: where runs part, `branches_at`, `first_fork` and
+`Walk::split` in `crates/dr-strange-replay/src/diverge.rs`, tested by
+`diverge::lean_tests`.
+
+| Theorem | What `diverge`, `compare` and `diff` rely on |
+|---|---|
+| `no_fork_iff_alike` | There is no first fork exactly when every run took the same steps. |
+| `they_agree_until_the_fork` | Every run shares the steps before the first fork, and some two differ at it. |
+| `branches_split_the_runs` | A fork's branches hold every run once, most runs first, two runs in one exactly when they take the same step. |
+| `every_line_is_true` | Runs listed as together are the same to their end; runs listed as forking share every step before it and not the one at it. |
+| `runs_part_where_they_first_differ` | Two runs that differ are listed in two branches of one fork, at the first step they differ at. |
+| `no_run_is_lost` | Followed down, the listing ends every run in one place, once. |
 
 `Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
 transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
@@ -260,6 +353,24 @@ its definition enter a replay key, tested by `canon::lean_tests`.
 | `unsorted_differ` | Why the keys are sorted: written in the order its map holds them, one object has two texts. |
 | `unescaped_collide` | Why strings are escaped: without, the array of `a` and `b` is written as that of the one string `a","b`. |
 
+`Drsg/Gate.lean`: who the server answers and how fast a token can be guessed,
+`auth.rs`, `server.rs`, `assets.rs` and `replay.rs` in `crates/dr-strange-web/src`,
+tested by `server::lean_tests`.
+
+| Theorem | What the server relies on |
+|---|---|
+| `admits_iff` | A request is admitted exactly where its origin is allowed, it asks no more than a read of a replica, and it presents the token, or none is set and it is a loopback page on a loopback listener that no proxy forwarded. |
+| `network_needs_the_token` | A request that shows it came from elsewhere, by the listener, a proxy's header or its origin, is admitted only with the token. |
+| `tokenless_is_local` | A server that starts without a token listens on loopback and lists no origin off it. |
+| `a_replica_only_reads` | A replica admits no write, token or not. |
+| `carriesToken_iff` | The page carries the token only for a loopback peer and `Host`, on a loopback listener, unforwarded, with no origin listed off loopback. |
+| `relay_iff` | The replay routes, which take no token, answer exactly a loopback peer with a loopback `Host`, no `Origin` and no proxy's header. |
+| `counted_as_the_proxy_saw` | Behind a proxy on this machine a guess is counted against the block of the address the proxy names, whatever the client sent, whether the proxy extends the last `X-Forwarded-For` line or adds its own. |
+| `same_block_iff`, `block_v4_iff` | An IPv6 client is counted by its /64, and an IPv4 one by its address and that address's IPv6 form, with nothing else. |
+| `mapped_share_a_block` | Why IPv4 is told apart first: written as IPv6, every IPv4 address is in one /64, and one guesser would lock out all of them. |
+| `guesses_a_day` | A block that never presents the token has at most 301 guesses compared with it in a day, whoever else is guessing. |
+| `a_proxy_was_let_in`, `the_client_chose` | Why a proxy's headers are read, and why from the last line: a proxied request opened the replay routes, and a client chose the address it was counted as. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -272,10 +383,15 @@ its definition enter a replay key, tested by `canon::lean_tests`.
   20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
   whose content lines read like headers, 20 000 each of dates, day numbers
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
-  sums, 20 000 integers against floats, 1 000 histories of a plane's counters,
+  sums, 20 000 integers against floats, 20 000 pairs of values, 5 000 `RETURN`s
+  run over a real graph, 20 000 each of nearest-`k` cuts and filtered rankings,
+  20 000 each of orders, of cycles found, of shortest paths and of
+  components, 20 000 tasks' diverging runs,
+  1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and
-  20 000 JSON values
+  20 000 JSON values, 20 000 each of servers, requests, forwarded headers and
+  addresses at the auth gate, and 1 000 runs of 60 guesses
   (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
@@ -320,6 +436,29 @@ its definition enter a replay key, tested by `canon::lean_tests`.
   test does not rely on them: the oracle reads each float exactly from its bits
   and answers the exact comparison, and the test draws integers at the edges
   of `i64` against floats a few ulps either side of them.
+- **That std's sort is stable, its ordered map and set hold one entry per tie,
+  and `partial_cmp` orders two floats by value.** The tail model sorts with
+  Lean's merge sort and finds a group by looking through them all. It takes the
+  rows' values as given and does not model `sum` and `avg`; `Sum.lean` has the
+  integer `sum`. `pages_join` is over one table: two queries for two pages
+  order ties alike only while the graph is unchanged between them.
+- **That `BinaryHeap` pops a greatest item, and a search answers the first of
+  one ranking.** `kept_is_the_first` holds for any heap that does the first. The
+  second is so of a scan; an index is approximate, and may miss a near vector.
+  A test beside the model's compares the two on graphs small enough that the
+  index reaches every vector. How a distance is computed is not modelled, only
+  that it is never a NaN, which that test checks.
+- **That a graph is its nodes, each once, and their edges among them.** That is
+  what `Frame::build` makes of a scan. The cycles model holds the path and the
+  colours as lists, where the code indexes arrays; the test compares whole
+  answers, over graphs read through a stub, not a store. `cycles` does not
+  report every cycle, and no theorem says it does.
+- **That adding a weight never lowers a cost, nor parts two costs from their
+  order.** The path theorems hold for any sum with those two properties, so not
+  for a NaN or a negative weight, which `edge_weight` reads as 1. They are facts
+  of rounded IEEE sums, not proved here; a test beside the model's tries them on
+  costs at the edges of `f64`. The path test's weights are whole, so both sides
+  add them exactly. A way whose finite weights add up past `f64` costs infinity.
 - **That a counter's map is its non-zero counts.** The counters model reads a
   map as a function, an absent name as 0; the row drops a count that reaches
   zero and a scan writes none, and the test compares the two maps whole. It
@@ -351,5 +490,14 @@ its definition enter a replay key, tested by `canon::lean_tests`.
 - **That `validUtf8` is `String::from_utf8`.** The theorems take any validator;
   the oracle uses Lean's, and the test compares the two on every declaration
   it parses.
+- **That the throttle remembers an address, and sees its guesses in the order
+  of their clocks.** The model's table never fills; the server's holds 4096 blocks and
+  then forgets the quietest, so a guesser with thousands of networks is
+  bounded per network only until then. Guesses in flight together
+  are read one at a time under one lock, which a test beside the throttle
+  holds, but each reads its clock before it takes the lock, so a wait can
+  start earlier by the time the guess spent waiting for it. The model takes a header's class
+  (loopback or not, forwarded or not) as given; the test sends real `Host`,
+  `Origin` and peer values of each class.
 - **Lean's kernel and its three standard axioms** (`propext`,
   `Classical.choice`, `Quot.sound`), which `Drsg/Audit.lean` pins per theorem.

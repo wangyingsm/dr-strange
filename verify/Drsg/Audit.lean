@@ -12,12 +12,20 @@ import Drsg.Calendar
 import Drsg.Guard
 import Drsg.Sum
 import Drsg.Compare
+import Drsg.Order
+import Drsg.Tail
+import Drsg.Nearest
+import Drsg.Cycles
+import Drsg.Shortest
+import Drsg.Components
+import Drsg.Diverge
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
 import Drsg.Binding
 import Drsg.Canon
 import Drsg.Json
+import Drsg.Gate
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -264,6 +272,165 @@ open Drsg Drsg.Keys
 /-- info: 'Drsg.Compare.rounded_alone_ties' does not depend on any axioms -/
 #guard_msgs in #print axioms Compare.rounded_alone_ties
 
+/-- info: 'Drsg.Order.cmp_pre' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.cmp_pre
+
+/-- info: 'Drsg.Order.int_float' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.int_float
+
+/-- info: 'Drsg.Order.filter_agrees' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Order.filter_agrees
+
+/-- info: 'Drsg.Order.same_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.same_iff
+
+/-- info: 'Drsg.Order.content_parts_lists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.content_parts_lists
+
+/-- info: 'Drsg.Order.nan_last' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Order.nan_last
+
+/-- info: 'Drsg.Order.decode_real' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.decode_real
+
+/-- info: 'Drsg.Order.total_order_parts_the_zeros' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Order.total_order_parts_the_zeros
+
+/-- info: 'Drsg.Tail.distinct_snoc' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Tail.distinct_snoc
+
+/-- info: 'Drsg.Tail.group_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.group_eq
+
+/-- info: 'Drsg.Tail.group_keeps' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Tail.group_keeps
+
+/-- info: 'Drsg.Tail.fold_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.fold_count
+
+/-- info: 'Drsg.Tail.fold_collect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.fold_collect
+
+/-- info: 'Drsg.Tail.fold_best' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.fold_best
+
+/-- info: 'Drsg.Tail.fold_distinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.fold_distinct
+
+/-- info: 'Drsg.Tail.grouped_distinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.grouped_distinct
+
+/-- info: 'Drsg.Tail.sort_ordered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.sort_ordered
+
+/-- info: 'Drsg.Tail.sort_perm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.sort_perm
+
+/-- info: 'Drsg.Tail.sort_stable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.sort_stable
+
+/-- info: 'Drsg.Tail.pages_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.pages_join
+
+/-- info: 'Drsg.Tail.page_rest' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Tail.page_rest
+
+/-- info: 'Drsg.Nearest.nearer_pre' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.nearer_pre
+
+/-- info: 'Drsg.Nearest.kept_is_the_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.kept_is_the_first
+
+/-- info: 'Drsg.Nearest.any_order_answers_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.any_order_answers_alike
+
+/-- info: 'Drsg.Nearest.fewer_are_the_first_of_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.fewer_are_the_first_of_more
+
+/-- info: 'Drsg.Nearest.live_is_the_first_let_through' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.live_is_the_first_let_through
+
+/-- info: 'Drsg.Nearest.dropped_last_costs_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.dropped_last_costs_nothing
+
+/-- info: 'Drsg.Nearest.distance_alone_keeps_either' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Nearest.distance_alone_keeps_either
+
+/-- info: 'Drsg.Cycles.every_node_is_placed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.every_node_is_placed
+
+/-- info: 'Drsg.Cycles.an_edge_climbs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.an_edge_climbs
+
+/-- info: 'Drsg.Cycles.a_generation_is_a_depth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.a_generation_is_a_depth
+
+/-- info: 'Drsg.Cycles.no_edge_points_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.no_edge_points_back
+
+/-- info: 'Drsg.Cycles.the_named_node_is_on_a_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.the_named_node_is_on_a_cycle
+
+/-- info: 'Drsg.Cycles.ordered_iff_acyclic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.ordered_iff_acyclic
+
+/-- info: 'Drsg.Cycles.each_reported_is_a_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.each_reported_is_a_cycle
+
+/-- info: 'Drsg.Cycles.none_iff_acyclic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.none_iff_acyclic
+
+/-- info: 'Drsg.Cycles.none_iff_ordered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.none_iff_ordered
+
+/-- info: 'Drsg.Cycles.fewer_are_the_first_of_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.fewer_are_the_first_of_more
+
+/-- info: 'Drsg.Cycles.asked_for_none_it_proves_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.asked_for_none_it_proves_nothing
+
+/-- info: 'Drsg.Shortest.the_answer_is_a_path' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shortest.the_answer_is_a_path
+
+/-- info: 'Drsg.Shortest.no_walk_costs_less' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shortest.no_walk_costs_less
+
+/-- info: 'Drsg.Shortest.none_iff_barred' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shortest.none_iff_barred
+
+/-- info: 'Drsg.Shortest.whole_laws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shortest.whole_laws
+
+/-- info: 'Drsg.Components.one_component_iff_joined' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Components.one_component_iff_joined
+
+/-- info: 'Drsg.Components.named_by_the_smallest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Components.named_by_the_smallest
+
+/-- info: 'Drsg.Components.every_node_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Components.every_node_once
+
+/-- info: 'Drsg.Components.the_count_is_of_components' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Components.the_count_is_of_components
+
+/-- info: 'Drsg.Diverge.no_fork_iff_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.no_fork_iff_alike
+
+/-- info: 'Drsg.Diverge.they_agree_until_the_fork' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.they_agree_until_the_fork
+
+/-- info: 'Drsg.Diverge.branches_split_the_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.branches_split_the_runs
+
+/-- info: 'Drsg.Diverge.every_line_is_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.every_line_is_true
+
+/-- info: 'Drsg.Diverge.runs_part_where_they_first_differ' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.runs_part_where_they_first_differ
+
+/-- info: 'Drsg.Diverge.no_run_is_lost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.no_run_is_lost
+
 /-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counters.counters_are_scan
 
@@ -344,3 +511,54 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Json.unescaped_collide' does not depend on any axioms -/
 #guard_msgs in #print axioms Json.unescaped_collide
+
+/-- info: 'Drsg.Gate.ctEq_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.ctEq_iff
+
+/-- info: 'Drsg.Gate.admits_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.admits_iff
+
+/-- info: 'Drsg.Gate.network_needs_the_token' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.network_needs_the_token
+
+/-- info: 'Drsg.Gate.tokenless_is_local' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.tokenless_is_local
+
+/-- info: 'Drsg.Gate.a_replica_only_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.a_replica_only_reads
+
+/-- info: 'Drsg.Gate.carriesToken_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.carriesToken_iff
+
+/-- info: 'Drsg.Gate.relay_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.relay_iff
+
+/-- info: 'Drsg.Gate.a_proxy_was_let_in' does not depend on any axioms -/
+#guard_msgs in #print axioms Gate.a_proxy_was_let_in
+
+/-- info: 'Drsg.Gate.counted_as_the_proxy_saw' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.counted_as_the_proxy_saw
+
+/-- info: 'Drsg.Gate.the_client_chose' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.the_client_chose
+
+/-- info: 'Drsg.Gate.others_are_untouched' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.others_are_untouched
+
+/-- info: 'Drsg.Gate.the_token_clears' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Gate.the_token_clears
+
+/-- info: 'Drsg.Gate.compared_cost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.compared_cost
+
+/-- info: 'Drsg.Gate.guesses_a_day' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.guesses_a_day
+
+/-- info: 'Drsg.Gate.same_block_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.same_block_iff
+
+/-- info: 'Drsg.Gate.block_v4_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.block_v4_iff
+
+/-- info: 'Drsg.Gate.mapped_share_a_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.mapped_share_a_block

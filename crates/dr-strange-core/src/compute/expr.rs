@@ -739,12 +739,9 @@ pub fn partial_cmp(a: &PropValue, b: &PropValue) -> Option<std::cmp::Ordering> {
     }
 }
 
-/// [`cmp_int_float`] as a filter sees it: `NaN` is incomparable and `-0.0` is zero.
+/// [`cmp_int_float`] as a filter sees it: `NaN` is incomparable.
 fn cmp_int_float_partial(x: i64, y: f64) -> Option<std::cmp::Ordering> {
-    if y.is_nan() {
-        return None;
-    }
-    Some(cmp_int_float(x, if y == 0.0 { 0.0 } else { y }))
+    (!y.is_nan()).then(|| cmp_int_float(x, y))
 }
 
 /// A value's rank in the canonical sort order — mismatched types sort by
@@ -763,13 +760,21 @@ fn type_rank(v: &PropValue) -> u8 {
     }
 }
 
-/// Exact `i64` vs `f64` comparison on the IEEE total-order line. The naive
-/// `(x as f64).total_cmp(&y)` alone is not total: distinct ints beyond 2⁵³
+/// Two floats in the canonical order: as a filter compares them, so `-0.0` is
+/// `0.0`, with every NaN one value past `+∞`. `f64::total_cmp` parts the zeros
+/// and the NaNs by sign.
+fn cmp_floats(x: f64, y: f64) -> std::cmp::Ordering {
+    x.partial_cmp(&y)
+        .unwrap_or_else(|| x.is_nan().cmp(&y.is_nan()))
+}
+
+/// Exact `i64` vs `f64` comparison in the order of [`cmp_floats`]. The naive
+/// `cmp_floats(x as f64, y)` alone is not total: distinct ints beyond 2⁵³
 /// round to the same f64 and would all compare Equal to it while ordering
 /// among themselves — the intransitivity [`total_cmp`] exists to rule out.
 fn cmp_int_float(x: i64, y: f64) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    let rounded = (x as f64).total_cmp(&y);
+    let rounded = cmp_floats(x as f64, y);
     if rounded != Ordering::Equal {
         // Rounding moves x by less than one ulp, which cannot carry it across
         // a *different* f64 — a strict f64 verdict is the true verdict. NaN
@@ -787,7 +792,7 @@ fn cmp_int_float(x: i64, y: f64) -> std::cmp::Ordering {
 /// The canonical **total** order over property values — what `Sort` uses.
 /// Unlike [`partial_cmp`] it never gives up: mismatched types order by
 /// [`type_rank`], `Null` first; Int/Float share one exactly-compared numeric
-/// line; floats follow IEEE `totalOrder` (NaN sorts past the infinities);
+/// line, on which `-0.0` is `0` and every NaN is one value past `+∞`;
 /// sequences and maps compare lexicographically. A sort comparator must be
 /// genuinely total — `unwrap_or(Equal)` on the partial order is not (NaN
 /// "equal" to 1.0 and 2.0 while 1.0 < 2.0), and std's sort detects such
@@ -797,7 +802,7 @@ pub fn total_cmp(a: &PropValue, b: &PropValue) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
         (Int(x), Int(y)) => x.cmp(y),
-        (Float(x), Float(y)) => x.total_cmp(y),
+        (Float(x), Float(y)) => cmp_floats(*x, *y),
         (Int(x), Float(y)) => cmp_int_float(*x, *y),
         (Float(x), Int(y)) => cmp_int_float(*y, *x).reverse(),
         (Bool(x), Bool(y)) => x.cmp(y),
@@ -805,7 +810,7 @@ pub fn total_cmp(a: &PropValue, b: &PropValue) -> std::cmp::Ordering {
         (Bytes(x), Bytes(y)) => x.cmp(y),
         (Vector(x), Vector(y)) => {
             for (p, q) in x.iter().zip(y) {
-                let ord = p.total_cmp(q);
+                let ord = cmp_floats(f64::from(*p), f64::from(*q));
                 if ord != Ordering::Equal {
                     return ord;
                 }
@@ -839,13 +844,19 @@ pub fn total_cmp(a: &PropValue, b: &PropValue) -> std::cmp::Ordering {
     }
 }
 
+/// What `=` answers: numbers by value, a NaN equal to nothing, a list or a map
+/// item by item, and otherwise the same type and content.
 fn values_eq(a: &PropValue, b: &PropValue) -> bool {
     use PropValue::*;
     match (a, b) {
-        // numeric equality across Int/Float
         (Int(_), _) | (Float(_), _) => partial_cmp(a, b) == Some(std::cmp::Ordering::Equal),
-        // everything else: structural equality (Null==Null, Str, Bytes,
-        // Vector, List, Map). NaN inside a Vector/List won't be equal — fine.
+        (List(x), List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| values_eq(p, q)),
+        (Map(x), Map(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y).all(|((ka, pa), (kb, pb))| {
+                    ka == kb && values_eq(&pa.value, &pb.value) && pa.description == pb.description
+                })
+        }
         _ => a == b,
     }
 }
@@ -1156,6 +1167,28 @@ mod tests {
         assert!(b(&p("name").ne(5), &n)); // not-equal of incomparable is true
         // missing property compared → false
         assert!(!b(&p("missing").ge(0), &n));
+    }
+
+    /// `=` and `IN` read a list or a map item by item, as they read the items.
+    #[test]
+    fn equality_reaches_into_lists_and_maps() {
+        let list = |v: PropValue| PropValue::List(vec![v, PropValue::Str("x".into())]);
+        let map = |v: PropValue| PropValue::Map([("k".to_string(), PropDesc::new(v))].into());
+        let (int, float) = (PropValue::Int(1), PropValue::Float(1.0));
+        for nest in [&list as &dyn Fn(PropValue) -> PropValue, &map] {
+            let (a, b) = (nest(int.clone()), nest(float.clone()));
+            assert!(compare(CmpOp::Eq, &a, &b), "{a:?} {b:?}");
+            assert!(compare(CmpOp::Eq, &b, &a));
+            assert!(!compare(CmpOp::Ne, &a, &b));
+            assert!(compare(CmpOp::Eq, &nest(a.clone()), &nest(b.clone())));
+            assert!(member_of(&a, &PropValue::List(vec![b])));
+            let nan = nest(PropValue::Float(f64::NAN));
+            assert!(!compare(CmpOp::Eq, &nan, &nan));
+            assert!(!compare(CmpOp::Eq, &a, &nest(PropValue::Int(2))));
+        }
+        let short = PropValue::List(vec![int.clone()]);
+        assert!(!compare(CmpOp::Eq, &short, &list(int)));
+        assert!(!compare(CmpOp::Eq, &list(float), &short));
     }
 
     #[test]

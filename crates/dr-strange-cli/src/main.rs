@@ -1379,7 +1379,8 @@ enum AlgoCmd {
         /// mean different things can close a loop between them.
         #[arg(long)]
         edge_type: Option<String>,
-        /// Stop after this many cycles; `1` asks only whether there is one.
+        /// Stop after this many cycles, at least one; `1` asks only whether
+        /// there is one.
         #[arg(long, default_value_t = 50)]
         top: usize,
     },

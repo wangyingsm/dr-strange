@@ -570,3 +570,6 @@ mod tests {
         assert_eq!(tool_change("calc", &only[0][0].1, &only, 0), "calc");
     }
 }
+
+#[cfg(test)]
+mod lean_tests;

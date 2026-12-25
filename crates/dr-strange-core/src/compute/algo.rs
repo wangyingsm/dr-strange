@@ -272,7 +272,8 @@ pub struct Path {
 }
 
 /// Weighted shortest path from `src` to `dst` (Dijkstra). Returns `None` if
-/// either endpoint is outside the scanned universe or `dst` is unreachable.
+/// either endpoint is outside the scanned universe or `dst` is unreachable, as
+/// it is where every way to it costs more than an `f64` holds.
 /// An infinite weight bars its edge; a NaN or negative one counts as 1.
 pub fn shortest_path<R: GraphReader + ?Sized>(
     reader: &R,
@@ -784,8 +785,8 @@ pub struct CyclesOptions {
     /// The one relation to look for cycles in; `None` follows every edge type,
     /// which can close a loop out of two edges that mean different things.
     pub edge_type: Option<String>,
-    /// Stop after this many cycles. `1` answers "is there a cycle, and where",
-    /// which is the common case.
+    /// Stop after this many cycles, at least one. `1` answers "is there a
+    /// cycle, and where", which is the common case.
     pub limit: usize,
 }
 
@@ -800,7 +801,7 @@ impl Default for CyclesOptions {
 
 /// Find cycles in the scanned universe, each returned as the node list that
 /// closes it — `[12, 7, 9, 12]`, first id repeated last. An empty result means
-/// the scope is a DAG.
+/// the scope is a DAG, so a `limit` of 0, which looks for none, is refused.
 ///
 /// One depth-first pass, reporting one cycle per back edge it meets, so two
 /// results are always closed by different edges. This is **not** an
@@ -812,10 +813,13 @@ pub fn cycles<R: GraphReader + ?Sized>(
     label: Option<&str>,
     opts: &CyclesOptions,
 ) -> Result<Vec<Vec<NodeId>>> {
-    let mut found: Vec<Vec<NodeId>> = Vec::new();
     if opts.limit == 0 {
-        return Ok(found);
+        return Err(Error::InvalidArgument(
+            "a cycle limit must be at least 1: a search for none cannot say whether there is one"
+                .into(),
+        ));
     }
+    let mut found: Vec<Vec<NodeId>> = Vec::new();
     let frame = Frame::build(reader, label, opts.edge_type.as_deref())?;
     let n = frame.len();
 
@@ -878,6 +882,9 @@ pub fn cycles<R: GraphReader + ?Sized>(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod lean_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1364,6 +1371,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(one.len(), 1, "the common case: is there one, and where");
+        // An empty result means there is no cycle, which nobody looked for.
+        let none = plane.algo().cycles(&CyclesOptions {
+            limit: 0,
+            ..Default::default()
+        });
+        assert!(matches!(none, Err(Error::InvalidArgument(_))), "{none:?}");
     }
 
     #[test]
