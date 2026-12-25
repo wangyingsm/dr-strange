@@ -40,8 +40,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::ServeOptions;
 use crate::assets::static_handler;
 use crate::auth::{
-    Access, AllowedOrigins, Auth, Authorizer, Credentials, FailedAuthLimiter, ReadOnlyAuthorizer,
-    SharedToken,
+    Access, AllowedOrigins, Attempt, Auth, Authorizer, Credentials, FailedAuthLimiter,
+    ReadOnlyAuthorizer, SharedToken,
 };
 #[cfg(feature = "native-backend")]
 use crate::follow;
@@ -316,18 +316,18 @@ async fn auth_throttle(
     }
     let client = throttle_key(peer, request.headers());
     let now = Instant::now();
-    if let Some(wait) = state.auth_limiter.locked_for(client, now) {
-        return too_many_attempts(wait);
-    }
     let creds = Credentials {
         bearer: Some(bearer),
         local_ui: false,
     };
-    if state.authorizer.allows(Access::Read, &creds) {
-        state.auth_limiter.succeeded(client);
-    } else if let Some(wait) = state.auth_limiter.failed(client, now) {
-        tracing::warn!(%client, wait_secs = wait.as_secs(), "repeated failed authentication; client throttled");
-        return too_many_attempts(wait);
+    let right = || state.authorizer.allows(Access::Read, &creds);
+    match state.auth_limiter.attempt(client, now, right) {
+        Attempt::Locked(wait) => return too_many_attempts(wait),
+        Attempt::Wrong(Some(wait)) => {
+            tracing::warn!(%client, wait_secs = wait.as_secs(), "repeated failed authentication; client throttled");
+            return too_many_attempts(wait);
+        }
+        Attempt::Right | Attempt::Wrong(None) => {}
     }
     next.run(request).await
 }

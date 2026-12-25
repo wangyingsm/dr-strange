@@ -298,15 +298,11 @@ fn guesses(rng: &mut Rng, requests: &mut Vec<String>, rust: &mut Vec<String>) {
         words.push(format!("{peer}:{now}:{}", bit(right)));
         let ip = IpAddr::from([10, 0, 0, peer as u8]);
         let at = start + Duration::from_millis(now);
-        met.push(if let Some(wait) = limiter.locked_for(ip, at) {
-            format!("l{}", wait.as_millis())
-        } else if right {
-            limiter.succeeded(ip);
-            "p".into()
-        } else {
-            limiter
-                .failed(ip, at)
-                .map_or("w".into(), |wait| format!("t{}", wait.as_millis()))
+        met.push(match limiter.attempt(ip, at, || right) {
+            Attempt::Locked(wait) => format!("l{}", wait.as_millis()),
+            Attempt::Right => "p".into(),
+            Attempt::Wrong(None) => "w".into(),
+            Attempt::Wrong(Some(wait)) => format!("t{}", wait.as_millis()),
         });
     }
     requests.push(format!("guesses {}", words.join(" ")));

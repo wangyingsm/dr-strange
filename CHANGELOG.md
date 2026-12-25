@@ -19,6 +19,9 @@ All notable changes to Dr Strange are documented here. The format is based on
   is now counted, and made to wait, by its /64. An IPv4 client is still
   counted by its address, also where a server listening on `[::]` sees it as
   `::ffff:a.b.c.d`; a proxy on the same machine is now recognised there too.
+- **Wrong tokens sent together are counted one at a time.** Each was compared
+  before any was counted, so a burst could have more than the five free
+  guesses read at once, and again after every wait.
 - **The replay routes refuse a request a proxy forwarded.** They take no token
   because they answer this machine alone, but a proxy on this machine that
   sends a loopback `Host` passed for a local caller, and opened recorded runs

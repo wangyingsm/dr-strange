@@ -1,7 +1,7 @@
 /-!
 Who the server answers, and how fast a token can be guessed: `SharedToken`,
 `ReadOnlyAuthorizer` and `FailedAuthLimiter` in `crates/dr-strange-web/src/auth.rs`,
-`check_bind_policy`, `credentials_of`, `throttle_key` and `auth_throttle` in
+`check_bind_policy`, `credentials_of` and `throttle_key` in
 `server.rs`, `may_inject_token` in `assets.rs` and `guard` in `replay.rs`.
 
 The claims: a request is admitted exactly where it presents the token, or no
@@ -334,7 +334,7 @@ inductive Verdict where
 five minutes. -/
 def wait (n : Nat) : Nat := if n < 6 then 0 else min (2 ^ min (n - 6) 20) 300 * 1000
 
-/-- How much longer an address waits (`locked_for`). -/
+/-- How much longer an address waits. -/
 def lockedFor (tb : Table) (p now : Nat) : Option Nat :=
   match (tb p).bind Strikes.lockedUntil with
   | some u => if u > now then some (u - now) else none
@@ -343,12 +343,12 @@ def lockedFor (tb : Table) (p now : Nat) : Option Nat :=
 /-- One entry of the table replaced. -/
 def put (tb : Table) (p : Nat) (s : Option Strikes) : Table := fun q => if q = p then s else tb q
 
-/-- `failed`: the entry after one more wrong token. -/
+/-- `strike`: the entry after one more wrong token. -/
 def strike (old : Option Strikes) (now : Nat) : Strikes :=
   let n := (old.map Strikes.failures).getD 0 + 1
   ⟨n, if n < 6 then old.bind Strikes.lockedUntil else some (now + wait n)⟩
 
-/-- `auth_throttle`: a waiting address is turned away unread, the right token
+/-- `attempt`: a waiting address is turned away unread, the right token
 clears its strikes, and a wrong one adds to them. -/
 def step (tb : Table) (e : Try) : Table × Verdict :=
   match lockedFor tb e.peer e.at_ with

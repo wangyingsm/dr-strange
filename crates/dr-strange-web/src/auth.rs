@@ -229,6 +229,18 @@ struct Strikes {
     last_seen: Instant,
 }
 
+/// What a presented bearer met at the throttle.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Attempt {
+    /// The peer is serving a wait, this much longer; the bearer was not read.
+    Locked(Duration),
+    /// The bearer authorizes; the peer's failures are forgotten.
+    Right,
+    /// The bearer authorizes nothing, and earned this wait if past the
+    /// free allowance.
+    Wrong(Option<Duration>),
+}
+
 impl Default for FailedAuthLimiter {
     fn default() -> Self {
         Self::new()
@@ -242,19 +254,32 @@ impl FailedAuthLimiter {
         }
     }
 
-    /// How much longer `peer` must wait, if it is locked out at `now`.
-    pub fn locked_for(&self, peer: IpAddr, now: Instant) -> Option<Duration> {
-        let peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
-        let until = peers.get(&peer)?.locked_until?;
-        (until > now).then(|| until - now)
+    /// Judge a bearer `peer` presents at `now`, reading it with `right` unless
+    /// the peer is serving a wait. One lock is held throughout, so of guesses
+    /// that arrive together each is counted before the next is read.
+    pub fn attempt(&self, peer: IpAddr, now: Instant, right: impl FnOnce() -> bool) -> Attempt {
+        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(until) = peers.get(&peer).and_then(|s| s.locked_until)
+            && until > now
+        {
+            return Attempt::Locked(until - now);
+        }
+        if right() {
+            peers.remove(&peer);
+            return Attempt::Right;
+        }
+        Attempt::Wrong(Self::strike(&mut peers, peer, now))
     }
 
     /// Record a wrong bearer from `peer`. Returns the lockout now imposed,
     /// if this failure crossed the free allowance.
-    pub fn failed(&self, peer: IpAddr, now: Instant) -> Option<Duration> {
-        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+    fn strike(
+        peers: &mut AHashMap<IpAddr, Strikes>,
+        peer: IpAddr,
+        now: Instant,
+    ) -> Option<Duration> {
         if !peers.contains_key(&peer) && peers.len() >= TRACKED_PEERS {
-            Self::make_room(&mut peers, now);
+            Self::make_room(peers, now);
         }
         let strikes = peers.entry(peer).or_insert(Strikes {
             failures: 0,
@@ -269,14 +294,6 @@ impl FailedAuthLimiter {
         let wait = Duration::from_secs(1u64 << over.min(20)).min(MAX_LOCKOUT);
         strikes.locked_until = Some(now + wait);
         Some(wait)
-    }
-
-    /// A correct bearer from `peer`: forget its failures.
-    pub fn succeeded(&self, peer: IpAddr) {
-        self.peers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&peer);
     }
 
     /// Drop every entry idle past [`FORGET_AFTER`]; if the map is still full,
@@ -521,26 +538,28 @@ mod tests {
         IpAddr::from([10, 0, 0, last])
     }
 
+    /// A wrong bearer from `peer`.
+    fn wrong(lim: &FailedAuthLimiter, peer: IpAddr, now: Instant) -> Attempt {
+        lim.attempt(peer, now, || false)
+    }
+
     #[test]
     fn free_failures_cost_nothing_then_the_wait_doubles_to_the_cap() {
         let lim = FailedAuthLimiter::new();
-        let t0 = Instant::now();
+        let mut now = Instant::now();
         for _ in 0..FREE_FAILURES {
-            assert_eq!(lim.failed(ip(1), t0), None);
+            assert_eq!(wrong(&lim, ip(1), now), Attempt::Wrong(None));
         }
-        assert_eq!(lim.locked_for(ip(1), t0), None);
-        assert_eq!(lim.failed(ip(1), t0), Some(Duration::from_secs(1)));
-        assert_eq!(lim.locked_for(ip(1), t0), Some(Duration::from_secs(1)));
-        assert_eq!(lim.locked_for(ip(1), t0 + Duration::from_secs(1)), None);
-        assert_eq!(lim.failed(ip(1), t0), Some(Duration::from_secs(2)));
-        assert_eq!(lim.failed(ip(1), t0), Some(Duration::from_secs(4)));
-        let mut last = Duration::ZERO;
-        for _ in 0..40 {
-            last = lim.failed(ip(1), t0).unwrap();
+        for secs in [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300] {
+            let wait = Duration::from_secs(secs);
+            assert_eq!(wrong(&lim, ip(1), now), Attempt::Wrong(Some(wait)));
+            // Nothing is read during the wait, the right bearer included.
+            let unread = || unreachable!("a locked-out peer's bearer is not read");
+            assert_eq!(lim.attempt(ip(1), now, unread), Attempt::Locked(wait));
+            now += wait;
         }
-        assert_eq!(last, MAX_LOCKOUT);
         // Another peer is unaffected.
-        assert_eq!(lim.locked_for(ip(2), t0), None);
+        assert_eq!(wrong(&lim, ip(2), now), Attempt::Wrong(None));
     }
 
     #[test]
@@ -548,12 +567,34 @@ mod tests {
         let lim = FailedAuthLimiter::new();
         let t0 = Instant::now();
         for _ in 0..=FREE_FAILURES {
-            lim.failed(ip(1), t0);
+            wrong(&lim, ip(1), t0);
         }
-        assert!(lim.locked_for(ip(1), t0).is_some());
-        lim.succeeded(ip(1));
-        assert_eq!(lim.locked_for(ip(1), t0), None);
-        assert_eq!(lim.failed(ip(1), t0), None);
+        let later = t0 + Duration::from_secs(1);
+        assert_eq!(lim.attempt(ip(1), later, || true), Attempt::Right);
+        assert_eq!(wrong(&lim, ip(1), later), Attempt::Wrong(None));
+    }
+
+    /// Guesses that arrive together are read one at a time, so a burst gets
+    /// no more of them read than the same guesses in a row.
+    #[test]
+    fn a_burst_is_held_to_the_free_allowance() {
+        for _ in 0..200 {
+            let lim = FailedAuthLimiter::new();
+            let read = std::sync::atomic::AtomicU32::new(0);
+            let start = std::sync::Barrier::new(16);
+            std::thread::scope(|s| {
+                for _ in 0..16 {
+                    s.spawn(|| {
+                        start.wait();
+                        lim.attempt(ip(1), Instant::now(), || {
+                            read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            false
+                        });
+                    });
+                }
+            });
+            assert_eq!(read.into_inner(), FREE_FAILURES + 1);
+        }
     }
 
     #[test]
@@ -561,17 +602,17 @@ mod tests {
         let lim = FailedAuthLimiter::new();
         let t0 = Instant::now();
         for i in 0..TRACKED_PEERS as u32 {
-            lim.failed(IpAddr::from(i.to_be_bytes()), t0);
+            wrong(&lim, IpAddr::from(i.to_be_bytes()), t0);
         }
         assert_eq!(lim.tracked(), TRACKED_PEERS);
         // A new peer while full and nothing idle: the oldest is evicted, the
         // table does not grow.
-        lim.failed(ip(200), t0 + Duration::from_secs(1));
+        wrong(&lim, ip(200), t0 + Duration::from_secs(1));
         assert_eq!(lim.tracked(), TRACKED_PEERS);
         // Once everyone else has been idle past the forget window, one new
         // peer sweeps them all.
         let later = t0 + FORGET_AFTER + Duration::from_secs(2);
-        lim.failed(IpAddr::from([192, 168, 0, 1]), later);
+        wrong(&lim, IpAddr::from([192, 168, 0, 1]), later);
         assert_eq!(lim.tracked(), 1);
     }
 

@@ -370,11 +370,13 @@ tested by `server::lean_tests`.
 - **That `validUtf8` is `String::from_utf8`.** The theorems take any validator;
   the oracle uses Lean's, and the test compares the two on every declaration
   it parses.
-- **That the throttle remembers an address, and sees its guesses one at a
-  time.** The model's table never fills; the server's holds 4096 blocks and
+- **That the throttle remembers an address, and sees its guesses in the order
+  of their clocks.** The model's table never fills; the server's holds 4096 blocks and
   then forgets the quietest, so a guesser with thousands of networks is
-  bounded per network only until then. Guesses in flight together are all
-  compared before the first is counted. The model takes a header's class
+  bounded per network only until then. Guesses in flight together
+  are read one at a time under one lock, which a test beside the throttle
+  holds, but each reads its clock before it takes the lock, so a wait can
+  start earlier by the time the guess spent waiting for it. The model takes a header's class
   (loopback or not, forwarded or not) as given; the test sends real `Host`,
   `Origin` and peer values of each class.
 - **Lean's kernel and its three standard axioms** (`propext`,
