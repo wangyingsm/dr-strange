@@ -40,6 +40,10 @@ All notable changes to Dr Strange are documented here. The format is based on
 - **Equally near vectors come back by id.** Which of them made the cut at `k`,
   and in what order, was up to a heap's internals, so asking for fewer was not
   the first of asking for more. Keyword and hybrid search already did this.
+- **A vector too large to measure no longer ranks first.** Where a distance
+  overflowed `f32` or met a NaN, an index could answer it as the nearest there
+  is, or rank it first and then drop it, which cost a real hit its place; a
+  beam traversal walked to it. It now ranks last everywhere.
 
 ## [3.4.0] - 2026-12-25
 

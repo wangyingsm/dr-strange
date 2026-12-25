@@ -33,28 +33,32 @@ pub enum Metric {
 
 impl Metric {
     /// Distance between two equal-length vectors (smaller = closer).
-    /// Mismatched dimensions yield `+∞` so the pair never ranks as close.
+    /// Mismatched dimensions yield `+∞` so the pair never ranks as close, and
+    /// so does a pair whose sums overflow `f32` or hold a NaN.
     pub fn distance(self, a: &[f32], b: &[f32]) -> f32 {
         if a.len() != b.len() {
             return f32::INFINITY;
         }
-        match self {
+        let d = match self {
             Metric::Cosine => 1.0 - cosine(a, b),
             Metric::Dot => -dot(a, b),
             Metric::L2 => l2(a, b),
-        }
+        };
+        if d.is_finite() { d } else { f32::INFINITY }
     }
 
-    /// Similarity (larger = more similar) — the score-channel value.
+    /// Similarity (larger = more similar) — the score-channel value, `-∞`
+    /// wherever [`distance`](Self::distance) is `+∞`.
     pub fn similarity(self, a: &[f32], b: &[f32]) -> f32 {
         if a.len() != b.len() {
             return f32::NEG_INFINITY;
         }
-        match self {
+        let s = match self {
             Metric::Cosine => cosine(a, b),
             Metric::Dot => dot(a, b),
             Metric::L2 => -l2(a, b),
-        }
+        };
+        if s.is_finite() { s } else { f32::NEG_INFINITY }
     }
 
     /// Recover `similarity` from a `distance` this metric produced, without

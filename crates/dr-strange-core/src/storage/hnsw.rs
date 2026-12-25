@@ -163,7 +163,11 @@ fn metric_dist(metric: Metric, d: f32, na: f32, nb: f32) -> f32 {
                 1.0 - (d / denom).clamp(-1.0, 1.0)
             }
         }
-        Metric::L2 => (na * na + nb * nb - 2.0 * d).max(0.0).sqrt(),
+        Metric::L2 => {
+            let sq = na * na + nb * nb - 2.0 * d;
+            // `max` would turn the NaN of an overflow into distance 0.
+            if sq < 0.0 { 0.0 } else { sq.sqrt() }
+        }
     }
 }
 
@@ -179,11 +183,17 @@ struct Query<'a> {
 /// `+∞` — [`super::vector`]'s soft-schema totality posture (such pairs never
 /// rank close, never an error) — which also keeps the unchecked SIMD `dot`
 /// away from slices of different lengths (out-of-bounds reads in release).
+/// Where the cached norms overflow, the metric itself answers.
 fn guarded_dist(metric: Metric, a: &[f32], na: f32, b: &[f32], nb: f32) -> f32 {
     if a.len() != b.len() {
         return f32::INFINITY;
     }
-    metric_dist(metric, dot(a, b), na, nb)
+    let d = metric_dist(metric, dot(a, b), na, nb);
+    if d.is_finite() {
+        d
+    } else {
+        metric.distance(a, b)
+    }
 }
 
 /// Distance from a prepared query to node `idx` — one dot.

@@ -5322,6 +5322,56 @@ mod vector_score_tests {
         assert_eq!(keys, vec!["near".to_string(), "far".to_string()]);
     }
 
+    /// A vector whose square is past `f32` is no closer for it, by either path:
+    /// it neither ranks first nor costs a slot.
+    #[test]
+    fn a_vector_the_metric_overflows_on_never_ranks_close() {
+        for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+            for indexed in [false, true] {
+                let db = Database::in_memory().unwrap();
+                let plane = db.plane("startup").unwrap();
+                let mut w = plane.write().unwrap();
+                w.create_node(&["Doc"], emb(&[3e38, 3e38])).unwrap();
+                w.create_node(&["Doc"], emb(&[f32::NAN, 1.0])).unwrap();
+                let near = w.create_node(&["Doc"], emb(&[1.0, 2.0])).unwrap();
+                w.commit().unwrap();
+                if indexed {
+                    plane.ensure_vector_index("Doc", "emb", metric).unwrap();
+                }
+                let hits = plane
+                    .query()
+                    .vector_top_k(Some("Doc"), "emb", vec![2.0, 2.0], metric, 1)
+                    .ids()
+                    .unwrap();
+                assert_eq!(hits, vec![near], "{metric:?}, indexed: {indexed}");
+            }
+        }
+    }
+
+    /// Nor does a beam follow it.
+    #[test]
+    fn a_beam_does_not_follow_a_vector_the_metric_overflows_on() {
+        for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+            let db = Database::in_memory().unwrap();
+            let plane = db.plane("startup").unwrap();
+            let mut w = plane.write().unwrap();
+            let start = w.create_node(&["Seed"], emb(&[0.0, 0.0])).unwrap();
+            let mut near = start;
+            for v in [[3e38, 3e38], [f32::NAN, 1.0], [1.0, 2.0]] {
+                near = w.create_node(&["Doc"], emb(&v)).unwrap();
+                w.create_edge(start, near, "TO", Properties::new()).unwrap();
+            }
+            w.commit().unwrap();
+            let hits = plane
+                .query()
+                .scan_label("Seed")
+                .expand_beam(Dir::Out, None, "emb", vec![2.0, 2.0], metric, 1, 1)
+                .ids()
+                .unwrap();
+            assert_eq!(hits, vec![near], "{metric:?}");
+        }
+    }
+
     /// The brute-force path has always dropped them, and still does — the
     /// two paths have to agree, which is the whole point of the change.
     #[test]
