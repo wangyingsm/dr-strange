@@ -447,6 +447,27 @@ def arcs (ws : List String) : List Nat × (Nat → List (Shortest.Arc (Option Na
   let nodes := at_.map (·.1)
   (nodes, fun v => ((at_.lookup v).getD []).filter (nodes.contains ·.1))
 
+/-- `runs_named`: how many runs, and the first three by name. -/
+def runsNamed (runs : List Diverge.Run) : String :=
+  let names := ", ".intercalate ((runs.take 3).map fun r => toString r.name)
+  let more := if 3 < runs.length then s!" +{runs.length - 3}" else ""
+  s!"{runs.length} run(s) [{names}{more}]"
+
+/-- `step_name`: a position on a path, as a reader counts it. -/
+def stepName : Nat → String
+  | 0 => "the task"
+  | 1 => "the environment"
+  | n => s!"message {n - 1}"
+
+/-- One line of `diverge`, what a branch says left as `…` unless it ends. -/
+def divergeLine : Diverge.Line → String
+  | .together d runs more i =>
+    s!"{"".pushn ' ' (2 * d)}{runsNamed runs} together for {more} more step(s), ending at {stepName i}"
+  | .fork d _ more i ways =>
+    s!"{"".pushn ' ' (2 * d)}{more} step(s) shared, then {ways} branches at {stepName (i + 1)}:"
+  | .branch d _ b =>
+    s!"{"".pushn ' ' (2 * d)}- {runsNamed b.2}: {if b.1.isSome then "…" else "ends here"}"
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -587,6 +608,16 @@ def answer (line : String) : String :=
     let (rows, count) := Components.components nodes
       (nodes.flatMap fun v => (succ v).map fun u => (v, u))
     " ".intercalate (toString count :: rows.map fun r => s!"{r.1}:{r.2}")
+  | "diverge" :: ws =>
+    let runs := ws.map fun w =>
+      match w.splitOn ":" with
+      | [n, steps] => (⟨n.toNat!, (steps.splitOn ",").filterMap String.toNat?⟩ : Diverge.Run)
+      | _ => ⟨0, []⟩
+    let first := match Diverge.firstFork runs (Diverge.longest runs) 0 with
+      | none => "-"
+      | some (i, bs) => s!"{i} {stepName (i + 1)} " ++ ";".intercalate (bs.map fun b =>
+          ",".intercalate (b.2.map fun r => toString r.name) ++ if b.1.isSome then "" else "!")
+    "/".intercalate (first :: (Diverge.listing runs).map divergeLine)
   | "path" :: s :: t :: ws =>
     let (nodes, adj) := arcs ws
     let list := fun (xs : List Nat) => if xs.isEmpty then "-" else ",".intercalate (xs.map toString)

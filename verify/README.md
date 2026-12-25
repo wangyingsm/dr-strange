@@ -271,6 +271,19 @@ in, tested by `api::cache::lean_tests`.
 | `every_node_once` | Every node is answered once, in ascending order. |
 | `the_count_is_of_components` | The count is the number of components. |
 
+`Drsg/Diverge.lean`: where runs part, `branches_at`, `first_fork` and
+`Walk::split` in `crates/dr-strange-replay/src/diverge.rs`, tested by
+`diverge::lean_tests`.
+
+| Theorem | What `diverge`, `compare` and `diff` rely on |
+|---|---|
+| `no_fork_iff_alike` | There is no first fork exactly when every run took the same steps. |
+| `they_agree_until_the_fork` | Every run shares the steps before the first fork, and some two differ at it. |
+| `branches_split_the_runs` | A fork's branches hold every run once, most runs first, two runs in one exactly when they take the same step. |
+| `every_line_is_true` | Runs listed as together are the same to their end; runs listed as forking share every step before it and not the one at it. |
+| `runs_part_where_they_first_differ` | Two runs that differ are listed in two branches of one fork, at the first step they differ at. |
+| `no_run_is_lost` | Followed down, the listing ends every run in one place, once. |
+
 `Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
 transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
 against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
@@ -373,7 +386,7 @@ tested by `server::lean_tests`.
   sums, 20 000 integers against floats, 20 000 pairs of values, 5 000 `RETURN`s
   run over a real graph, 20 000 each of nearest-`k` cuts and filtered rankings,
   20 000 each of orders, of cycles found, of shortest paths and of
-  components,
+  components, 20 000 tasks' diverging runs,
   1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and

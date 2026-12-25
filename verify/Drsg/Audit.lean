@@ -18,6 +18,7 @@ import Drsg.Nearest
 import Drsg.Cycles
 import Drsg.Shortest
 import Drsg.Components
+import Drsg.Diverge
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
@@ -411,6 +412,24 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Components.the_count_is_of_components' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Components.the_count_is_of_components
+
+/-- info: 'Drsg.Diverge.no_fork_iff_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.no_fork_iff_alike
+
+/-- info: 'Drsg.Diverge.they_agree_until_the_fork' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.they_agree_until_the_fork
+
+/-- info: 'Drsg.Diverge.branches_split_the_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.branches_split_the_runs
+
+/-- info: 'Drsg.Diverge.every_line_is_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.every_line_is_true
+
+/-- info: 'Drsg.Diverge.runs_part_where_they_first_differ' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.runs_part_where_they_first_differ
+
+/-- info: 'Drsg.Diverge.no_run_is_lost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Diverge.no_run_is_lost
 
 /-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counters.counters_are_scan
