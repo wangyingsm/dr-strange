@@ -12,6 +12,8 @@ import Drsg.Calendar
 import Drsg.Guard
 import Drsg.Sum
 import Drsg.Compare
+import Drsg.Order
+import Drsg.Tail
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
@@ -264,6 +266,63 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Compare.rounded_alone_ties' does not depend on any axioms -/
 #guard_msgs in #print axioms Compare.rounded_alone_ties
+
+/-- info: 'Drsg.Order.cmp_pre' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.cmp_pre
+
+/-- info: 'Drsg.Order.int_float' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.int_float
+
+/-- info: 'Drsg.Order.filter_agrees' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Order.filter_agrees
+
+/-- info: 'Drsg.Order.nan_last' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Order.nan_last
+
+/-- info: 'Drsg.Order.decode_real' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Order.decode_real
+
+/-- info: 'Drsg.Order.total_order_parts_the_zeros' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Order.total_order_parts_the_zeros
+
+/-- info: 'Drsg.Tail.distinct_snoc' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Tail.distinct_snoc
+
+/-- info: 'Drsg.Tail.group_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.group_eq
+
+/-- info: 'Drsg.Tail.group_keeps' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Tail.group_keeps
+
+/-- info: 'Drsg.Tail.fold_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.fold_count
+
+/-- info: 'Drsg.Tail.fold_collect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.fold_collect
+
+/-- info: 'Drsg.Tail.fold_best' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.fold_best
+
+/-- info: 'Drsg.Tail.fold_distinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.fold_distinct
+
+/-- info: 'Drsg.Tail.grouped_distinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.grouped_distinct
+
+/-- info: 'Drsg.Tail.sort_ordered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.sort_ordered
+
+/-- info: 'Drsg.Tail.sort_perm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.sort_perm
+
+/-- info: 'Drsg.Tail.sort_stable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.sort_stable
+
+/-- info: 'Drsg.Tail.pages_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tail.pages_join
+
+/-- info: 'Drsg.Tail.page_rest' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Tail.page_rest
 
 /-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counters.counters_are_scan

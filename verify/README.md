@@ -191,6 +191,31 @@ which addresses the server may connect to when a client names a URL, tested by
 | `partial_exact` | So a filter compares exactly too, a NaN incomparable. |
 | `rounded_alone_ties` | Why the tie is settled: `2⁵³ + 1` rounds to `2⁵³`, and a filter comparing the rounded integer alone called the two equal. |
 
+`Drsg/Order.lean`: the order over property values, `total_cmp` and
+`partial_cmp` in the same file, tested by the same `lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `cmp_pre` | `total_cmp` is a total preorder over every value, lists and maps at any depth: what `sort_by` and an ordered set need of it. |
+| `int_float` | Its place for an integer against a float is the one `cmp_int_float` answers. |
+| `filter_agrees` | Wherever a filter can compare two values, the order answers the same, so `DISTINCT` and grouping never part two booleans, strings or numbers `=` calls equal. |
+| `nan_last` | Every NaN is one value, after every other number. |
+| `total_order_parts_the_zeros` | Why floats are not in IEEE `totalOrder`: it parted `-0.0` from `0.0`, which `=` calls equal, and put a negative NaN before every number. |
+
+`Drsg/Tail.lean`: what a `RETURN` answers, `row_tuples`, `grouped_tuples` and
+`execute_table` in `crates/dr-strange-core/src/compute/exec.rs`, tested by
+`compute::exec::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `distinct_snoc` | `DISTINCT` keeps a tuple exactly where no earlier one equals it. |
+| `group_eq`, `group_keeps` | Each distinct key has one group, in the order the keys first appear, holding every row with that key in row order; every row is in one. |
+| `fold_count`, `fold_collect`, `fold_best` | `count` and `collect` are of the values that are not null; `min` and `max` are the least and the greatest of them, the first where several tie. |
+| `fold_distinct` | A `DISTINCT` aggregate is the plain one over the distinct values. |
+| `grouped_distinct` | No two groups' tuples are equal, so `RETURN DISTINCT` beside an aggregate has nothing to drop, which is why `grouped_tuples` ignores it. |
+| `sort_ordered`, `sort_perm`, `sort_stable` | `ORDER BY` puts the tuples in the order asked for, the same tuples, and leaves those its keys tie as they were. |
+| `pages_join`, `page_rest` | Over one ordering, a page by `SKIP` and `LIMIT` and the next hold every tuple of both once. |
+
 `Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
 transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
 against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
@@ -290,7 +315,8 @@ tested by `server::lean_tests`.
   20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
   whose content lines read like headers, 20 000 each of dates, day numbers
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
-  sums, 20 000 integers against floats, 1 000 histories of a plane's counters,
+  sums, 20 000 integers against floats, 20 000 pairs of values, 5 000 `RETURN`s
+  run over a real graph, 1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and
   20 000 JSON values, 20 000 each of servers, requests, forwarded headers and
@@ -339,6 +365,12 @@ tested by `server::lean_tests`.
   test does not rely on them: the oracle reads each float exactly from its bits
   and answers the exact comparison, and the test draws integers at the edges
   of `i64` against floats a few ulps either side of them.
+- **That std's sort is stable, its ordered map and set hold one entry per tie,
+  and `partial_cmp` orders two floats by value.** The tail model sorts with
+  Lean's merge sort and finds a group by looking through them all. It takes the
+  rows' values as given and does not model `sum` and `avg`; `Sum.lean` has the
+  integer `sum`. `pages_join` is over one table: two queries for two pages
+  order ties alike only while the graph is unchanged between them.
 - **That a counter's map is its non-zero counts.** The counters model reads a
   map as a function, an absent name as 0; the row drops a count that reaches
   zero and a scan writes none, and the test compares the two maps whole. It

@@ -167,6 +167,97 @@ partial def hgroups : List (Hunks.Line × Nat × Nat) → List String
     let rs := ((p, s, e) :: same).map fun r => s!"{r.2.1}-{r.2.2}"
     s!"{String.ofList p}:{",".intercalate rs}" :: hgroups other
 
+/-- A property value in prefix form and the words after it: `n`, `t`, `f`,
+`i<int>`, `d<f64 bits>`, `s<hex>` text, `b<hex>` bytes, `v<n>` and `n` floats,
+`l<n>` and `n` values, `m<n>` and `n` entries, each a hex key, a value, and `-`
+or `+<hex>` for its description. -/
+partial def propVal : List String → Option (Order.Val × List String)
+  | [] => none
+  | w :: rest =>
+    let arg := String.ofList (w.toList.drop 1)
+    let byteText := fun (w : String) => (unhex w).getD []
+    let rec list : Nat → List String → Option (Order.Vals × List String)
+      | 0, rest => some (.nil, rest)
+      | n + 1, rest => do
+        let (v, rest) ← propVal rest
+        let (vs, rest) ← list n rest
+        pure (.cons v vs, rest)
+    let rec entries : Nat → List String → Option (Order.Entries × List String)
+      | n + 1, k :: rest => do
+        let (v, rest) ← propVal rest
+        let d :: rest := rest | none
+        let (es, rest) ← entries n rest
+        let d := if d == "-" then none else some (byteText (String.ofList (d.toList.drop 1)))
+        pure (.cons (byteText k) v d es, rest)
+      | _, rest => some (.nil, rest)
+    match w.toList.head? with
+    | some 'n' => some (.null, rest)
+    | some 't' => some (.bool true, rest)
+    | some 'f' => some (.bool false, rest)
+    | some 'i' => some (.int arg.toInt!, rest)
+    | some 'd' => some (.float (Compare.decode arg.toNat!), rest)
+    | some 's' => some (.str (byteText arg), rest)
+    | some 'b' => some (.bytes (byteText arg), rest)
+    | some 'v' =>
+      let n := arg.toNat!
+      some (.vector ((rest.take n).map fun b => Compare.decode b.toNat!), rest.drop n)
+    | some 'l' => (list arg.toNat! rest).map fun (vs, rest) => (.list vs, rest)
+    | some 'm' => (entries arg.toNat! rest).map fun (es, rest) => (.map es, rest)
+    | _ => none
+
+/-- Every value of a line. -/
+partial def propVals (ws : List String) : List Order.Val :=
+  match propVal ws with
+  | none => []
+  | some (v, ws) => v :: propVals ws
+
+/-- A float as its parts: sign and kind, or `m` and `e`. -/
+def floatText : Compare.F → String
+  | .nan s => if s then "-nan" else "+nan"
+  | .inf s => if s then "-inf" else "+inf"
+  | .zero s => if s then "-0" else "+0"
+  | .fin m e => s!"{m}e{e}"
+
+mutual
+/-- A value as `propVal` reads it, a float written by its parts. -/
+partial def valText : Order.Val → String
+  | .null => "n"
+  | .bool b => if b then "t" else "f"
+  | .int i => s!"i{i}"
+  | .float f => s!"d{floatText f}"
+  | .str s => s!"s{hex s}"
+  | .bytes s => s!"b{hex s}"
+  | .vector fs => " ".intercalate (s!"v{fs.length}" :: fs.map floatText)
+  | .list vs => let ws := valsText vs; " ".intercalate (s!"l{ws.length}" :: ws)
+  | .map es => let ws := entriesText es; " ".intercalate (s!"m{ws.length}" :: ws)
+/-- Each item of a list. -/
+partial def valsText : Order.Vals → List String
+  | .nil => []
+  | .cons v vs => valText v :: valsText vs
+/-- Each entry of a map. -/
+partial def entriesText : Order.Entries → List String
+  | .nil => []
+  | .cons k v d es =>
+    s!"{hex k} {valText v} {(d.map fun d => "+" ++ hex d).getD "-"}" :: entriesText es
+end
+
+/-- A returned column: `k` a key, or `c`ount, m`i`n, m`a`x, co`l`lect, then `d`
+where distinct and `*` where it has no argument. -/
+def tailItem (w : String) : Option Tail.Item :=
+  let flags := w.toList.drop 1
+  let agg := fun f => some (.agg f (flags.contains 'd') (flags.contains '*'))
+  match w.toList.head? with
+  | some 'k' => some .key
+  | some 'c' => agg .count
+  | some 'i' => agg .min
+  | some 'a' => agg .max
+  | some 'l' => agg .collect
+  | _ => none
+
+/-- Values in rows of `n`. -/
+partial def tailRows (n : Nat) (vs : List Order.Val) : List Tail.Row :=
+  if vs.isEmpty || n == 0 then [] else vs.take n :: tailRows n (vs.drop n)
+
 /-- An ordering as the test writes it. -/
 def ordWord : Ordering → String
   | .lt => "lt"
@@ -433,6 +524,17 @@ def answer (line : String) : String :=
     | none => "float"
     | some none => "null"
     | some (some z) => toString z
+  | "tcmp" :: ws => match propVal ws with
+    | some (a, ws) => match propVal ws with
+      | some (b, _) => s!"{ordWord (Order.cmp a b)} {((Order.filter a b).map ordWord).getD "none"}"
+      | none => "err"
+    | none => "err"
+  | "tail" :: is :: dis :: ks :: skip :: limit :: ws =>
+    let is := (items is).filterMap tailItem
+    let keys := (items ks).map fun w => (⟨(String.ofList (w.toList.drop 1)).toNat!, w.startsWith "-"⟩ : Tail.Key)
+    let rows := tailRows is.length (propVals ws)
+    let rows := Tail.table is (dis == "d") keys skip.toNat! limit.toNat? rows
+    if rows.isEmpty then "-" else "/".intercalate (rows.map fun r => " ".intercalate (r.map valText))
   | ["cmpif", x, b] => ordWord (Compare.ct x.toInt! (Compare.decode b.toNat!))
   | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
     | some o => ordWord o

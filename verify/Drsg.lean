@@ -14,6 +14,8 @@ import Drsg.Calendar
 import Drsg.Guard
 import Drsg.Sum
 import Drsg.Compare
+import Drsg.Order
+import Drsg.Tail
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
