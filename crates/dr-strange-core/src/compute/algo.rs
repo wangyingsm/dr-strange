@@ -883,6 +883,9 @@ pub fn cycles<R: GraphReader + ?Sized>(
 }
 
 #[cfg(test)]
+mod lean_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::types::{PropDesc, PropValue, Properties};
     use crate::{Database, Dir, NodeId};

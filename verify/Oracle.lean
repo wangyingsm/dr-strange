@@ -422,6 +422,15 @@ def met : Gate.Verdict → String
   | .wrong => "w"
   | .throttled w => s!"t{w}"
 
+/-- A graph, each node as `id:target,target`, `-` for none. Targets that are not
+among the nodes are left out, as `Frame::build` leaves them. -/
+def graph (ws : List String) : List Nat × (Nat → List Nat) :=
+  let at_ := ws.filterMap fun w => match w.splitOn ":" with
+    | [v, to] => some (v.toNat!, (items to).map (·.toNat!))
+    | _ => none
+  let nodes := at_.map (·.1)
+  (nodes, fun v => ((at_.lookup v).getD []).filter (nodes.contains ·))
+
 /-- The answer to one request line. -/
 def answer (line : String) : String :=
   let ws := words line.toList
@@ -547,6 +556,16 @@ def answer (line : String) : String :=
     match Nearest.live ranked (·.2) (more == "t") k.toNat! k.toNat! (Nat.le_refl _) with
     | [] => "-"
     | hits => fields (hits.map (·.1))
+  | "order" :: ws =>
+    let (nodes, succ) := graph ws
+    match Cycles.toposort succ nodes with
+    | .sorted order => ",".intercalate ("sorted" :: order.map fun p => s!"{p.1}:{p.2}")
+    | .cyclic v => s!"cyclic {v}"
+  | "cycles" :: limit :: ws =>
+    let (nodes, succ) := graph ws
+    match Cycles.cycles succ limit.toNat! nodes with
+    | [] => "-"
+    | cs => " ".intercalate (cs.map fun c => ",".intercalate (c.map toString))
   | ["cmpif", x, b] => ordWord (Compare.ct x.toInt! (Compare.decode b.toNat!))
   | ["pcmpif", x, b] => match Compare.specPartial x.toInt! (Compare.decode b.toNat!) with
     | some o => ordWord o

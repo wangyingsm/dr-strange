@@ -15,6 +15,7 @@ import Drsg.Compare
 import Drsg.Order
 import Drsg.Tail
 import Drsg.Nearest
+import Drsg.Cycles
 import Drsg.Counters
 import Drsg.Sse
 import Drsg.Tools
@@ -351,6 +352,39 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Nearest.distance_alone_keeps_either' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Nearest.distance_alone_keeps_either
+
+/-- info: 'Drsg.Cycles.every_node_is_placed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.every_node_is_placed
+
+/-- info: 'Drsg.Cycles.an_edge_climbs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.an_edge_climbs
+
+/-- info: 'Drsg.Cycles.a_generation_is_a_depth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.a_generation_is_a_depth
+
+/-- info: 'Drsg.Cycles.no_edge_points_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.no_edge_points_back
+
+/-- info: 'Drsg.Cycles.the_named_node_is_on_a_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.the_named_node_is_on_a_cycle
+
+/-- info: 'Drsg.Cycles.ordered_iff_acyclic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.ordered_iff_acyclic
+
+/-- info: 'Drsg.Cycles.each_reported_is_a_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.each_reported_is_a_cycle
+
+/-- info: 'Drsg.Cycles.none_iff_acyclic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.none_iff_acyclic
+
+/-- info: 'Drsg.Cycles.none_iff_ordered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.none_iff_ordered
+
+/-- info: 'Drsg.Cycles.fewer_are_the_first_of_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.fewer_are_the_first_of_more
+
+/-- info: 'Drsg.Cycles.asked_for_none_it_proves_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cycles.asked_for_none_it_proves_nothing
 
 /-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counters.counters_are_scan

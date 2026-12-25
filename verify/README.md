@@ -232,6 +232,23 @@ in, tested by `api::cache::lean_tests`.
 | `dropped_last_costs_nothing` | A hit no metric can score ranks last, so dropping it costs no slot, and one search is enough. |
 | `distance_alone_keeps_either` | Why ties are broken by id: by distance alone, which of two tied items was kept was up to the heap. |
 
+`Drsg/Cycles.lean`: an order over a graph and the cycles that deny one,
+`toposort`, `cycle_witness` and `cycles` in
+`crates/dr-strange-core/src/compute/algo.rs`, tested by
+`compute::algo::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `every_node_is_placed` | An order holds every node once: it is never cut short. |
+| `an_edge_climbs`, `a_generation_is_a_depth` | A node's generation is above that of every node pointing at it, and one more than some such node's unless it is 0: its longest-path depth, so the nodes of one generation can run side by side. |
+| `no_edge_points_back` | No node of the order points at itself or at one before it. |
+| `the_named_node_is_on_a_cycle` | A node named in place of an order is on a cycle, not merely past one. |
+| `ordered_iff_acyclic` | There is an order exactly when there is no cycle. |
+| `each_reported_is_a_cycle` | Each cycle reported follows the graph's edges from a node back to it, and repeats no node on the way. |
+| `none_iff_acyclic`, `none_iff_ordered` | Asked for one or more, `cycles` reports none exactly when there is none, so it and `toposort` never disagree. |
+| `fewer_are_the_first_of_more` | A lower limit answers the first of what a higher one does. |
+| `asked_for_none_it_proves_nothing` | Why a limit of 0 is refused: it answered every graph as one without cycles. |
+
 `Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
 transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
 against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
@@ -333,6 +350,7 @@ tested by `server::lean_tests`.
   and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
   sums, 20 000 integers against floats, 20 000 pairs of values, 5 000 `RETURN`s
   run over a real graph, 20 000 each of nearest-`k` cuts and filtered rankings,
+  20 000 each of orders and of cycles found,
   1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and
@@ -394,6 +412,11 @@ tested by `server::lean_tests`.
   A test beside the model's compares the two on graphs small enough that the
   index reaches every vector. How a distance is computed is not modelled, only
   that it is never a NaN, which that test checks.
+- **That a graph is its nodes, each once, and their edges among them.** That is
+  what `Frame::build` makes of a scan. The cycles model holds the path and the
+  colours as lists, where the code indexes arrays; the test compares whole
+  answers, over graphs read through a stub, not a store. `cycles` does not
+  report every cycle, and no theorem says it does.
 - **That a counter's map is its non-zero counts.** The counters model reads a
   map as a function, an absent name as 0; the row drops a count that reaches
   zero and a scan writes none, and the test compares the two maps whole. It
