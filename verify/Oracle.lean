@@ -299,10 +299,24 @@ def access : String → Gate.Access
   | "write" => .write
   | _ => .admin
 
-/-- The addresses the test forwards, in the form Rust prints. -/
-def client (s : List Char) : Option String :=
-  let s := String.ofList s
-  if ["10.0.0.1", "203.0.113.9", "2001:db8::7", "127.0.0.1"].contains s then some s else none
+/-- An address: its version and its bits as a number. -/
+def addrWord (w : String) : Gate.Addr :=
+  match w.splitOn ":" with
+  | ["4", n] => .v4 n.toNat!
+  | [_, n] => .v6 n.toNat!
+  | _ => .v4 0
+
+/-- An address as `addrWord` reads it. -/
+def addrText : Gate.Addr → String
+  | .v4 n => s!"4:{n}"
+  | .v6 n => s!"6:{n}"
+
+/-- The addresses the test forwards, as Rust parses them. -/
+def client (s : List Char) : Option Gate.Addr :=
+  [("10.0.0.1", .v4 0x0a000001), ("203.0.113.9", .v4 0xcb007109), ("127.0.0.1", .v4 0x7f000001),
+    ("2001:db8::7", .v6 0x20010db8000000000000000000000007),
+    ("2001:db8::1:0:0:7", .v6 0x20010db8000000000001000000000007),
+    ("::ffff:203.0.113.9", .v6 0xffffcb007109)].lookup (String.ofList s)
 
 /-- A presented token: address, milliseconds, whether it is the right one. -/
 def guess (w : String) : Option Gate.Try :=
@@ -443,7 +457,8 @@ def answer (line : String) : String :=
       (flag host))
   | ["relays", peer, fwd, host, o] => verdict (Gate.relays (flag peer) (flag fwd) (flag host) (origin o))
   | "counted" :: here :: peer :: ls =>
-    Gate.key client (flag here) peer (ls.map fun l => (bytes l).map Char.ofNat)
+    addrText (Gate.key client (flag here) (addrWord peer) (ls.map fun l => (bytes l).map Char.ofNat))
+  | ["block", a] => addrText (Gate.block (addrWord a))
   | "guesses" :: ws => " ".intercalate ((Gate.verdicts Gate.empty (ws.filterMap guess)).map met)
   | _ => s!"unknown request: {line}"
 

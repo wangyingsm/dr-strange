@@ -13,6 +13,12 @@ All notable changes to Dr Strange are documented here. The format is based on
   proxy on the same machine that adds its own after the client's, rather than
   extending it, a client that sent a new one with each guess was never made to
   wait. The last header is now read.
+- **A wrong-token guesser cannot move to a new IPv6 address.** Wrong tokens
+  were counted per address, and one IPv6 client usually holds a whole /64 of
+  them, so a new address with each guess was never made to wait. An IPv6 client
+  is now counted, and made to wait, by its /64. An IPv4 client is still
+  counted by its address, also where a server listening on `[::]` sees it as
+  `::ffff:a.b.c.d`; a proxy on the same machine is now recognised there too.
 - **The replay routes refuse a request a proxy forwarded.** They take no token
   because they answer this machine alone, but a proxy on this machine that
   sends a loopback `Host` passed for a local caller, and opened recorded runs

@@ -195,3 +195,30 @@ async fn a_forged_forwarded_line_does_not_buy_a_fresh_allowance() {
     }
     assert_eq!(last, 429);
 }
+
+/// One IPv6 client holds a whole /64, so its addresses are counted as one:
+/// a new one with each guess earns no new allowance, and a neighbour network
+/// is untouched.
+#[tokio::test]
+async fn an_ipv6_client_is_counted_by_its_network() {
+    let addr = spawn_server();
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    let guess = |from: String| {
+        client
+            .post(format!("{base}/rpc"))
+            .header("authorization", "Bearer nope")
+            .header("x-forwarded-for", from)
+            .json(&json!({ "jsonrpc": "2.0", "method": "db.stats", "id": 1 }))
+            .send()
+    };
+    let mut last = 0;
+    for i in 0..=dr_strange_web::FREE_FAILURES {
+        let resp = guess(format!("2001:db8:0:1:{i}::7")).await.unwrap();
+        last = resp.status().as_u16();
+    }
+    assert_eq!(last, 429);
+    let neighbour = guess("2001:db8:0:2::7".into()).await.unwrap();
+    assert_eq!(neighbour.status(), 200);
+}

@@ -272,8 +272,10 @@ tested by `server::lean_tests`.
 | `a_replica_only_reads` | A replica admits no write, token or not. |
 | `carriesToken_iff` | The page carries the token only for a loopback peer and `Host`, on a loopback listener, unforwarded, with no origin listed off loopback. |
 | `relay_iff` | The replay routes, which take no token, answer exactly a loopback peer with a loopback `Host`, no `Origin` and no proxy's header. |
-| `counted_as_the_proxy_saw` | Behind a proxy on this machine a guess is counted against the address the proxy names, whatever the client sent, whether the proxy extends the last `X-Forwarded-For` line or adds its own. |
-| `guesses_a_day` | An address that never presents the token has at most 301 guesses compared with it in a day, whoever else is guessing. |
+| `counted_as_the_proxy_saw` | Behind a proxy on this machine a guess is counted against the block of the address the proxy names, whatever the client sent, whether the proxy extends the last `X-Forwarded-For` line or adds its own. |
+| `same_block_iff`, `block_v4_iff` | An IPv6 client is counted by its /64, and an IPv4 one by its address and that address's IPv6 form, with nothing else. |
+| `mapped_share_a_block` | Why IPv4 is told apart first: written as IPv6, every IPv4 address is in one /64, and one guesser would lock out all of them. |
+| `guesses_a_day` | A block that never presents the token has at most 301 guesses compared with it in a day, whoever else is guessing. |
 | `a_proxy_was_let_in`, `the_client_chose` | Why a proxy's headers are read, and why from the last line: a proxied request opened the replay routes, and a client chose the address it was counted as. |
 
 ## What is trusted
@@ -291,8 +293,8 @@ tested by `server::lean_tests`.
   sums, 20 000 integers against floats, 1 000 histories of a plane's counters,
   20 000 event streams, 20 000 tool names, 5 000 group
   replays, 20 000 replay keys and 5 000 conversations' call ids, and
-  20 000 JSON values, 20 000 each of servers, requests and forwarded headers
-  at the auth gate, and 1 000 runs of 60 guesses
+  20 000 JSON values, 20 000 each of servers, requests, forwarded headers and
+  addresses at the auth gate, and 1 000 runs of 60 guesses
   (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
@@ -369,9 +371,9 @@ tested by `server::lean_tests`.
   the oracle uses Lean's, and the test compares the two on every declaration
   it parses.
 - **That the throttle remembers an address, and sees its guesses one at a
-  time.** The model's table never fills; the server's holds 4096 addresses and
-  then forgets the quietest, so a guesser with thousands of addresses is
-  bounded per address only until then. Guesses in flight together are all
+  time.** The model's table never fills; the server's holds 4096 blocks and
+  then forgets the quietest, so a guesser with thousands of networks is
+  bounded per network only until then. Guesses in flight together are all
   compared before the first is counted. The model takes a header's class
   (loopback or not, forwarded or not) as given; the test sends real `Host`,
   `Origin` and peer values of each class.

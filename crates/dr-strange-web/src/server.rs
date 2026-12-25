@@ -367,17 +367,31 @@ fn relay(_: &ServeOptions) -> anyhow::Result<Relay> {
 /// remote peer's header is ignored for exactly that reason, and a header
 /// that does not parse falls back to the peer.
 fn throttle_key(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    let peer = peer.to_canonical();
     if !peer.is_loopback() {
-        return peer;
+        return throttle_block(peer);
     }
-    headers
+    let client = headers
         .get_all("x-forwarded-for")
         .iter()
         .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|list| list.rsplit(',').next())
         .and_then(|last| last.trim().parse::<IpAddr>().ok())
-        .unwrap_or(peer)
+        .unwrap_or(peer);
+    throttle_block(client)
+}
+
+/// The addresses one client may hold, by their first: an IPv4 address alone,
+/// written as IPv6 or not, and the whole /64 of any other IPv6 one.
+fn throttle_block(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            std::net::Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).into()
+        }
+        v4 => v4,
+    }
 }
 
 fn too_many_attempts(wait: Duration) -> Response {
@@ -2357,6 +2371,11 @@ mod tests {
         two_lines.append("x-forwarded-for", "10.0.0.1".parse().unwrap());
         two_lines.append("x-forwarded-for", "203.0.113.9".parse().unwrap());
         assert_eq!(throttle_key(local, &two_lines), client);
+        // An IPv6 client is its /64; an IPv4 one is itself, mapped or not.
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert_eq!(throttle_key(ip("2001:db8::7"), &plain), ip("2001:db8::"));
+        assert_eq!(throttle_key(ip("::ffff:192.168.1.20"), &plain), lan);
+        assert_eq!(throttle_key(ip("::ffff:127.0.0.1"), &forwarded), client);
         // A LAN peer's header could be typed by the client to pick its own
         // bucket: ignored.
         assert_eq!(throttle_key(lan, &forwarded), lan);

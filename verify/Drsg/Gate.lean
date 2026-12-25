@@ -10,7 +10,8 @@ proxy between (`admits_iff`), so nothing from the network gets in without the
 token (`network_needs_the_token`); the replay routes, which take no token, answer
 exactly the callers on this machine (`relay_iff`); behind a proxy a guess is
 counted against the address the proxy saw, whatever the client sent
-(`counted_as_the_proxy_saw`); and an address that never presents the token gets
+(`counted_as_the_proxy_saw`), an IPv6 client by its /64 and an IPv4 one by itself
+(`same_block_iff`, `block_v4_iff`); and an address that never presents the token gets
 at most 301 guesses a day (`guesses_a_day`). Before the fixes a proxied request
 opened the replay routes (`a_proxy_was_let_in`) and a client chose the address
 it was counted as (`the_client_chose`).
@@ -198,14 +199,47 @@ def blank (c : Char) : Bool := c == ' ' || c == '\t'
 /-- `str::trim`. -/
 def trim (s : Str) : Str := ((s.dropWhile blank).reverse.dropWhile blank).reverse
 
-/-- `throttle_key`: the peer, or behind a proxy on this machine the last entry of
+/-- An address, as the number its bits write. -/
+inductive Addr where
+  | v4 (n : Nat) | v6 (n : Nat)
+  deriving DecidableEq
+
+/-- `throttle_block`: an IPv4 address, mapped into IPv6 or not, is itself; any
+other IPv6 one is the first of its /64. -/
+def block : Addr → Addr
+  | .v4 n => .v4 n
+  | .v6 n => if n / 2 ^ 32 = 0xffff then .v4 (n % 2 ^ 32) else .v6 (n / 2 ^ 64 * 2 ^ 64)
+
+/-- `throttle_key`: the block of the peer, or behind a proxy on this machine the last entry of
 the last `X-Forwarded-For` line. -/
-def key {α : Type} (parse : Str → Option α) (peerLoopback : Bool) (peer : α) (lines : List Str) : α :=
-  if peerLoopback then
+def key (parse : Str → Option Addr) (peerLoopback : Bool) (peer : Addr) (lines : List Str) : Addr :=
+  block (if peerLoopback then
     match lines.getLast? with
     | some l => (parse (trim (lastEntry l))).getD peer
     | none => peer
-  else peer
+  else peer)
+
+/-- Two IPv6 addresses are counted as one exactly where they share a /64. -/
+theorem same_block_iff (m n : Nat) (hm : m / 2 ^ 32 ≠ 0xffff) (hn : n / 2 ^ 32 ≠ 0xffff) :
+    block (.v6 m) = block (.v6 n) ↔ m / 2 ^ 64 = n / 2 ^ 64 := by
+  simp only [block, hm, hn, ite_false, Addr.v6.injEq]
+  omega
+
+/-- An IPv4 address is counted with nothing but its own IPv6 form. -/
+theorem block_v4_iff (a : Addr) (n : Nat) (hn : n < 2 ^ 32) :
+    block a = .v4 n ↔ a = .v4 n ∨ a = .v6 (0xffff * 2 ^ 32 + n) := by
+  cases a with
+  | v4 m => simp [block]
+  | v6 m =>
+    simp only [block]
+    split
+    · simp only [Addr.v4.injEq, Addr.v6.injEq, reduceCtorEq, false_or]; omega
+    · simp only [Addr.v6.injEq, reduceCtorEq, false_or, false_iff]; omega
+
+/-- Why IPv4 is told apart first: every IPv4 address in its IPv6 form is in one
+/64, so one guesser would have locked all of them out. -/
+theorem mapped_share_a_block (m n : Nat) (hm : m < 2 ^ 32) (hn : n < 2 ^ 32) :
+    (0xffff * 2 ^ 32 + m) / 2 ^ 64 = (0xffff * 2 ^ 32 + n) / 2 ^ 64 := by omega
 
 /-- `throttle_key` before the fix: the first line. -/
 def keyBefore {α : Type} (parse : Str → Option α) (peerLoopback : Bool) (peer : α)
@@ -240,14 +274,14 @@ theorem dropWhile_self (e : Str) (h : ∀ c ∈ e, blank c = false) : e.dropWhil
 theorem trim_self (e : Str) (h : ∀ c ∈ e, blank c = false) : trim e = e := by
   rw [trim, dropWhile_self e h, dropWhile_self _ (by simpa using h), List.reverse_reverse]
 
-/-- Behind a proxy on this machine a guess is counted against the address the
-proxy names, whatever the client sent before it: whether the proxy adds a line
+/-- Behind a proxy on this machine a guess is counted against the block of the
+address the proxy names, whatever the client sent before it: whether the proxy adds a line
 of its own or extends the last one. -/
-theorem counted_as_the_proxy_saw {α : Type} (parse : Str → Option α) (peer a : α) (e : Str)
+theorem counted_as_the_proxy_saw (parse : Str → Option Addr) (peer a : Addr) (e : Str)
     (comma : ',' ∉ e) (blanks : ∀ c ∈ e, blank c = false) (ok : parse e = some a)
     (sent : List Str) (l : Str) :
-    key parse true peer (sent ++ [e]) = a ∧
-      key parse true peer (sent ++ [l ++ ',' :: ' ' :: e]) = a := by
+    key parse true peer (sent ++ [e]) = block a ∧
+      key parse true peer (sent ++ [l ++ ',' :: ' ' :: e]) = block a := by
   have c' : ',' ∉ ' ' :: e := by simp [comma]
   have t : trim (' ' :: e) = e := by
     have := trim_self e blanks
@@ -256,9 +290,9 @@ theorem counted_as_the_proxy_saw {α : Type} (parse : Str → Option α) (peer a
   · simp [key, lastEntry_self e comma, trim_self e blanks, ok]
   · simp [key, lastEntry_append l _ c', t, ok]
 
-/-- A client that connects from elsewhere is its own address, whatever it sent. -/
-theorem a_remote_peer_is_itself {α : Type} (parse : Str → Option α) (peer : α) (lines : List Str) :
-    key parse false peer lines = peer := rfl
+/-- A client that connects from elsewhere is its own block, whatever it sent. -/
+theorem a_remote_peer_is_itself (parse : Str → Option Addr) (peer : Addr) (lines : List Str) :
+    key parse false peer lines = block peer := rfl
 
 /-- Why the last line is read: a proxy that adds a line of its own left the
 client's first, and the client was counted as whatever it wrote there. -/

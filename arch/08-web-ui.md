@@ -177,9 +177,11 @@ server enforces where the line is (shipped 2026-09, `server::run`,
    that a same-host reverse proxy's `X-Forwarded-For` (rightmost entry,
    honoured only from a loopback peer, since only our proxy can be one)
    names the real client, so one guesser behind the proxy locks out itself
-   and not everyone behind it (`server::throttle_key`). The table is in
-   memory and bounded (`TRACKED_PEERS`, 4096; idle entries are forgotten
-   after 15 min) — a client rotating addresses weakens the throttle for
+   and not everyone behind it (`server::throttle_key`). An IPv6 client is
+   its /64, which one client usually holds whole; an IPv4 one is its
+   address, `::ffff:`-mapped or not. The table is in
+   memory and bounded (`TRACKED_PEERS`, 4096; once full, entries idle for
+   15 min are forgotten) — a client rotating networks weakens the throttle for
    itself, not the server. A JSON-RPC batch is at most `rpc::MAX_BATCH` (64) requests,
    refused whole with `-32600` above that.
 7. **A provider named over the wire is a preset or the operator's.** Every

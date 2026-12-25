@@ -48,7 +48,14 @@ const PEERS: [[&str; 3]; 2] = [
     ["192.168.1.20", "2001:db8::1", "0.0.0.0"],
 ];
 /// Addresses a forwarded entry may name; the oracle parses the same ones.
-const CLIENTS: [&str; 4] = ["10.0.0.1", "203.0.113.9", "2001:db8::7", "127.0.0.1"];
+const CLIENTS: [&str; 6] = [
+    "10.0.0.1",
+    "203.0.113.9",
+    "2001:db8::7",
+    "2001:db8::1:0:0:7",
+    "::ffff:203.0.113.9",
+    "127.0.0.1",
+];
 
 fn coin(rng: &mut Rng) -> bool {
     rng.below(2) == 0
@@ -205,10 +212,40 @@ fn relayed(rng: &mut Rng, requests: &mut Vec<String>, rust: &mut Vec<String>) {
     rust.push(verdict(crate::replay::guard(&request).is_ok()));
 }
 
+/// An address as the oracle reads it: its version and its bits as a number.
+fn number(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => format!("4:{}", v4.to_bits()),
+        IpAddr::V6(v6) => format!("6:{}", v6.to_bits()),
+    }
+}
+
+/// The block an address is counted in, near the mapped range as often as not.
+fn block(rng: &mut Rng, requests: &mut Vec<String>, rust: &mut Vec<String>) {
+    let mut word = || rng.below(1 << 32) as u32;
+    let [a, b, c, d] = [word(), word(), word(), word()].map(u128::from);
+    let ip: IpAddr = match rng.below(5) {
+        0 => std::net::Ipv4Addr::from_bits(d as u32).into(),
+        1 => std::net::Ipv6Addr::from_bits(0xffff << 32 | d).into(),
+        2 => std::net::Ipv6Addr::from_bits(0xfffe << 32 | c << rng.below(66) | d).into(),
+        3 => {
+            std::net::Ipv6Addr::from_bits(u128::from(rng.below(3)) << 64 | 0xffff << 32 | d).into()
+        }
+        _ => std::net::Ipv6Addr::from_bits(a << 96 | b << 64 | c << 32 | d).into(),
+    };
+    requests.push(format!("block {}", number(ip)));
+    rust.push(number(throttle_block(ip)));
+}
+
 /// Which address a guess is counted against.
 fn counted(rng: &mut Rng, requests: &mut Vec<String>, rust: &mut Vec<String>) {
     let class = rng.below(2) as usize;
-    let peer: IpAddr = pick(rng, &PEERS[class]).parse().unwrap();
+    let mut peer: IpAddr = pick(rng, &PEERS[class]).parse().unwrap();
+    if let IpAddr::V4(v4) = peer
+        && coin(rng)
+    {
+        peer = v4.to_ipv6_mapped().into();
+    }
     let mut headers = HeaderMap::new();
     let mut words = Vec::new();
     for _ in 0..rng.below(4) {
@@ -232,11 +269,16 @@ fn counted(rng: &mut Rng, requests: &mut Vec<String>, rust: &mut Vec<String>) {
         headers.append("x-forwarded-for", line.parse().unwrap());
     }
     requests.push(
-        format!("counted {} {peer} {}", bit(class == 0), words.join(" "))
-            .trim_end()
-            .to_string(),
+        format!(
+            "counted {} {} {}",
+            bit(class == 0),
+            number(peer),
+            words.join(" ")
+        )
+        .trim_end()
+        .to_string(),
     );
-    rust.push(throttle_key(peer, &headers).to_string());
+    rust.push(number(throttle_key(peer, &headers)));
 }
 
 /// What each of a run of presented tokens meets, as `auth_throttle` asks.
@@ -280,6 +322,7 @@ fn with_the_lean_model() {
         #[cfg(feature = "replay")]
         relayed(&mut rng, &mut requests, &mut rust);
         counted(&mut rng, &mut requests, &mut rust);
+        block(&mut rng, &mut requests, &mut rust);
     }
     for _ in 0..cases(20_000) / 20 {
         guesses(&mut rng, &mut requests, &mut rust);

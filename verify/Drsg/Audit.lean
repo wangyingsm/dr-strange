@@ -387,3 +387,12 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Gate.guesses_a_day' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Gate.guesses_a_day
+
+/-- info: 'Drsg.Gate.same_block_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.same_block_iff
+
+/-- info: 'Drsg.Gate.block_v4_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.block_v4_iff
+
+/-- info: 'Drsg.Gate.mapped_share_a_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Gate.mapped_share_a_block
