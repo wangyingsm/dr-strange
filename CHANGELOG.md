@@ -44,9 +44,10 @@ All notable changes to Dr Strange are documented here. The format is based on
   overflowed `f32` or met a NaN, an index could answer it as the nearest there
   is, or rank it first and then drop it, which cost a real hit its place; a
   beam traversal walked to it. It now ranks last everywhere.
-- **A huge `k` no longer brings the process down.** A vector search reserved
-  memory for as many hits as were asked for, so one request for a trillion
-  aborted a server. Only the hits kept take memory now.
+- **A huge `k` no longer brings the process down.** A vector search, and a
+  `graph.seed` ordered by degree, reserved memory for as many hits as were
+  asked for, so one request for a trillion aborted a server. Only the hits kept
+  take memory now.
 
 ## [3.4.0] - 2026-12-25
 

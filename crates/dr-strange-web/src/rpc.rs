@@ -1175,6 +1175,22 @@ mod tests {
         assert_eq!(r["truncated"], false);
     }
 
+    /// A limit no memory could hold seeds every node there is.
+    #[test]
+    fn graph_seed_by_degree_takes_any_limit() {
+        let (db, ..) = paged_graph();
+        for limit in [u64::MAX, 1 << 40] {
+            let resp = call(
+                &db,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","method":"graph.seed","params":{{"plane":"startup","order":"degree","label":"Hub","limit":{limit}}},"id":1}}"#
+                ),
+            )
+            .unwrap();
+            assert_eq!(resp["result"]["nodes"].as_array().unwrap().len(), 2);
+        }
+    }
+
     /// A text match on the last page, for a node and for an edge: the paged
     /// scan reaches both, and reports the plane's full size as `total`.
     #[test]
