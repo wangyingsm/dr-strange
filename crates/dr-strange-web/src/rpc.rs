@@ -1435,6 +1435,17 @@ mod tests {
             r["results"][0]["cycle"],
             serde_json::json!([alice, bob, alice])
         );
+
+        // Looking for none must not answer `count: 0`, which says DAG.
+        let none = call(
+            &db,
+            r#"{"jsonrpc":"2.0","method":"plane.algo","params":{"plane":"startup","algo":"cycles","limit":0},"id":1}"#,
+        )
+        .unwrap();
+        assert!(
+            none["result"].is_null() && !none["error"].is_null(),
+            "{none}"
+        );
     }
 
     #[test]

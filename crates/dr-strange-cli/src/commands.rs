@@ -6964,6 +6964,10 @@ mod tests {
             found.contains("cycles: 1") && found.contains("1 -> 2 -> 1"),
             "{found}"
         );
+        // Looking for none must not read as there being none.
+        let mut out = Vec::new();
+        algo_cycles(&db, "startup", None, None, 0, &mut out).unwrap_err();
+        assert!(out.is_empty());
         assert!(
             algo_toposort(&db, &args, &mut Vec::new())
                 .unwrap_err()

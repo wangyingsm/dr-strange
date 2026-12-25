@@ -48,6 +48,9 @@ All notable changes to Dr Strange are documented here. The format is based on
   `graph.seed` ordered by degree, reserved memory for as many hits as were
   asked for, so one request for a trillion aborted a server. Only the hits kept
   take memory now.
+- **A search for no cycles no longer reads as there being none.** `drsg algo
+  cycles --top 0` called any graph a DAG, and `plane.algo` and the MCP `algo`
+  answered `count: 0`, which says the same. A limit of 0 is now an error.
 
 ## [3.4.0] - 2026-12-25
 
