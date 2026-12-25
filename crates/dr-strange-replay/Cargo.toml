@@ -20,6 +20,7 @@ sha2 = { version = "0.11" }
 thiserror.workspace = true
 
 [dev-dependencies]
+dr-strange-lean = { path = "../dr-strange-lean" }
 tempfile = "3.27.0"
 statrs = { version = "0.19.1", default-features = false }
 toml = "1.1"

@@ -37,12 +37,12 @@ pub use meta::{
 };
 pub(crate) use meta::{IdAllocator, write_plane};
 
-pub(crate) use node::insert_node;
 pub use node::{
     create_node, create_node_with_key, delete_node, get_node, get_node_by_external_key,
     node_id_by_external_key, node_text, node_vector, remove_node_prop, scan_all, scan_label,
     set_node_labels, set_node_prop,
 };
+pub(crate) use node::{distinct, insert_node};
 
 pub(crate) use edge::insert_edge;
 pub use edge::{

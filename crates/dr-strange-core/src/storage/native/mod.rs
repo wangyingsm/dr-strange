@@ -1548,6 +1548,11 @@ impl NativeEngine {
         }
     }
 
+    /// Whether [`Self::open_read_only`] opened this engine.
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// The guts of `begin_write`, minus the `read_only` check — used by
     /// `begin_write` itself, and by `Engine::with_write_bootstrap` for the
     /// one-time-per-open plane/counters bootstrap (`Database::init`), which

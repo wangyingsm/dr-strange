@@ -25,8 +25,7 @@ pub fn events(stream: &str) -> Vec<Event> {
     let mut out = Vec::new();
     let mut name = None;
     let mut data: Vec<&str> = Vec::new();
-    for line in stream.lines().chain(std::iter::once("")) {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    for line in lines(stream).chain(std::iter::once("")) {
         if line.is_empty() {
             if !data.is_empty() {
                 out.push(Event {
@@ -43,6 +42,25 @@ pub fn events(stream: &str) -> Vec<Event> {
         }
     }
     out
+}
+
+/// The stream's lines, each ended by CRLF, LF or a bare CR.
+fn lines(stream: &str) -> impl Iterator<Item = &str> {
+    let mut rest = stream;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+        let line = &rest[..end];
+        let ending = if rest[end..].starts_with("\r\n") {
+            2
+        } else {
+            usize::from(end < rest.len())
+        };
+        rest = &rest[end + ending..];
+        Some(line)
+    })
 }
 
 /// The whole response body a streamed answer adds up to.
@@ -97,7 +115,7 @@ fn anthropic(events: &[Event]) -> Result<Value> {
         match data.get("type").and_then(Value::as_str).unwrap_or_default() {
             "message_start" => message = data.get("message").cloned(),
             "content_block_start" => {
-                let at = index(&data);
+                let at = bounded(&data, events.len())?;
                 let block = data.get("content_block").cloned().unwrap_or(Value::Null);
                 if blocks.len() <= at {
                     blocks.resize(at + 1, Value::Null);
@@ -191,7 +209,7 @@ fn openai(events: &[Event]) -> Result<Value> {
             .into_iter()
             .flatten()
         {
-            let at = index(c);
+            let at = bounded(c, events.len())?;
             if choices.len() <= at {
                 choices.resize_with(
                     at + 1,
@@ -221,7 +239,7 @@ fn openai(events: &[Event]) -> Result<Value> {
                 .into_iter()
                 .flatten()
             {
-                tool_call(message, call);
+                tool_call(message, call, events.len())?;
             }
         }
     }
@@ -264,14 +282,15 @@ fn responses(events: &[Event]) -> Result<Value> {
     Ok(response)
 }
 
-/// Folds one streamed tool-call fragment into the message's calls.
-fn tool_call(message: &mut Value, fragment: &Value) {
-    let at = index(fragment);
+/// Folds one streamed tool-call fragment into the message's calls; `bound`
+/// is the stream's event count.
+fn tool_call(message: &mut Value, fragment: &Value, bound: usize) -> Result<()> {
+    let at = bounded(fragment, bound)?;
     let calls = message
         .as_object_mut()
         .map(|m| m.entry("tool_calls").or_insert_with(|| json!([])));
     let Some(Value::Array(calls)) = calls else {
-        return;
+        return Ok(());
     };
     if calls.len() <= at {
         calls.resize_with(
@@ -292,6 +311,7 @@ fn tool_call(message: &mut Value, fragment: &Value) {
             }
         }
     }
+    Ok(())
 }
 
 fn gemini(chunks: &[Value]) -> Result<Value> {
@@ -542,6 +562,19 @@ fn index(v: &Value) -> usize {
         .unwrap_or(0)
 }
 
+/// A part's `index`, refused at `bound` or past it: a stream of `bound`
+/// events starts fewer parts than that.
+fn bounded(v: &Value, bound: usize) -> Result<usize> {
+    let at = index(v);
+    if at < bound {
+        Ok(at)
+    } else {
+        Err(broken(&format!(
+            "a part's `index` {at} is past the stream's {bound} events"
+        )))
+    }
+}
+
 /// The number at `key`, 0 when absent.
 fn index_of(v: &Value, key: &str) -> usize {
     v.get(key)
@@ -571,6 +604,9 @@ fn merge(into: &mut Value, from: &Map<String, Value>) {
         into[k] = v.clone();
     }
 }
+
+#[cfg(test)]
+mod lean_tests;
 
 #[cfg(test)]
 mod tests {
@@ -753,6 +789,43 @@ mod tests {
         assert_eq!(parts[1]["text"], "Hi there");
         assert_eq!(a["candidates"][0]["finishReason"], "STOP");
         assert_eq!(read(Format::Gemini, &a).usage.output, 2);
+    }
+
+    #[test]
+    fn a_part_index_past_the_stream_is_refused_not_allocated() {
+        let far = 1u64 << 40;
+        let anthropic = sse(&[
+            (
+                "message_start",
+                json!({"type": "message_start", "message": {"role": "assistant"}}),
+            ),
+            (
+                "content_block_start",
+                json!({"type": "content_block_start", "index": far,
+                "content_block": {"type": "text", "text": ""}}),
+            ),
+        ]);
+        let chunk = |c: Value| format!("data: {}\n\n", json!({"choices": [c]}));
+        let choice = chunk(json!({"index": far, "delta": {"content": "x"}}));
+        let call = chunk(json!({"index": 0, "delta": {"tool_calls": [{"index": far}]}}));
+        for (format, stream) in [
+            (Format::Anthropic, anthropic),
+            (Format::OpenAi, choice),
+            (Format::OpenAi, call),
+        ] {
+            let err = assemble(format, stream.as_bytes()).unwrap_err();
+            assert!(err.to_string().contains("index"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_bare_carriage_return_ends_a_line() {
+        let got = events("event: a\rdata: 1\r\rdata: 2\r\n\r\ndata: 3\n\n");
+        let got: Vec<_> = got
+            .iter()
+            .map(|e| (e.name.as_deref(), e.data.as_str()))
+            .collect();
+        assert_eq!(got, [(Some("a"), "1"), (None, "2"), (None, "3")]);
     }
 
     #[test]

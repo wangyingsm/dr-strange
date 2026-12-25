@@ -46,6 +46,10 @@ pub fn counters_key(plane: PlaneId) -> Vec<u8> {
     k
 }
 
+/// Set (to one byte) once every plane's counters row counts a node once per
+/// label; an older version counted a label named twice as two.
+pub const META_COUNTERS_DISTINCT: &[u8] = b"counters_distinct";
+
 /// Set (to one byte) the first time a node carrying
 /// [`EXPIRES_AT`](crate::types::EXPIRES_AT) is written to a plane, and never
 /// cleared.

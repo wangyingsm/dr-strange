@@ -1312,6 +1312,7 @@ dependencies = [
  "ahash",
  "anyhow",
  "dr-strange-core",
+ "dr-strange-lean",
  "dr-strange-llm",
  "dr-strange-log",
  "dr-strange-net",
@@ -1347,6 +1348,7 @@ version = "3.3.1"
 dependencies = [
  "ahash",
  "dr-strange-core",
+ "dr-strange-lean",
  "nom",
 ]
 
@@ -1367,6 +1369,7 @@ version = "3.3.1"
 dependencies = [
  "ahash",
  "dr-strange-core",
+ "dr-strange-lean",
  "prost",
  "regex",
  "serde",

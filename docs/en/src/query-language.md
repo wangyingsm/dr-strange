@@ -130,11 +130,21 @@ openCypher; `d.year = null` matches nothing. Ask about absence with `IS NULL`
 MATCH (d:Doc) WHERE d.year <> 2020 OR d.year IS NULL RETURN d
 ```
 
-The engine reaches this by guarding `<>` and `NOT` with `IS NOT NULL` on the
-properties they read, rather than with three-valued logic, so one case is
-stricter than openCypher: under `NOT`, a compound predicate whose false branch
-would have absorbed the null — `NOT (d.a = 1 AND d.b = 2)` keeps a node with
-`b = 3` and no `a` in openCypher, and drops it here.
+A value the engine computes as null is unknown in the same way: arithmetic on
+a missing value, on types it cannot combine, or dividing by zero. So is an
+ordering between values that cannot be ordered, such as a string against a
+number. `d.year / 0 <> 1` and `NOT d.year > 2020` keep neither such row.
+Equality across types is false rather than unknown, so `"x" <> 2020` holds.
+A predicate used as a value is unknown where the predicate is:
+`(d.year > 2020) = false` and `false IN [d.year > 2020]` skip a node without a
+`year`, as `NOT d.year > 2020` does.
+
+Compound predicates follow openCypher's three-valued logic:
+`NOT (d.a = 1 AND d.b = 2)` keeps a node with `b = 3` and no `a`, since its
+false `b = 2` makes the conjunction false. One case is stricter than
+openCypher: `NOT d.year > 2020` drops a `year` that is `NaN`. A predicate
+compared as a value inside another, as in `((d.year > 2020) = false) = true`,
+nests at most ten deep.
 
 ### Reading the relationship itself
 

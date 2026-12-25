@@ -5,6 +5,19 @@ import Drsg.Floor
 import Drsg.Wal
 import Drsg.Follow
 import Drsg.Sync
+import Drsg.Truth
+import Drsg.Robots
+import Drsg.Hunks
+import Drsg.Calendar
+import Drsg.Guard
+import Drsg.Sum
+import Drsg.Compare
+import Drsg.Counters
+import Drsg.Sse
+import Drsg.Tools
+import Drsg.Binding
+import Drsg.Canon
+import Drsg.Json
 
 /-!
 The axioms each headline theorem rests on, pinned: Lean's three standard ones
@@ -178,3 +191,156 @@ open Drsg Drsg.Keys
 
 /-- info: 'Drsg.Sync.relabel_lost_its_edges' does not depend on any axioms -/
 #guard_msgs in #print axioms Sync.relabel_lost_its_edges
+
+/-- info: 'Drsg.Truth.is_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Truth.is_exact
+
+/-- info: 'Drsg.Truth.filter_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Truth.filter_exact
+
+/-- info: 'Drsg.Truth.two_valued_keeps_unknown' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Truth.two_valued_keeps_unknown
+
+/-- info: 'Drsg.Robots.matches_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Robots.matches_iff
+
+/-- info: 'Drsg.Robots.allows_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Robots.allows_iff
+
+/-- info: 'Drsg.Robots.leftmost_tail_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Robots.leftmost_tail_refused
+
+/-- info: 'Drsg.Hunks.hunks_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Hunks.hunks_render
+
+/-- info: 'Drsg.Hunks.content_read_as_header' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Hunks.content_read_as_header
+
+/-- info: 'Drsg.Calendar.from_to' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Calendar.from_to
+
+/-- info: 'Drsg.Calendar.to_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Calendar.to_from
+
+/-- info: 'Drsg.Calendar.written_reads_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Calendar.written_reads_back
+
+/-- info: 'Drsg.Calendar.feb_30_was_march_2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Calendar.feb_30_was_march_2
+
+/-- info: 'Drsg.Guard.v4_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Guard.v4_iff
+
+/-- info: 'Drsg.Guard.v6_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Guard.v6_iff
+
+/-- info: 'Drsg.Guard.every_spelling_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Guard.every_spelling_refused
+
+/-- info: 'Drsg.Guard.translated_and_site_local_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Guard.translated_and_site_local_passed
+
+/-- info: 'Drsg.Sum.arith_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sum.arith_exact
+
+/-- info: 'Drsg.Sum.sum_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sum.sum_exact
+
+/-- info: 'Drsg.Sum.sum_perm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sum.sum_perm
+
+/-- info: 'Drsg.Sum.acc_fits_i128' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sum.acc_fits_i128
+
+/-- info: 'Drsg.Sum.saturating_depends_on_order' does not depend on any axioms -/
+#guard_msgs in #print axioms Sum.saturating_depends_on_order
+
+/-- info: 'Drsg.Compare.cmp_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Compare.cmp_exact
+
+/-- info: 'Drsg.Compare.partial_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Compare.partial_exact
+
+/-- info: 'Drsg.Compare.rounded_alone_ties' does not depend on any axioms -/
+#guard_msgs in #print axioms Compare.rounded_alone_ties
+
+/-- info: 'Drsg.Counters.counters_are_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counters.counters_are_scan
+
+/-- info: 'Drsg.Counters.scan_counts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counters.scan_counts
+
+/-- info: 'Drsg.Counters.never_clamped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counters.never_clamped
+
+/-- info: 'Drsg.Counters.named_twice_counted_twice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counters.named_twice_counted_twice
+
+/-- info: 'Drsg.Sse.lines_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.lines_written
+
+/-- info: 'Drsg.Sse.every_stream' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.every_stream
+
+/-- info: 'Drsg.Sse.endings_do_not_matter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.endings_do_not_matter
+
+/-- info: 'Drsg.Sse.events_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.events_written
+
+/-- info: 'Drsg.Sse.bare_cr_ran_together' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sse.bare_cr_ran_together
+
+/-- info: 'Drsg.Tools.names_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.names_iff
+
+/-- info: 'Drsg.Tools.agents_forms' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.agents_forms
+
+/-- info: 'Drsg.Tools.anywhere_took_a_part' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.anywhere_took_a_part
+
+/-- info: 'Drsg.Tools.overlap_was_missed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.overlap_was_missed
+
+/-- info: 'Drsg.Tools.two_servers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tools.two_servers
+
+/-- info: 'Drsg.Binding.bound_iff' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Binding.bound_iff
+
+/-- info: 'Drsg.Binding.held_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Binding.held_iff
+
+/-- info: 'Drsg.Binding.avoid_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Binding.avoid_iff
+
+/-- info: 'Drsg.Binding.order_does_not_matter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Binding.order_does_not_matter
+
+/-- info: 'Drsg.Binding.first_id_decided' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Binding.first_id_decided
+
+/-- info: 'Drsg.Canon.message_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Canon.message_exact
+
+/-- info: 'Drsg.Canon.parts_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Canon.parts_exact
+
+/-- info: 'Drsg.Canon.conversation_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Canon.conversation_exact
+
+/-- info: 'Drsg.Canon.positions_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Canon.positions_iff
+
+/-- info: 'Drsg.Canon.tags_alone_collide' does not depend on any axioms -/
+#guard_msgs in #print axioms Canon.tags_alone_collide
+
+/-- info: 'Drsg.Json.sorted_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Json.sorted_exact
+
+/-- info: 'Drsg.Json.unsorted_differ' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Json.unsorted_differ
+
+/-- info: 'Drsg.Json.unescaped_collide' does not depend on any axioms -/
+#guard_msgs in #print axioms Json.unescaped_collide

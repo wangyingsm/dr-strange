@@ -24,6 +24,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use dr_strange_net::Destination;
+use dr_strange_replay::sse;
 use dr_strange_replay::tools::{self, ToolCall};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -203,24 +204,10 @@ fn result_of(body: &[u8], id: &Value) -> Option<Value> {
     if let Ok(v) = serde_json::from_slice::<Value>(body) {
         return answers(&v);
     }
-    let text = String::from_utf8_lossy(body);
-    let mut data = String::new();
-    for line in text.lines().chain(std::iter::once("")) {
-        if let Some(rest) = line.strip_prefix("data:") {
-            data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
-            data.push('\n');
-        } else if line.is_empty() && !data.is_empty() {
-            if let Some(found) = serde_json::from_str::<Value>(&data)
-                .ok()
-                .as_ref()
-                .and_then(answers)
-            {
-                return Some(found);
-            }
-            data.clear();
-        }
-    }
-    None
+    sse::events(&String::from_utf8_lossy(body))
+        .iter()
+        .filter_map(|e| serde_json::from_str::<Value>(&e.data).ok())
+        .find_map(|v| answers(&v))
 }
 
 /// Forwards `msg`, its whole answer returned and handed back.
@@ -314,4 +301,29 @@ fn send(state: &AppState, msg: &Message) -> Result<ureq::http::Response<ureq::Bo
 
 fn bad_gateway(why: &str) -> Response {
     (StatusCode::BAD_GATEWAY, why.to_string()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_is_found_whichever_way_the_streams_lines_end() {
+        for end in ["\n", "\r\n", "\r"] {
+            let body = [
+                "event: message",
+                r#"data: {"method": "notifications/progress"}"#,
+                "",
+                "event: message",
+                r#"data: {"id": 1,"#,
+                r#"data: "result": 7}"#,
+                "",
+                "",
+            ]
+            .join(end);
+            let found = |id: i64| result_of(body.as_bytes(), &json!(id));
+            assert_eq!(found(1), Some(json!(7)), "ended by {end:?}");
+            assert_eq!(found(2), None, "ended by {end:?}");
+        }
+    }
 }

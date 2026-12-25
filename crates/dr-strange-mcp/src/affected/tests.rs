@@ -110,6 +110,17 @@ fn a_hunk_that_only_deletes_points_at_where_it_was_taken_from() {
     assert_eq!(hunks(diff)["src/a.rs"], vec![(9, 9)]);
 }
 
+/// Inside a hunk, a line is content whatever it starts with: an added `++ x`
+/// and a removed `-- y` read as `+++ x` and `--- y`, not as a file's headers.
+#[test]
+fn a_hunk_line_that_looks_like_a_header_is_content() {
+    let diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,3 @@\n ctx\n--- y\n+++ x\n+z\n\
+                @@ -20 +21 @@\n-old\n+new\n";
+    let out = hunks(diff);
+    assert_eq!(out.keys().collect::<Vec<_>>(), ["src/a.rs"], "{out:?}");
+    assert_eq!(out["src/a.rs"], vec![(1, 3), (21, 21)]);
+}
+
 /// A file the change deletes has no new side to map lines onto.
 #[test]
 fn a_deleted_file_contributes_no_range() {

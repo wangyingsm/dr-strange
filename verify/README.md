@@ -114,6 +114,152 @@ tested by `preprocess::sync::lean_tests`.
 | `sync_holds_the_facts` | So after the node cascade, the deletes and the creates, the plane holds exactly the edges the tree asserts, those on a re-created node included (B13). |
 | `relabel_lost_its_edges` | Why: judged unchanged, an edge on a re-created node was left to the cascade and never written back. |
 
+`Drsg/Truth.lean`: how a Cypher predicate becomes a core filter,
+`crates/dr-strange-parser/src/compile/truth.rs`, against openCypher's
+three-valued logic, tested by `dr-strange-parser`'s `lean_truth`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `is_exact` | Each predicate's two compiled forms hold in core exactly where openCypher calls it true and where it calls it false, however predicates nest: under `NOT`, `AND`, `OR`, `IS NULL`, and as operands of a comparison or `IN`. |
+| `filter_exact` | So a `WHERE` keeps a row exactly where openCypher calls the predicate true, and a missing value never satisfies a negation. |
+| `two_valued_keeps_unknown` | Why: compiled straight to core, `(n.a > 1) = false` kept a node with no `a`, which openCypher calls unknown. |
+
+`Drsg/Robots.lean`: which paths a `robots.txt` group permits, `matches` and
+`Robots::allows` in `crates/dr-strange-web/src/fetch/robots.rs`, tested by
+`fetch::robots::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `matches_iff` | The greedy walk, leftmost occurrence of each part and the `$` tail checked at the path's end, holds exactly where the pattern's `*`-separated parts occur in the path in order, the first at its start, and with a `$` nothing after the last. |
+| `allows_iff` | A path is permitted exactly where every rule matching it is matched by an `Allow` at least as long: the longest pattern decides, a tie going to `Allow`. |
+| `leftmost_tail_refused` | Why the tail is checked at the end: found leftmost, the last part of `/*b$` left `ab` of `/bab` and the walk refused a path the pattern matches. |
+
+`Drsg/Hunks.lean`: the changed lines of a unified diff, `hunks` in
+`crates/dr-strange-mcp/src/affected.rs`, which `affected` reads to find the
+symbols a change touches, tested by `affected::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `hunks_render` | On a well-formed diff, each hunk's new-side lines come back under its own file, in order — a deletion's at the line it was taken from — whatever its content lines read like, `+++ x` and `@@ …` included. |
+| `content_read_as_header` | Why the lines a header announces are read as content: read for its prefix, an added line `++ b/z` named a file `z`, and the next hunk was filed under it. |
+
+`Drsg/Calendar.lean`: calendar days as epoch days, `days_from_civil`,
+`civil_from_days` and `civil_date` in `crates/dr-strange-core/src/time.rs`,
+which `AS OF`, `history` and every timestamp the engine writes go through,
+tested by `time::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `from_to` | Every date `civil_date` accepts counts to a day number that reads back to it, for any year, negative ones included. |
+| `to_from` | Every day number reads as a date `civil_date` accepts, which counts back to it: the two are inverse bijections between valid dates and all integers. |
+| `written_reads_back` | So an instant `epoch_ms_to_rfc3339` writes is a valid date and time that `rfc3339_to_epoch_ms` reads back as the same second. |
+| `feb_30_was_march_2` | Why a date is validated: `2023-02-30` does not exist, and read without validation it was `2023-03-02`. |
+
+`Drsg/Guard.lean`: the fetch guard's address policy, `classify` and
+`embedded_v4` in `crates/dr-strange-web/src/fetch/guard.rs`, which decides
+which addresses the server may connect to when a client names a URL, tested by
+`fetch::guard::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `v4_iff` | A v4 address is refused exactly where it lies in one of IANA's special-purpose blocks: `0/8`, loopback, the private ranges, link-local, broadcast, multicast, documentation, CGNAT, benchmarking, IETF assignments and reserved space. |
+| `v6_iff` | A v6 address is refused exactly where it lies in a special-purpose v6 block (`::`, `::1`, multicast, unique-local, link-local, site-local, local-use NAT64, documentation), or carries a refused v4 address in one of six forms: v4-mapped, v4-translated, NAT64, v4-compatible, 6to4 and Teredo. |
+| `every_spelling_refused` | So no spelling of a refused v4 address is fetched. |
+| `translated_and_site_local_passed` | Why the last two were added: `::ffff:0:127.0.0.1` and `fec0::1` lie in refused space, and the guard let both through. |
+
+`Drsg/Sum.lean`: integer arithmetic and `sum`, `arith` in
+`crates/dr-strange-core/src/compute/expr.rs` and the `Sum` accumulator in
+`compute/exec.rs`, tested by `compute::expr::lean_tests` and
+`compute::exec::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `arith_exact` | An integer `+`, `-`, `*` or `/` answers the mathematical result, division truncating, or `Null` where that is outside `i64` or the divisor is zero: never a wrapped number. |
+| `sum_exact` | An integer `sum` answers the mathematical total of its integers, nulls and non-numbers skipped, or `Null` where the total is outside `i64`. |
+| `sum_perm` | So the order of the rows does not decide it. |
+| `acc_fits_i128` | The 128-bit accumulator never overflows on fewer than 2⁶⁴ rows, so its additions are the mathematical ones. |
+| `saturating_depends_on_order` | Why: the `i64` total saturating at each row summed `MAX, 1, -1` to `MAX - 1` and `MAX, -1, 1` to `MAX`. |
+
+`Drsg/Compare.lean`: an integer against a float, `cmp_int_float` and
+`cmp_int_float_partial` in `crates/dr-strange-core/src/compute/expr.rs`, which
+`ORDER BY`, `DISTINCT` and `WHERE` use for an `Int` against a `Float`, tested by
+`compute::expr::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `cmp_exact` | Rounding the integer, comparing in IEEE `totalOrder` and settling a tie in integers answers the exact order of the integer and the float's value, for every `i64` and `f64`. |
+| `partial_exact` | So a filter compares exactly too, a NaN incomparable and `-0.0` equal to `0`. |
+| `rounded_alone_ties` | Why the tie is settled: `2⁵³ + 1` rounds to `2⁵³`, and a filter comparing the rounded integer alone called the two equal. |
+
+`Drsg/Counters.lean`: a plane's summary counters, the `CounterDelta` a write
+transaction folds into the stored row in `crates/dr-strange-core/src/api/mod.rs`,
+against the scan in `compute/catalog.rs`, tested by `api::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `counters_are_scan` | After any transactions, committed or dropped, the stored row is what a scan of the plane would write: nodes, edges, each label and each edge type, through relabels, retypes and deletes that cascade to a node's edges, self-loops included. |
+| `scan_counts` | That scan counts the nodes that carry each label, once each even where a stored node repeats it, and the edges of each type. |
+| `never_clamped` | The clamp at zero never acts, so it hides no miscount. |
+| `named_twice_counted_twice` | Why labels are a set: counted as given, one node labelled `["A", "A"]` was two under `A`. |
+
+`Drsg/Sse.lean`: a streamed answer read as server-sent events, `lines` and
+`events` in `crates/dr-strange-replay/src/sse.rs`, before it is recorded,
+tested by `sse::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `lines_written` | The lines read are exactly the lines written, each ended by CRLF, LF or a bare CR, mixed as the server likes. |
+| `every_stream` | Every text is some lines written so: no stream falls outside the theorem. |
+| `endings_do_not_matter` | So the endings chosen never change the events. |
+| `events_written` | The events read are exactly the blocks written, in order: each block's `data:` lines joined, under its last `event:`, comments and other fields passed over, a block without data dropped, and a last block kept though nothing closed it. |
+| `bare_cr_ran_together` | Why a bare CR ends a line: read as `str::lines` does, two events became one, its data running on over the other's `data:`. |
+
+`Drsg/Tools.lean`: which tool a name means, `names_tool` in
+`crates/dr-strange-replay/src/tools.rs`, by which a replay finds the recorded
+result of a call an MCP server is asked, tested by `tools::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `names_iff` | A name is a call's exactly when it is the tool's own name, or ends in the tool with the server before it as a whole segment: a separator, or the name's start, before the server, and a separator after it and before the tool. |
+| `agents_forms` | So the forms agents write are matched, for any server and tool: `read`, `mcp__fs__read`, `fs_read`, `fs.read`. |
+| `anywhere_took_a_part` | Why a whole segment: a server looked for anywhere made `offsite_read` the `read` of `fs`. |
+| `overlap_was_missed` | Why every position is tried: over occurrences that do not overlap, `a_a` is missed in `xa_a_a_read`. |
+| `two_servers` | What a name does not settle: with servers `my-fs` and `fs`, `mcp__my-fs__read` is either's. |
+
+`Drsg/Binding.lean`: which recorded run a call belongs to when several agents
+replay a group at once, `bind`, `binding` and `unbind` of `Relay` in
+`crates/dr-strange-web/src/replay.rs`, tested by `replay::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `bound_iff` | After any answers served since the plane was last unbound, a tool-call id is bound to a run exactly when that run issued it and no other did. |
+| `held_iff` | A call is held to a run exactly when it carries an id only that run issued, and none that only another did. |
+| `avoid_iff` | The runs it is kept out of are the ones served, but the one it is held to. |
+| `order_does_not_matter` | So the order answers were served in, the order ids are read in, and repeats of either never change the run. |
+| `first_id_decided` | Why two runs hold nothing: by the first bound id read, one call was held to either run, as a hash set happened to order it. |
+
+`Drsg/Canon.lean`: what a replay key covers, `NodeKey::of`, `NodeKey::child` and
+`CallIds::position` in `crates/dr-strange-replay/src/canon.rs`, by which a
+recorded answer is found, tested by `canon::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `message_exact` | The bytes a message's key hashes are those of no other message, and under no other parent: its role, its blocks, their order and boundaries, a result's error flag and media all count. |
+| `parts_exact` | The same for a node that is not a message: its kind and its parts, however they are split. |
+| `conversation_exact` | So two conversations have one key only when they began in the same environment and hold the same messages, or where SHA-256 cut to 96 bits gave two of the inputs they hashed one digest. |
+| `positions_iff` | Tool-call ids are numbered alike in two conversations exactly when the same places share an id in both: the ids a run happened to use never matter, and which call a result answers always does. |
+| `tags_alone_collide` | Why every field has its length: by tags alone, the texts `a` and `b` are written as the one text `aTb`. |
+
+`Drsg/Json.lean`: JSON written with sorted keys, `sorted_json` in
+`crates/dr-strange-replay/src/canon.rs`, the form in which a tool's input and
+its definition enter a replay key, tested by `canon::lean_tests`.
+
+| Theorem | What the engine relies on |
+|---|---|
+| `sorted_exact` | Two values are written alike exactly when they are the same but for the order of their objects' keys, at any depth: a client that orders an input otherwise finds its recording, and inputs that differ anywhere never share a key. |
+| `unsorted_differ` | Why the keys are sorted: written in the order its map holds them, one object has two texts. |
+| `unescaped_collide` | Why strings are escaped: without, the array of `a` and `b` is written as that of the one string `a","b`. |
+
 ## What is trusted
 
 - **That the model is the code.** Nothing here proves it; `lean_keys` checks it
@@ -121,8 +267,16 @@ tested by `preprocess::sync::lean_tests`.
   real bundles, and the engine's on every read of 40 random scenarios — commits,
   retention, reopens, crashes between unlinks, format-1 upgrades, restores and
   replicated batches whose sequence jumps — 200 WAL scenarios under armed
-  faults, 4 000 feeds a socket garbles, and 20 000 edge plans, including edge values, mangled keys
-  and noise (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
+  faults, 4 000 feeds a socket garbles, 20 000 edge plans, including edge values, mangled keys
+  and noise, 1 800 rows under 300 random predicates, each run with and without `NOT`, and
+  20 000 patterns and 5 000 rule sets read from a `robots.txt`, 10 000 diffs
+  whose content lines read like headers, 20 000 each of dates, day numbers
+  and instants, 20 000 each of v4 and v6 addresses, 20 000 integer operations, 10 000
+  sums, 20 000 integers against floats, 1 000 histories of a plane's counters,
+  20 000 event streams, 20 000 tool names, 5 000 group
+  replays, 20 000 replay keys and 5 000 conversations' call ids, and
+  20 000 JSON values
+  (`DRSG_LEAN_CASES`, `DRSG_LEAN_SEED` to replay). The engine's test
   compares every snapshot it admits against the newest version in the history
   the store stands for, which the theorems prove the model returns; it does not
   see the runs or the floor themselves, and it restores with the engine calls
@@ -133,6 +287,67 @@ tested by `preprocess::sync::lean_tests`.
   `the_model_reads_bodies_as_postcard_writes_them` pins.
 - **That `lexLt` is Rust's slice order.** It is defined to be: lexicographic,
   a proper prefix first.
+- **That a value expression is a leaf.** The predicate model reads a property,
+  an arithmetic and a function alike as some value, as the compiler passes
+  each through; it has no floats, so not the `NaN` an ordered comparison's
+  negation drops, and `x IN [a, b]` is modelled as `x = a OR x = b`, which is
+  how `truth.rs` compiles it.
+- **That a hunk header's numbers and a path read back as written.** The diff
+  model takes `side` and `trim` as given (`Sound`): that `side` reads the
+  numbers a header is written with, and `trim` leaves a path and `/dev/null`
+  alone. The test writes headers as git does, a length of one sometimes
+  omitted, with a section heading after them.
+- **That an instant's fields are what `epoch_ms_to_rfc3339` formats.** The
+  model proves the fields, not the text; the test reads the text back into
+  fields for years 0 through 9999, which `{year:04}` writes and `civil_date`
+  reads, and checks that `rfc3339_to_epoch_ms` reads it back.
+- **That std's address predicates are the ranges they document.**
+  `classify_v4` calls `is_private`, `is_link_local` and the rest; the model
+  spells each as the octet test std documents, and reads a mask test such as
+  `s & 0xffc0 == 0xfe80` as the prefix it selects. The test draws addresses
+  from each block, at its edges and just outside it, and in each of the six
+  forms.
+- **That `checked_*` is `None` exactly out of range, and a float sum is not
+  exact.** The arithmetic model takes std's documented `checked_add` and the
+  rest as the exact result when it fits; the sum model marks a float and
+  computes nothing for it, so no theorem speaks for a float total, whose
+  value depends on the order the rows are added in.
+- **That `x as f64` rounds as IEEE round-to-nearest does.** The comparison
+  theorems hold for any rounding with the three properties in `Rounding`: it
+  never carries an integer across a float, it leaves an integer that is a
+  float alone, and it keeps an `i64` within 2⁶³. Those are facts of IEEE
+  rounding, not proved here; `exactRounding` shows they are consistent. The
+  test does not rely on them: the oracle reads each float exactly from its bits
+  and answers the exact comparison, and the test draws integers at the edges
+  of `i64` against floats a few ulps either side of them.
+- **That a counter's map is its non-zero counts.** The counters model reads a
+  map as a function, an absent name as 0; the row drops a count that reaches
+  zero and a scan writes none, and the test compares the two maps whole. It
+  numbers without bound, where the code's counts are 64-bit; it takes a bulk
+  load as a run of single mutations; and it starts from a new plane, or one
+  whose row is already its scan, which `Database::init` makes of a row an
+  older version wrote with a label counted twice.
+- **That an event stream is UTF-8, and `trim` is Unicode's `White_Space`.** The
+  event model reads characters, where `assemble` first replaces what is not
+  UTF-8; it spells out the characters an event's name is trimmed of, and the
+  test sends some of them. It stops at the events: what each format assembles
+  from them is not modelled.
+- **That a replay key's parts are what the readers made of the wire.** The key
+  model starts from a canonical message. What a reader drops or joins on the way
+  there, whitespace round a text or the text parts of one tool result, is not
+  in the key by design, and a picture is keyed as the unmodelled part it was
+  before media was read. An environment's parts are given as text. The hash is
+  any function of 24 digits: the theorem names the collision rather than assume
+  there is none.
+- **That a JSON number is its text.** The JSON model holds a number as the text
+  `serde_json` writes it as, so `1` and `1.0` are two values; that two numbers
+  never share a text is `serde_json`'s claim, not proved here. The keys of an
+  object are distinct, as its map holds them. The gate tests it with
+  `serde_json/preserve_order` on: with the default map, sorted already, a
+  missing sort would not show.
+- **That a `robots.txt` path is ASCII.** The model compares characters, the
+  code bytes; the two agree on ASCII, which the test sends, and a non-ASCII
+  path reaches the fetcher percent-encoded.
 - **That `validUtf8` is `String::from_utf8`.** The theorems take any validator;
   the oracle uses Lean's, and the test compares the two on every declaration
   it parses.
