@@ -463,13 +463,13 @@ impl PartialOrd for HeapItem {
 }
 
 /// Collects the `k` smallest-distance items from an `(id, distance)` stream,
-/// ties by ascending id.
+/// ties by ascending id. `k` may be any number: only what is kept takes memory.
 /// Shared by brute force and HNSW's layer-0 result gathering.
 pub(crate) fn top_k(items: impl Iterator<Item = (u64, f32)>, k: usize) -> Vec<Hit> {
     if k == 0 {
         return Vec::new();
     }
-    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(k + 1);
+    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::new();
     for (id, distance) in items {
         heap.push(HeapItem { distance, id });
         if heap.len() > k {
@@ -669,6 +669,14 @@ mod tests {
         for k in 0..=7 {
             let ids: Vec<u64> = top_k(items.into_iter(), k).iter().map(|h| h.id).collect();
             assert_eq!(ids, [5, 1, 2, 3, 4, 6][..k.min(6)], "k = {k}");
+        }
+    }
+
+    /// `k` is a caller's number: asking for more than there are reserves nothing.
+    #[test]
+    fn a_k_past_memory_answers_what_there_is() {
+        for k in [usize::MAX, usize::MAX / 2, 1 << 40] {
+            assert_eq!(top_k([(1, 1.0)].into_iter(), k).len(), 1);
         }
     }
 

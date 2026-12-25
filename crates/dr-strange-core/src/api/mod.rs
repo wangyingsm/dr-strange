@@ -5372,6 +5372,49 @@ mod vector_score_tests {
         }
     }
 
+    /// Every search takes a `k` no memory could hold, and answers what there is.
+    #[test]
+    fn any_k_answers_what_there_is() {
+        let db = Database::in_memory().unwrap();
+        let plane = db.plane("startup").unwrap();
+        let mut w = plane.write().unwrap();
+        for i in 0..3 {
+            let mut props = emb(&[i as f32, 1.0]);
+            props.insert("body".into(), PropDesc::new(PropValue::Str("graph".into())));
+            w.create_node(&["Doc"], props).unwrap();
+        }
+        w.commit().unwrap();
+        plane
+            .ensure_keyword_index("Doc", "body", Language::English)
+            .unwrap();
+        let q = || vec![0.0, 1.0];
+        for indexed in [false, true] {
+            if indexed {
+                plane.ensure_vector_index("Doc", "emb", Metric::L2).unwrap();
+            }
+            for k in [u64::MAX, u64::MAX / 3, 1 << 40] {
+                let query = || plane.query();
+                for found in [
+                    query().vector_top_k(Some("Doc"), "emb", q(), Metric::L2, k),
+                    query().keyword_top_k("Doc", "body", "graph", k),
+                    query()
+                        .scan_label("Doc")
+                        .frontier_top_k("emb", q(), Metric::L2, k),
+                ] {
+                    assert_eq!(found.ids().unwrap().len(), 3, "k = {k}");
+                }
+                let hybrid = plane
+                    .hybrid()
+                    .label("Doc")
+                    .vector("emb", q(), Metric::L2)
+                    .keyword("body", "graph")
+                    .candidates(k as usize)
+                    .k(k as usize);
+                assert_eq!(hybrid.run().unwrap().len(), 3, "k = {k}");
+            }
+        }
+    }
+
     /// The brute-force path has always dropped them, and still does — the
     /// two paths have to agree, which is the whole point of the change.
     #[test]

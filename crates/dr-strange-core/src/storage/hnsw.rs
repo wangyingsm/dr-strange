@@ -884,9 +884,9 @@ impl VectorIndex for HnswIndex {
         // recall 0.74 at ef=k vs 0.92 at ef=2k; past 2× each +50% ef buys
         // ≲0.03 recall).
         let ef = if filter.is_some() {
-            self.params.ef_search.max(k * 8)
+            self.params.ef_search.max(k.saturating_mul(8))
         } else {
-            self.params.ef_search.max(k * 2)
+            self.params.ef_search.max(k.saturating_mul(2))
         };
         self.search_with_ef(query, k, filter, ef)
     }
@@ -1275,6 +1275,19 @@ mod tests {
         let hits = idx.search(&g.vec(dim), 10, None).unwrap();
         assert_eq!(hits.len(), 10);
         assert!(hits.iter().all(|h| h.id != 1234 && h.distance.is_finite()));
+    }
+
+    /// The beam is a multiple of `k`, and must not wrap round to a narrow one.
+    #[test]
+    fn a_k_whose_multiple_overflows_still_finds_every_vector() {
+        let mut idx = HnswIndex::new(Metric::L2);
+        for id in 0..100 {
+            idx.insert(id, &[id as f32]).unwrap();
+        }
+        let all: HashSet<u64> = (0..100).collect();
+        let k = 1 << (usize::BITS - 1);
+        assert_eq!(idx.search(&[0.0], k, None).unwrap().len(), 100);
+        assert_eq!(idx.search(&[0.0], k, Some(&all)).unwrap().len(), 100);
     }
 
     #[test]
