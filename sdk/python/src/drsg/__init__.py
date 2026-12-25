@@ -15,4 +15,4 @@ from ._client import DrsgAuthError, DrsgError, DrsgProtocolError
 from ._generated import Drsg
 
 __all__ = ["Drsg", "DrsgAuthError", "DrsgError", "DrsgProtocolError"]
-__version__ = "3.3.1"
+__version__ = "3.4.0"
