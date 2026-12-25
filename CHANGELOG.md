@@ -6,6 +6,51 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- A symbol whose label set changed (a function becoming a method) no longer
+  loses its edges on an incremental sync. Its node is re-created, which took
+  every edge into and out of it with it, and the edges the tree still asserted
+  were judged unchanged and never written back.
+- A crash part-way through a compaction under bounded retention
+  (`--retain-commits`) can no longer bring a deleted key back. The merged runs
+  were removed newest first, so a crash could leave a key's old value on disk
+  after the run holding its deletion was gone; they are now removed oldest
+  first.
+- A commit whose WAL write or fsync fails (a full disk, an I/O error) is now cut
+  back out of the log. A torn record left behind made the next open discard
+  every commit acknowledged after it, and a written record whose fsync failed
+  came back on reopen although its caller was told it failed. If the cut
+  itself fails, later writes are refused until the store is reopened.
+- After `upgrade_storage` rewrote an older-format run, a reopen read that run's
+  values in place of newer ones until the next compaction: its rewrite was
+  numbered above them, and runs were ordered by number. Runs are now ordered by
+  the newest commit each holds.
+- An `AS OF` read is refused below what a compaction has already reclaimed,
+  not only below the current retention window. Widening retention, or
+  reopening the store without `--retain-commits`, readmitted those snapshots,
+  which then read without the versions compaction had removed. The floor is
+  kept in a `gc-floor` file beside the runs.
+- After a snapshot restore, an `AS OF` read before the restored commit is
+  refused. The restore writes the whole store at that commit, so an earlier
+  snapshot read as an empty store instead of failing.
+- A snapshot cut short is refused on restore. Snapshots are now format 3 and
+  close with an end marker: a bundle that stopped between two frames used to
+  restore whatever came before the cut, without an error. A format-1 or
+  format-2 bundle still restores, without this check.
+- `serve --follow` resyncs when a WAL message from the master does not
+  decode, and the master closes the feed when it cannot encode a batch. Both
+  used to skip that one batch and carry on, leaving the replica permanently
+  short of its writes.
+- A `serve --follow` replica refuses an `AS OF` read before its master's
+  last restore, as the master does. A restore is the only way a master's
+  sequence jumps, and the replica used to read a store that restore had
+  replaced.
+- An index label holding a NUL byte is refused. A vector or keyword index
+  declared on `A\0B`.`p` was stored under the same key as one on `A`.`B\0p`,
+  so the two overwrote each other and the declaration read back under the
+  wrong names. A property may still hold a NUL.
+
 ## [3.3.1] - 2026-12-22
 
 ### Fixed

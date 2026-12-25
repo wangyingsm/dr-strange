@@ -257,6 +257,17 @@ impl Engine {
         }
     }
 
+    /// Refuse every snapshot before the latest commit: a restore wrote the
+    /// whole store at it, so nothing earlier is this store's history. A no-op
+    /// on an engine that keeps no history.
+    fn history_starts_now(&self) -> Result<()> {
+        match self {
+            #[cfg(feature = "native-backend")]
+            Engine::Native(e) => e.raise_reclaimed(e.committed_seq()),
+            _ => Ok(()),
+        }
+    }
+
     /// Register (`Some`) or clear (`None`) the observer invoked after every
     /// commit's WAL fsync. Native-only.
     #[cfg(feature = "native-backend")]

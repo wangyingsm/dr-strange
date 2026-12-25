@@ -147,8 +147,23 @@ drsg_bin := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() / "targe
 # change the other in the same commit.
 #
 # Everything CI runs, locally: run this before pushing.
-gate: gate-rust gate-features gate-frontend gate-docs gate-hooks gate-sdk gate-supply gate-publish
+gate: gate-rust gate-features gate-frontend gate-docs gate-hooks gate-verify gate-sdk gate-supply gate-publish
     @echo "gate: every CI job passed locally"
+
+# The Lean proofs under `verify/` and the Rust they are about. `lake build`
+# checks every proof and pins each headline theorem's axioms, `leanchecker`
+# replays the result through a second kernel, and `lean_keys` sends the same
+# random requests to the proved model and to `storage::keys` and demands the
+# same bytes back; each `lean_tests` module does the same for its own model. A proof is only about the code while that test passes.
+#
+# CI's `verify` job.
+gate-verify:
+    cd verify && lake build
+    cd verify && lake env leanchecker Drsg
+    DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-core --test lean_keys
+    DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-core --lib lean_tests
+    DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-web --lib with_the_lean_model
+    DRSG_LEAN_ORACLE={{justfile_directory()}}/verify/.lake/build/bin/drsg-oracle RUSTFLAGS="-D warnings" cargo test -p dr-strange-llm --lib with_the_lean_model
 
 # CI's `hooks` job: the usage-report hook's watermark handling, pinned by the
 # unittest module beside the script. Standard library only.

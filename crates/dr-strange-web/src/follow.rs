@@ -101,31 +101,7 @@ pub async fn bootstrap(db: &Database, opts: &FollowOptions) -> anyhow::Result<Bo
     let (tail_tx, tail_rx) = mpsc::channel(REPLICATION_QUEUE);
     let (cutover_tx, cutover_rx) = oneshot::channel::<u64>();
     tokio::spawn(forward_tail(raw_rx, tail_tx, cutover_rx));
-    tokio::spawn(async move {
-        while let Some(msg) = read.next().await {
-            match msg {
-                Ok(Message::Binary(bytes)) => match postcard::from_bytes(&bytes) {
-                    Ok(batch) => {
-                        // Waits while the queue is full — see REPLICATION_QUEUE.
-                        if raw_tx.send(batch).await.is_err() {
-                            break; // nobody's consuming anymore
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "dropping malformed WAL replication message")
-                    }
-                },
-                Ok(Message::Close(_)) => break,
-                Ok(_) => {} // ping/pong/text — nothing else rides this socket
-                Err(e) => {
-                    tracing::warn!(error = %e, "WAL replication stream error");
-                    break;
-                }
-            }
-        }
-        // `raw_tx` drops here, closing the channel — how the live-tail loop
-        // in `server::run` learns the connection is gone.
-    });
+    tokio::spawn(async move { read_wal(&mut read, raw_tx).await });
 
     let bytes = fetch_snapshot(opts).await?;
     // `block_in_place` (not `spawn_blocking`) so `db: &Database` needs no
@@ -143,6 +119,39 @@ pub async fn bootstrap(db: &Database, opts: &FollowOptions) -> anyhow::Result<Bo
         stats,
         batches: tail_rx,
     })
+}
+
+/// Decode the master's WAL messages into `raw` until the socket ends, and end
+/// with it on a message that does not decode: every batch must be applied,
+/// so one that cannot be is a reason to resync, never one to skip. Dropping
+/// `raw` on return is how the live tail learns the stream is gone.
+async fn read_wal<S, E>(read: &mut S, raw: mpsc::Sender<ReplicatedBatch>)
+where
+    S: futures_util::Stream<Item = Result<Message, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    while let Some(msg) = read.next().await {
+        match msg {
+            Ok(Message::Binary(bytes)) => match postcard::from_bytes(&bytes) {
+                Ok(batch) => {
+                    // Waits while the queue is full — see REPLICATION_QUEUE.
+                    if raw.send(batch).await.is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "malformed WAL replication message; resyncing");
+                    return;
+                }
+            },
+            Ok(Message::Close(_)) => return,
+            Ok(_) => {} // ping/pong/text — nothing else rides this socket
+            Err(e) => {
+                tracing::warn!(error = %e, "WAL replication stream error");
+                return;
+            }
+        }
+    }
 }
 
 /// While the snapshot pull is in flight nothing reads the live tail, so
@@ -274,6 +283,30 @@ pub async fn run_live_tail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dr_strange_lean::{Rng, agree, cases};
+
+    /// A message that does not decode ends the stream, so the follower
+    /// resyncs: the batch after it is never applied over the gap it leaves.
+    #[tokio::test]
+    async fn a_malformed_wal_message_ends_the_stream() {
+        let batch = |seq| ReplicatedBatch {
+            seq,
+            ops: Vec::new(),
+        };
+        let encode = |b: &ReplicatedBatch| Message::Binary(postcard::to_stdvec(b).unwrap().into());
+        let mut read = futures_util::stream::iter(vec![
+            Ok::<_, std::convert::Infallible>(encode(&batch(1))),
+            Ok(Message::Binary(vec![0xff; 3].into())),
+            Ok(encode(&batch(3))),
+        ]);
+        let (tx, mut rx) = mpsc::channel(8);
+        read_wal(&mut read, tx).await;
+        assert_eq!(rx.recv().await.map(|b| b.seq), Some(1));
+        assert!(
+            rx.recv().await.is_none(),
+            "a batch past the malformed one was forwarded"
+        );
+    }
 
     /// The live tail reads from a bounded queue and, when the queue closes
     /// (the socket reader gave up), returns having asked for a resync —
@@ -358,5 +391,100 @@ mod tests {
             .expect("the forwarder ends")
             .unwrap();
         assert!(tail_rx.recv().await.is_none());
+    }
+
+    /// A random message that is not one of the feed's: what a socket may carry
+    /// after it stops passing the feed through.
+    fn noise(rng: &mut Rng) -> String {
+        match rng.below(5) {
+            0 => format!("b{}", 1 + rng.below(40)),
+            1 => "m".into(),
+            2 => "c".into(),
+            3 => "e".into(),
+            _ => "p".into(),
+        }
+    }
+
+    /// The master's commits `1..=n` as a replica's socket may deliver them —
+    /// passed, garbled, with pings between, cut short, closed or failed — and
+    /// the snapshot's cutover, in the words of the oracle's `follow` request.
+    fn follow_case(rng: &mut Rng) -> (u64, Vec<String>) {
+        let n = 1 + rng.below(16);
+        let mut recv = Vec::new();
+        let mut seq = 1;
+        while seq <= n {
+            match rng.below(16) {
+                0 => recv.push("p".into()),
+                1 => {
+                    recv.push(if rng.below(2) == 0 { "c" } else { "e" }.into());
+                    break;
+                }
+                2 => {
+                    recv.push("m".into());
+                    break;
+                }
+                3 => return (rng.below(n + 2), recv),
+                _ => {
+                    recv.push(format!("b{seq}"));
+                    seq += 1;
+                }
+            }
+        }
+        for _ in 0..rng.below(4) {
+            recv.push(noise(rng));
+        }
+        (rng.below(n + 2), recv)
+    }
+
+    /// The socket message a `follow` word stands for.
+    fn message(word: &str) -> Result<Message, String> {
+        match &word[..1] {
+            "b" => {
+                let batch = ReplicatedBatch {
+                    seq: word[1..].parse().unwrap(),
+                    ops: Vec::new(),
+                };
+                Ok(Message::Binary(postcard::to_stdvec(&batch).unwrap().into()))
+            }
+            "m" => Ok(Message::Binary(vec![0xff; 3].into())),
+            "c" => Ok(Message::Close(None)),
+            "e" => Err("connection reset".into()),
+            _ => Ok(Message::Ping(Vec::new().into())),
+        }
+    }
+
+    /// What the reader and the forwarder hand the apply loop from `recv`.
+    async fn handed_on(cut: u64, recv: &[String]) -> String {
+        let mut read = futures_util::stream::iter(recv.iter().map(|w| message(w)));
+        let (raw_tx, raw_rx) = mpsc::channel(REPLICATION_QUEUE);
+        let (tail_tx, mut tail_rx) = mpsc::channel(REPLICATION_QUEUE);
+        let (cutover_tx, cutover_rx) = oneshot::channel();
+        cutover_tx.send(cut).unwrap();
+        let forwarder = tokio::spawn(forward_tail(raw_rx, tail_tx, cutover_rx));
+        read_wal(&mut read, raw_tx).await;
+        let mut seqs = Vec::new();
+        while let Some(batch) = tail_rx.recv().await {
+            seqs.push(batch.seq.to_string());
+        }
+        forwarder.await.unwrap();
+        if seqs.is_empty() {
+            "-".into()
+        } else {
+            seqs.join(" ")
+        }
+    }
+
+    /// The reader and the forwarder against the Lean model of what they hand
+    /// on (`verify/Drsg/Follow.lean`), over feeds the socket garbles.
+    #[tokio::test]
+    async fn forwarding_agrees_with_the_lean_model() {
+        let mut rng = Rng::seeded(0x0B21);
+        let (mut requests, mut rust) = (Vec::new(), Vec::new());
+        for _ in 0..cases(4_000) {
+            let (cut, recv) = follow_case(&mut rng);
+            rust.push(handed_on(cut, &recv).await);
+            requests.push(format!("follow {cut} {}", recv.join(" ")));
+        }
+        agree(&requests, &rust);
     }
 }

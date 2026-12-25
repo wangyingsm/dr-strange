@@ -1,0 +1,15 @@
+[package]
+name = "dr-strange-lean"
+description = "The client of the Lean oracle in verify/, for the differential tests (dev-only; not part of the shipped product)"
+# Only tests depend on it, through a path dev-dependency that `cargo publish`
+# strips, so there is nothing for a dependant to depend on.
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

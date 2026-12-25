@@ -1,0 +1,180 @@
+import Drsg.Keys
+import Drsg.Frames
+import Drsg.Lsm
+import Drsg.Floor
+import Drsg.Wal
+import Drsg.Follow
+import Drsg.Sync
+
+/-!
+The axioms each headline theorem rests on, pinned: Lean's three standard ones
+and nothing else, so a `sorry`, a `native_decide` or a new `axiom` anywhere
+beneath them fails the build.
+-/
+
+open Drsg Drsg.Keys
+
+/-- info: 'Drsg.be_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms be_lt_iff
+
+/-- info: 'Drsg.unbe_be' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unbe_be
+
+/-- info: 'Drsg.be_unbe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms be_unbe
+
+/-- info: 'Drsg.scan_range_iff_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms scan_range_iff_prefix
+
+/-- info: 'Drsg.Keys.parseNodeKey_nodeKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseNodeKey_nodeKey
+
+/-- info: 'Drsg.Keys.parseAdjKey_adjKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseAdjKey_adjKey
+
+/-- info: 'Drsg.Keys.labelIdxNode_labelIdxKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms labelIdxNode_labelIdxKey
+
+/-- info: 'Drsg.Keys.parseHistoryKey_historyKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseHistoryKey_historyKey
+
+/-- info: 'Drsg.Keys.nodeKey_of_parse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms nodeKey_of_parse
+
+/-- info: 'Drsg.Keys.adjKey_of_parse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adjKey_of_parse
+
+/-- info: 'Drsg.Keys.nodeKey_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms nodeKey_lt_iff
+
+/-- info: 'Drsg.Keys.labelIdxKey_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms labelIdxKey_lt_iff
+
+/-- info: 'Drsg.Keys.adjKey_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adjKey_lt_iff
+
+/-- info: 'Drsg.Keys.historyKey_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms historyKey_lt_iff
+
+/-- info: 'Drsg.Keys.plane_major' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms plane_major
+
+/-- info: 'Drsg.Keys.adj_prefix_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adj_prefix_sound
+
+/-- info: 'Drsg.Keys.adj_scan_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adj_scan_exact
+
+/-- info: 'Drsg.Keys.adj_typed_scan_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adj_typed_scan_exact
+
+/-- info: 'Drsg.Keys.adj_typed_prefix_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms adj_typed_prefix_sound
+
+/-- info: 'Drsg.Keys.meta_families_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms meta_families_disjoint
+
+/-- info: 'Drsg.Keys.parseDecl_declKey' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseDecl_declKey
+
+/-- info: 'Drsg.Keys.parseDecl_nul_label_misreads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms parseDecl_nul_label_misreads
+
+/-- info: 'Drsg.Frames.readAll_stream' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.readAll_stream
+
+/-- info: 'Drsg.Frames.readAll_cut' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.readAll_cut
+
+/-- info: 'Drsg.Frames.restore_refuses_a_cut' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.restore_refuses_a_cut
+
+/-- info: 'Drsg.Frames.restore_accepts_the_whole' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.restore_accepts_the_whole
+
+/-- info: 'Drsg.Frames.restore_accepts_a_legacy_bundle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.restore_accepts_a_legacy_bundle
+
+/-- info: 'Drsg.Frames.a_legacy_cut_restores' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Frames.a_legacy_cut_restores
+
+/-- info: 'Drsg.Lsm.get_reverse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lsm.get_reverse
+
+/-- info: 'Drsg.Lsm.open_order_ascends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lsm.open_order_ascends
+
+/-- info: 'Drsg.Lsm.file_order_misreads' does not depend on any axioms -/
+#guard_msgs in #print axioms Lsm.file_order_misreads
+
+/-- info: 'Drsg.Lsm.look_gc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lsm.look_gc
+
+/-- info: 'Drsg.Lsm.crash_after_unlinks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lsm.crash_after_unlinks
+
+/-- info: 'Drsg.Lsm.newest_first_unlinks_resurrect' does not depend on any axioms -/
+#guard_msgs in #print axioms Lsm.newest_first_unlinks_resurrect
+
+/-- info: 'Drsg.Floor.admitted_reads_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.admitted_reads_true
+
+/-- info: 'Drsg.Floor.raise_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.raise_sound
+
+/-- info: 'Drsg.Floor.compact_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.compact_sound
+
+/-- info: 'Drsg.Floor.lost_floor_misreads' does not depend on any axioms -/
+#guard_msgs in #print axioms Floor.lost_floor_misreads
+
+/-- info: 'Drsg.Floor.commit_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.commit_sound
+
+/-- info: 'Drsg.Floor.restore_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.restore_sound
+
+/-- info: 'Drsg.Floor.unfloored_restore_misreads' does not depend on any axioms -/
+#guard_msgs in #print axioms Floor.unfloored_restore_misreads
+
+/-- info: 'Drsg.Floor.replica_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Floor.replica_sound
+
+/-- info: 'Drsg.Floor.unfloored_replica_misreads' does not depend on any axioms -/
+#guard_msgs in #print axioms Floor.unfloored_replica_misreads
+
+/-- info: 'Drsg.Wal.commit_inv' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Wal.commit_inv
+
+/-- info: 'Drsg.Wal.replay_after' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Wal.replay_after
+
+/-- info: 'Drsg.Wal.reopen_keeps' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Wal.reopen_keeps
+
+/-- info: 'Drsg.Wal.torn_strands_later_commits' does not depend on any axioms -/
+#guard_msgs in #print axioms Wal.torn_strands_later_commits
+
+/-- info: 'Drsg.Wal.unsynced_replays_a_failed_commit' does not depend on any axioms -/
+#guard_msgs in #print axioms Wal.unsynced_replays_a_failed_commit
+
+/-- info: 'Drsg.Follow.read_prefix' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Follow.read_prefix
+
+/-- info: 'Drsg.Follow.applied_gapless' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Follow.applied_gapless
+
+/-- info: 'Drsg.Follow.skipping_feed_leaves_a_gap' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Follow.skipping_feed_leaves_a_gap
+
+/-- info: 'Drsg.Follow.skipping_reader_leaves_a_gap' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Follow.skipping_reader_leaves_a_gap
+
+/-- info: 'Drsg.Sync.diff_final' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sync.diff_final
+
+/-- info: 'Drsg.Sync.sync_holds_the_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Sync.sync_holds_the_facts
+
+/-- info: 'Drsg.Sync.relabel_lost_its_edges' does not depend on any axioms -/
+#guard_msgs in #print axioms Sync.relabel_lost_its_edges

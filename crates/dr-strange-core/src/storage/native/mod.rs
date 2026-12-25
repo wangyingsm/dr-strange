@@ -29,10 +29,10 @@ mod sst;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -271,7 +271,11 @@ impl Drop for DirLock {
 /// lock so an in-flight `fsync` doesn't block readers.
 pub struct NativeEngine {
     store: RwLock<Store>,
-    wal: Mutex<BufWriter<File>>,
+    wal: Mutex<File>,
+    /// Set when a failed append could not be cut back out of the WAL: its
+    /// contents past the last good commit are unknown, so every later write is
+    /// refused until a reopen's replay settles them.
+    wal_broken: AtomicBool,
     write_gate: WriteGate,
     /// How long `begin_write` waits for the gate, in milliseconds; `0` means
     /// wait forever (the default). Atomic so a server can set it through the
@@ -304,6 +308,11 @@ pub struct NativeEngine {
     /// versions down to `committed_seq - n`; older snapshots are compacted away.
     /// Compaction floors its GC at `min(oldest live reader, this)`.
     retain_commits: AtomicU64,
+    /// The oldest commit a compaction has kept whole history for: below it,
+    /// versions may already be gone, whatever retention says now. Persisted in
+    /// [`GC_FLOOR_FILE`] before a compaction removes anything, so a reopen or a
+    /// widened retention cannot readmit a snapshot whose versions are gone.
+    reclaimed: AtomicU64,
     /// Set once at open by a `serve --follow` replica (arch/01 §9): rejects
     /// `begin_write` outright for the engine's whole lifetime — a replica
     /// never gets promoted, so this needs no runtime setter.
@@ -334,6 +343,19 @@ pub struct NativeEngine {
     /// truncate itself took effect.
     #[cfg(test)]
     wal_sync_fault: test_hooks::Fault,
+    /// Test seam: fails one of compaction's unlinks of the runs it merged,
+    /// standing in for a crash part-way through removing them.
+    #[cfg(test)]
+    unlink_fault: test_hooks::FaultAt,
+    /// Test seam: the next WAL append writes half its record and fails.
+    #[cfg(test)]
+    wal_torn_fault: test_hooks::Fault,
+    /// Test seam: the next WAL append's fsync fails after the record is written.
+    #[cfg(test)]
+    wal_fsync_fault: test_hooks::Fault,
+    /// Test seam: the next rollback of a failed WAL append fails.
+    #[cfg(test)]
+    wal_rollback_fault: test_hooks::Fault,
 }
 
 impl NativeEngine {
@@ -394,6 +416,7 @@ impl NativeEngine {
             next_sst: sst::next_number(&dir),
             ..Store::default()
         };
+        let reclaimed = read_gc_floor(&dir)?;
         let blocks = new_block_cache();
         let mut next_id = 0u64;
         // SSTs first (oldest→newest), tracking the highest sequence they hold.
@@ -403,6 +426,11 @@ impl NativeEngine {
             store.committed_seq = store.committed_seq.max(s.max_seq);
             store.ssts.push(Arc::new(s));
         }
+        // A read takes the first run holding a version, so the runs are ordered
+        // by the newest sequence each holds, not by file number: an upgraded
+        // run's rewrite is numbered above runs newer than its contents. The sort
+        // is stable, so a tie keeps file order.
+        store.ssts.sort_by_key(|s| s.max_seq);
 
         // Then the WAL tail (records not yet folded into an SST).
         let wal_path = dir.join("wal");
@@ -446,7 +474,8 @@ impl NativeEngine {
 
         Ok(Self {
             store: RwLock::new(store),
-            wal: Mutex::new(BufWriter::new(file)),
+            wal: Mutex::new(file),
+            wal_broken: AtomicBool::new(false),
             write_gate: WriteGate::new(),
             write_timeout_ms: AtomicU64::new(0),
             _lock: lock,
@@ -458,6 +487,7 @@ impl NativeEngine {
             // Unbounded history by default (keep every version): time-travel to
             // any past commit "just works". A host caps it via `set_retention`.
             retain_commits: AtomicU64::new(0),
+            reclaimed: AtomicU64::new(reclaimed),
             read_only,
             wal_observer: Mutex::new(None),
             last_maintenance_error: Mutex::new(None),
@@ -467,6 +497,14 @@ impl NativeEngine {
             sst_write_fault: test_hooks::Fault::default(),
             #[cfg(test)]
             wal_sync_fault: test_hooks::Fault::default(),
+            #[cfg(test)]
+            unlink_fault: test_hooks::FaultAt::default(),
+            #[cfg(test)]
+            wal_torn_fault: test_hooks::Fault::default(),
+            #[cfg(test)]
+            wal_fsync_fault: test_hooks::Fault::default(),
+            #[cfg(test)]
+            wal_rollback_fault: test_hooks::Fault::default(),
         })
     }
 
@@ -536,9 +574,7 @@ impl NativeEngine {
         // idempotent), but the truncate is a metadata change and the SST
         // rename before it another, so the directory is fsynced to make the
         // new file list durable in the same order the code produced it.
-        let mut wal = self.wal.lock().unwrap_or_else(|e| e.into_inner());
-        wal.flush()?;
-        let f = wal.get_mut();
+        let mut f = self.wal.lock().unwrap_or_else(|e| e.into_inner());
         f.set_len(0)?;
         // The cursor moves the instant the file is cut, before anything that
         // can fail: a commit is Ok even when its maintenance fails, so were the
@@ -579,10 +615,27 @@ impl NativeEngine {
         }
     }
 
+    /// Refuse every snapshot below `floor` from now on, durably: the versions
+    /// a read there would need are gone, or were never this store's.
+    pub(crate) fn raise_reclaimed(&self, floor: u64) -> Result<()> {
+        if floor > self.reclaimed.load(Ordering::SeqCst) {
+            write_gc_floor(&self.dir, floor)?;
+            self.reclaimed.store(floor, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// The oldest snapshot a reader may pin at `committed_seq`: the retention
+    /// floor, raised to what a compaction has already reclaimed.
+    fn readable_floor(&self, committed_seq: u64) -> u64 {
+        self.retention_floor(committed_seq)
+            .max(self.reclaimed.load(Ordering::SeqCst))
+    }
+
     /// The oldest sequence still retained (a reader may pin any snapshot in
     /// `[retained_floor, committed_seq]`).
     pub fn retained_floor(&self) -> u64 {
-        self.retention_floor(self.committed_seq())
+        self.readable_floor(self.committed_seq())
     }
 
     /// A read transaction pinned to a past commit sequence (time-travel / AS
@@ -599,7 +652,7 @@ impl NativeEngine {
                 "cannot read as of {snapshot}: the latest commit is {committed}"
             )));
         }
-        let floor = self.retention_floor(committed);
+        let floor = self.readable_floor(committed);
         if snapshot < floor {
             return Err(Error::InvalidArgument(format!(
                 "cannot read as of {snapshot}: older than the retained history \
@@ -744,6 +797,11 @@ impl NativeEngine {
         }
         let merged_sst = self.open_sst(&path)?;
 
+        // The merged run may lack versions below `min_snap`: record that before
+        // it replaces anything, so no reader is admitted below it, now or after
+        // a reopen.
+        self.raise_reclaimed(min_snap)?;
+
         // Swap the merged runs out for the single new run. Single writer ⇒ the
         // first `runs.len()` entries are exactly the ones we merged.
         let old = {
@@ -758,16 +816,18 @@ impl NativeEngine {
         };
 
         // Delete the merged runs' files. Their `Arc`s drop here (readers never
-        // retain a run across a call), closing the handles first. Newest run
+        // retain a run across a call), closing the handles first. Oldest run
         // first, then the directory is fsynced: the merged run may have GC'd a
         // key whose put sits in an old run and whose tombstone in a newer one,
-        // so were the older unlink to reach disk without the newer, a crash
+        // so were the newer unlink to reach disk without the older, a crash
         // would bring the put back with nothing shadowing it. A journal that
         // persists unlinks in order can then never leave that shape, and the
         // fsync makes the whole removal durable rather than a crash's choice.
-        let paths: Vec<PathBuf> = old.iter().rev().map(|s| s.path.clone()).collect();
+        let paths: Vec<PathBuf> = old.iter().map(|s| s.path.clone()).collect();
         drop(old);
         for p in paths {
+            #[cfg(test)]
+            self.unlink_fault.trip()?;
             std::fs::remove_file(&p).or_else(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => Ok(()),
                 _ => Err(e),
@@ -776,6 +836,37 @@ impl NativeEngine {
         sync_dir(&self.dir)?;
         Ok(())
     }
+}
+
+/// The file holding [`NativeEngine::reclaimed`]: eight bytes, little-endian.
+const GC_FLOOR_FILE: &str = "gc-floor";
+
+/// The reclaimed floor a compaction persisted in `dir`, or `0` when none has.
+fn read_gc_floor(dir: &Path) -> Result<u64> {
+    match std::fs::read(dir.join(GC_FLOOR_FILE)) {
+        Ok(bytes) => <[u8; 8]>::try_from(bytes.as_slice())
+            .map(u64::from_le_bytes)
+            .map_err(|_| {
+                Error::Corrupt(format!(
+                    "{GC_FLOOR_FILE} holds {} bytes, not 8",
+                    bytes.len()
+                ))
+            }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Persist `floor` as the reclaimed floor: written aside, fsynced, renamed
+/// over the old one and the directory fsynced, so a crash leaves either value.
+fn write_gc_floor(dir: &Path, floor: u64) -> Result<()> {
+    let tmp = dir.join(format!("{GC_FLOOR_FILE}.tmp"));
+    let mut f = File::create(&tmp)?;
+    f.write_all(&floor.to_le_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, dir.join(GC_FLOOR_FILE))?;
+    sync_dir(dir)
 }
 
 /// Make a directory's entry list durable: on unix a rename or truncate is
@@ -1014,6 +1105,8 @@ mod gc_tests;
 
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod lean_tests;
 
 impl StorageEngine for NativeEngine {
     type ReadTxn<'a> = NativeReadTxn<'a>;
@@ -1324,12 +1417,7 @@ impl NativeEngine {
         };
 
         // Durability first: append + fsync the WAL before publishing.
-        {
-            let mut wal = self.wal.lock().unwrap_or_else(|e| e.into_inner());
-            append_batch(&mut *wal, &batch)?;
-            wal.flush()?;
-            wal.get_ref().sync_all()?;
-        }
+        self.append_durably(&batch)?;
 
         // Notify a replication subscriber, if any, before publishing — same
         // "durable before visible" ordering as the WAL fsync itself. Skipped
@@ -1380,6 +1468,62 @@ impl NativeEngine {
         let maintained = self.maybe_flush().and_then(|()| self.maybe_compact());
         self.record_maintenance(seq, maintained);
         Ok(seq)
+    }
+
+    /// Append `batch` to the WAL and fsync it, or leave the WAL as it was.
+    ///
+    /// A failed append or fsync is cut back to where the record began: a torn
+    /// record left in place would end replay before every later commit, and a
+    /// written one whose fsync failed would replay a commit its caller was told
+    /// failed. If the cut itself fails, the WAL is marked broken and every
+    /// later write refused until a reopen's replay settles what it holds.
+    fn append_durably(&self, batch: &WalBatchRef<'_>) -> Result<()> {
+        let record = wal_record(batch)?;
+        let mut wal = self.wal.lock().unwrap_or_else(|e| e.into_inner());
+        if self.wal_broken.load(Ordering::SeqCst) {
+            return Err(Error::Corrupt(
+                "an earlier failed WAL append could not be rolled back; \
+                 reopen the store to recover"
+                    .into(),
+            ));
+        }
+        let start = wal.stream_position()?;
+        let Err(failed) = self.write_record(&mut wal, &record) else {
+            return Ok(());
+        };
+        if let Err(undo) = self.rollback(&mut wal, start) {
+            self.wal_broken.store(true, Ordering::SeqCst);
+            tracing::error!(
+                error = %failed,
+                rollback = %undo,
+                "a failed WAL append could not be rolled back; writes are refused until reopen"
+            );
+        }
+        Err(failed)
+    }
+
+    /// Write one whole record and fsync it.
+    fn write_record(&self, wal: &mut File, record: &[u8]) -> Result<()> {
+        #[cfg(test)]
+        if self.wal_torn_fault.trip().is_err() {
+            wal.write_all(&record[..record.len() / 2])?;
+            return Err(std::io::Error::other("injected torn append").into());
+        }
+        wal.write_all(record)?;
+        #[cfg(test)]
+        self.wal_fsync_fault.trip()?;
+        wal.sync_all()?;
+        Ok(())
+    }
+
+    /// Cut the WAL back to `len` bytes, durably, with the cursor at its end.
+    fn rollback(&self, wal: &mut File, len: u64) -> Result<()> {
+        #[cfg(test)]
+        self.wal_rollback_fault.trip()?;
+        wal.set_len(len)?;
+        wal.seek(SeekFrom::Start(len))?;
+        wal.sync_all()?;
+        Ok(())
     }
 
     /// Log and remember a post-publish maintenance failure (or clear the slot
@@ -1471,7 +1615,14 @@ impl NativeEngine {
                 )
             })
             .collect();
-        self.durable_commit(batch.seq, ops).map(|_| ())
+        let seq = batch.seq;
+        self.durable_commit(seq, ops)?;
+        // A master's sequence jumps only when it restores a snapshot, so this
+        // store holds none of the history below it, just as the master holds none.
+        if seq > committed + 1 {
+            self.raise_reclaimed(seq)?;
+        }
+        Ok(())
     }
 
     /// Register (or clear, with `None`) the replication observer invoked
@@ -1538,15 +1689,18 @@ fn wal_record_len(len: usize) -> Result<u32> {
     })
 }
 
-fn append_batch(w: &mut impl Write, batch: &WalBatchRef<'_>) -> Result<()> {
+/// One WAL record: length, checksum, then the serialized batch.
+///
+/// Built whole before the first byte is written, so an oversize batch leaves
+/// the WAL exactly as it was.
+fn wal_record(batch: &WalBatchRef<'_>) -> Result<Vec<u8>> {
     let body = postcard::to_stdvec(batch).map_err(backend)?;
-    // Checked before the first byte is written, so an oversize batch leaves
-    // the WAL exactly as it was.
     let len = wal_record_len(body.len())?;
-    w.write_all(&len.to_le_bytes())?;
-    w.write_all(&crc32(&body).to_le_bytes())?;
-    w.write_all(&body)?;
-    Ok(())
+    let mut record = Vec::with_capacity(8 + body.len());
+    record.extend_from_slice(&len.to_le_bytes());
+    record.extend_from_slice(&crc32(&body).to_le_bytes());
+    record.extend_from_slice(&body);
+    Ok(record)
 }
 
 /// What a WAL replay found.

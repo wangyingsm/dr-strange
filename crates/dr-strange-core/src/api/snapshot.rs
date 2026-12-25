@@ -3,7 +3,8 @@
 //! built vector/keyword sidecars, taken at one commit sequence.
 //!
 //! **Format.** A length-prefixed stream of postcard [`Frame`]s —
-//! `[u32-le len][Frame bytes]` repeated to EOF. Portable across backends
+//! `[u32-le len][Frame bytes]` repeated to EOF, the last an end marker from
+//! format 3 on, so a bundle cut short between frames is refused. Portable across backends
 //! (postcard is the durable codec), so a snapshot restores to native, redb, or
 //! memory. A restore rebuilds into a *fresh* database preserving node/plane ids
 //! and the commit sequence, so the shipped sidecars load as-is (no rebuild).
@@ -20,13 +21,17 @@ use serde::{Deserialize, Serialize};
 use super::*;
 
 /// Snapshot bundle format version (bumped on any incompatible frame change).
-const SNAPSHOT_FORMAT: u32 = 2;
+const SNAPSHOT_FORMAT: u32 = 3;
 
 /// The oldest format this build restores. Format 2 only *appends* a frame
 /// variant — a declared vector width (#123) — so a format-1 bundle still
 /// decodes with every variant it was written with, and restores with no width
-/// declared, which is what it meant.
+/// declared, which is what it meant. Format 3 appends [`Frame::End`]; an older
+/// bundle has none, and is restored without the check it enables.
 const MIN_SNAPSHOT_FORMAT: u32 = 1;
+
+/// The first format whose bundles close with [`Frame::End`].
+const END_MARKED_FORMAT: u32 = 3;
 
 /// One record in the snapshot stream.
 #[derive(Serialize, Deserialize)]
@@ -84,6 +89,9 @@ enum Frame {
         property: String,
         dim: usize,
     },
+    /// Always last, from format 3 on: a bundle that stops before it was cut
+    /// short, however cleanly the cut fell between frames.
+    End,
 }
 
 /// Counts a [`Database::snapshot`] / [`Database::restore`] moved.
@@ -105,13 +113,22 @@ fn write_frame(w: &mut impl Write, frame: &Frame) -> Result<()> {
     Ok(())
 }
 
-/// Read the next frame, or `None` at clean end-of-stream.
+/// Read the next frame, or `None` when the stream ends between frames.
 fn read_frame(r: &mut impl Read) -> Result<Option<Frame>> {
     let mut len_buf = [0u8; 4];
-    match r.read_exact(&mut len_buf) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e.into()),
+    let mut got = 0;
+    while got < len_buf.len() {
+        match r.read(&mut len_buf[got..]) {
+            Ok(0) if got == 0 => return Ok(None),
+            Ok(0) => {
+                return Err(Error::Corrupt(
+                    "snapshot is truncated inside a frame's length".into(),
+                ));
+            }
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
     }
     let len = u32::from_le_bytes(len_buf) as usize;
     let mut bytes = vec![0u8; len];
@@ -252,6 +269,7 @@ impl Database {
         let hnsw = rebuilt.as_ref().unwrap_or(&registry);
         write_frame(&mut out, &Frame::Hnsw(hnsw.to_bytes(stats.seq)?))?;
         write_frame(&mut out, &Frame::Bm25(keywords.to_bytes(stats.seq)?))?;
+        write_frame(&mut out, &Frame::End)?;
         out.flush()?;
         Ok(stats)
     }
@@ -275,11 +293,21 @@ impl Database {
         // and a follower converges after one more resync.
         self.engine.with_write_raw(|txn| {
             while let Some(frame) = read_frame(&mut input)? {
+                if acc.ended {
+                    return Err(Error::Corrupt(
+                        "snapshot holds frames past its end marker".into(),
+                    ));
+                }
                 apply_frame(txn, frame, &mut acc)?;
             }
             let (seq, counters) = acc
                 .manifest
                 .ok_or_else(|| Error::Corrupt("snapshot has no manifest".into()))?;
+            if acc.format >= END_MARKED_FORMAT && !acc.ended {
+                return Err(Error::Corrupt(
+                    "snapshot is truncated: it stops before its end marker".into(),
+                ));
+            }
             graph::set_id_counters(txn, counters)?;
             graph::set_commit_seq(txn, seq)?;
             // The per-plane summary counters (arch/03 §5) are maintained by
@@ -298,6 +326,7 @@ impl Database {
             }
             Ok::<((), u64), Error>(((), seq))
         })?;
+        self.engine.history_starts_now()?;
 
         // The restore landed the source's commit sequence, not a fresh one —
         // and this database may already hold cache entries stamped with that
@@ -399,6 +428,10 @@ impl Database {
 #[derive(Default)]
 struct Restoring {
     manifest: Option<(u64, [u64; 5])>,
+    /// The manifest's format, which says whether an end marker is owed.
+    format: u32,
+    /// Whether [`Frame::End`] has been read.
+    ended: bool,
     hnsw: Option<Vec<u8>>,
     bm25: Option<Vec<u8>>,
     stats: SnapshotStats,
@@ -419,6 +452,7 @@ fn apply_frame(txn: &mut dyn WriteTransaction, frame: Frame, acc: &mut Restoring
                 )));
             }
             acc.manifest = Some((seq, counters));
+            acc.format = format;
             acc.stats.seq = seq;
         }
         Frame::Plane { id, name, props } => {
@@ -503,6 +537,7 @@ fn apply_frame(txn: &mut dyn WriteTransaction, frame: Frame, acc: &mut Restoring
         }
         Frame::Hnsw(bytes) => acc.hnsw = Some(bytes),
         Frame::Bm25(bytes) => acc.bm25 = Some(bytes),
+        Frame::End => acc.ended = true,
     }
     Ok(())
 }
@@ -828,6 +863,92 @@ mod tests {
         );
     }
 
+    /// Offsets where each frame of `buf` begins, and the end.
+    fn frame_bounds(buf: &[u8]) -> Vec<usize> {
+        let mut out = vec![0];
+        let mut at = 0;
+        while at < buf.len() {
+            let len = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap()) as usize;
+            at += 4 + len;
+            out.push(at);
+        }
+        out
+    }
+
+    /// A bundle cut short is refused wherever the cut falls: between two
+    /// frames, where a stream ends as cleanly as a whole one, or inside the
+    /// length of the next.
+    #[test]
+    fn a_truncated_snapshot_is_refused() {
+        let (buf, _) = snapshot_one_write_in();
+        let bounds = frame_bounds(&buf);
+        assert_eq!(*bounds.last().unwrap(), buf.len());
+        let mut cuts: Vec<usize> = bounds[1..bounds.len() - 1].to_vec();
+        cuts.push(bounds[bounds.len() - 2] + 2);
+        for cut in cuts {
+            let db = Database::in_memory().unwrap();
+            assert!(
+                matches!(db.restore(&mut &buf[..cut]), Err(Error::Corrupt(_))),
+                "a bundle cut at byte {cut} of {} restored",
+                buf.len()
+            );
+        }
+        Database::in_memory()
+            .unwrap()
+            .restore(&mut buf.as_slice())
+            .unwrap();
+    }
+
+    /// A format-2 bundle has no end marker to look for, and still restores.
+    #[test]
+    fn a_format_2_bundle_without_an_end_marker_still_restores() {
+        let (buf, seq) = snapshot_one_write_in();
+        let mut old = Vec::new();
+        let mut input = buf.as_slice();
+        while let Some(frame) = read_frame(&mut input).unwrap() {
+            let frame = match frame {
+                Frame::Manifest { seq, counters, .. } => Frame::Manifest {
+                    format: 2,
+                    seq,
+                    counters,
+                },
+                Frame::End => continue,
+                other => other,
+            };
+            write_frame(&mut old, &frame).unwrap();
+        }
+        let db = Database::in_memory().unwrap();
+        assert_eq!(db.restore(&mut old.as_slice()).unwrap().seq, seq);
+    }
+
+    /// A restore writes the whole store at the source's commit, so every
+    /// earlier snapshot of the target would read an empty store: they are
+    /// refused, and stay refused across a reopen.
+    #[test]
+    fn no_snapshot_before_a_restore_is_readable() {
+        let (buf, seq) = snapshot_one_write_in();
+        let dst_dir = tempfile::tempdir().unwrap();
+        let path = dst_dir.path().join("db");
+        let as_of = |db: &Database, at: u64| {
+            db.plane(graph::DEFAULT_PLANE_NAME)
+                .unwrap()
+                .as_of(crate::api::AsOf::Seq(at))
+                .map(|_| ())
+        };
+        {
+            let dst = Database::open(&path).unwrap();
+            dst.restore(&mut buf.as_slice()).unwrap();
+            assert!(as_of(&dst, seq - 1).is_err(), "before the restore");
+            as_of(&dst, seq).unwrap();
+        }
+        let dst = Database::open(&path).unwrap();
+        assert!(
+            as_of(&dst, seq - 1).is_err(),
+            "before the restore, reopened"
+        );
+        as_of(&dst, seq).unwrap();
+    }
+
     /// The same hazard one hop away: a replica applies its master's restore as
     /// a replicated batch, whose content changes without the commit seq moving.
     #[test]
@@ -1024,5 +1145,128 @@ mod tests {
             dst.restore(&mut buf.as_slice()).is_err(),
             "restore must refuse a non-empty target"
         );
+    }
+}
+
+/// `Database::restore` against the Lean model of the snapshot stream
+/// (`verify/Drsg/Frames.lean`), on real bundles cut, unsealed, relabelled
+/// and extended.
+#[cfg(test)]
+mod lean_tests {
+    use super::*;
+    use crate::types::{PropDesc, PropValue};
+    use dr_strange_lean::{Rng, agree, cases, hex};
+
+    /// The body of each frame in `buf`.
+    fn bodies(buf: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < buf.len() {
+            let len = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap()) as usize;
+            out.push(buf[at + 4..at + 4 + len].to_vec());
+            at += 4 + len;
+        }
+        out
+    }
+
+    /// `bodies` framed back into a bundle.
+    fn bundle(bodies: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for b in bodies {
+            out.extend_from_slice(&u32::try_from(b.len()).unwrap().to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out
+    }
+
+    /// A real bundle of a small random database.
+    fn source(rng: &mut Rng) -> Vec<u8> {
+        let db = Database::in_memory().unwrap();
+        let plane = db.plane(graph::DEFAULT_PLANE_NAME).unwrap();
+        if rng.below(2) == 0 {
+            plane
+                .ensure_vector_index("Doc", "emb", Metric::Cosine)
+                .unwrap();
+        }
+        if rng.below(2) == 0 {
+            plane
+                .ensure_keyword_index("Doc", "body", crate::Language::English)
+                .unwrap();
+        }
+        let mut w = plane.write().unwrap();
+        let mut ids = Vec::new();
+        for i in 0..rng.below(5) {
+            let mut p = Properties::new();
+            let x = i as f32;
+            p.insert("emb".into(), PropDesc::new(PropValue::Vector(vec![x, 1.0])));
+            p.insert(
+                "body".into(),
+                PropDesc::new(PropValue::Str(format!("doc {i}"))),
+            );
+            ids.push(w.create_node(&["Doc"], p).unwrap());
+        }
+        for pair in ids.windows(2) {
+            if rng.below(2) == 0 {
+                w.create_edge(pair[0], pair[1], "NEXT", Properties::new())
+                    .unwrap();
+            }
+        }
+        w.commit().unwrap();
+        if rng.below(2) == 0 {
+            db.create_plane("other", Properties::new()).unwrap();
+        }
+        let mut buf = Vec::new();
+        db.snapshot(&mut buf).unwrap();
+        buf
+    }
+
+    /// The two facts the model reads from a body are postcard's.
+    #[test]
+    fn the_model_reads_bodies_as_postcard_writes_them() {
+        assert_eq!(postcard::to_stdvec(&Frame::End).unwrap(), vec![9]);
+        let manifest = Frame::Manifest {
+            format: SNAPSHOT_FORMAT,
+            seq: 1,
+            counters: [1; 5],
+        };
+        let body = postcard::to_stdvec(&manifest).unwrap();
+        assert_eq!(&body[..2], &[0, 3]);
+        assert_eq!(END_MARKED_FORMAT, 3);
+    }
+
+    #[test]
+    fn restores_agree_with_the_lean_model() {
+        let mut rng = Rng::seeded(0x5A_9F_0B_14);
+        let sources: Vec<Vec<Vec<u8>>> = (0..8).map(|_| bodies(&source(&mut rng))).collect();
+        let (mut requests, mut rust) = (Vec::new(), Vec::new());
+        for _ in 0..cases(4_000) {
+            let mut fs = sources[rng.below(sources.len() as u64) as usize].clone();
+            if rng.below(4) == 0 {
+                fs[0][1] = rng.below(5) as u8;
+            }
+            if rng.below(4) == 0 {
+                fs.pop();
+            }
+            if rng.below(4) == 0 {
+                let extra = fs[rng.below(fs.len() as u64) as usize].clone();
+                fs.push(extra);
+            }
+            let mut bytes = bundle(&fs);
+            match rng.below(3) {
+                0 => {}
+                1 => bytes.truncate(rng.below(bytes.len() as u64 + 1) as usize),
+                _ => {
+                    let cut = rng.below(fs.len() as u64 + 1) as usize;
+                    bytes = bundle(&fs[..cut]);
+                }
+            }
+            let ok = Database::in_memory()
+                .unwrap()
+                .restore(&mut bytes.as_slice())
+                .is_ok();
+            requests.push(format!("restore {}", hex(&bytes)));
+            rust.push(if ok { "ok" } else { "err" }.to_string());
+        }
+        agree(&requests, &rust);
     }
 }

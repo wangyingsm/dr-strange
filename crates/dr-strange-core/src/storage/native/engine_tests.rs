@@ -86,6 +86,128 @@ fn a_small_retention_window_reclaims_versions_below_it_on_compaction() {
     assert_eq!(get(&e, b"k"), Some(vec![6]));
 }
 
+/// Compaction GCs a key whose put sits in an old run and whose tombstone in a
+/// newer one. A crash part-way through unlinking the merged runs must never
+/// leave the put standing without the tombstone that shadowed it.
+/// Versions a compaction reclaimed stay unreadable when retention is widened
+/// afterwards, or when the store is reopened without it: a snapshot below them
+/// is refused rather than served without the versions it needs.
+#[test]
+fn a_snapshot_a_compaction_reclaimed_stays_refused() {
+    let dir = Dir::new("reclaimed");
+    {
+        let e = NativeEngine::open_with_threshold(&dir.0, 1).unwrap();
+        e.set_retention(Some(2));
+        for i in 1..=6u8 {
+            commit(&e, b"k", &[i]);
+        }
+        e.set_retention(None);
+        assert!(
+            e.begin_read_at(1).is_err(),
+            "widened retention readmitted a reclaimed snapshot"
+        );
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert!(
+        e.begin_read_at(1).is_err(),
+        "a reopen readmitted a reclaimed snapshot"
+    );
+    assert_eq!(e.retained_floor(), 3);
+    let at = e.begin_read_at(3).unwrap();
+    assert_eq!(at.get(TableId::Nodes, b"k").unwrap(), Some(vec![3]));
+}
+
+#[test]
+fn a_crash_between_compaction_unlinks_never_resurrects_a_deleted_key() {
+    for crash_after in 0..=COMPACTION_TRIGGER {
+        let dir = Dir::new(&format!("unlink-{crash_after}"));
+        {
+            // 1-byte threshold: each commit is its own run, the fifth compacts.
+            let e = NativeEngine::open_with_threshold(&dir.0, 1).unwrap();
+            e.set_retention(Some(1));
+            commit(&e, b"k", b"1");
+            let mut w = e.begin_write().unwrap();
+            w.delete(TableId::Nodes, b"k").unwrap();
+            w.commit().unwrap();
+            commit(&e, b"a", b"1");
+            commit(&e, b"b", b"1");
+            e.unlink_fault.arm(crash_after);
+            commit(&e, b"c", b"1");
+            assert!(sst_versions(&e, b"k").is_empty(), "the compaction GC'd k");
+        }
+        let e = NativeEngine::open(&dir.0).unwrap();
+        assert_eq!(
+            get(&e, b"k"),
+            None,
+            "k came back after {crash_after} unlink(s)"
+        );
+    }
+}
+
+fn try_commit(e: &NativeEngine, key: &[u8], value: &[u8]) -> Result<u64> {
+    let mut w = e.begin_write()?;
+    w.put(TableId::Nodes, key, value)?;
+    let seq = w.snapshot + 1;
+    w.commit().map(|()| seq)
+}
+
+/// A commit whose WAL append tore part-way fails, and the commits after it
+/// survive a reopen rather than being stranded behind the torn record.
+#[test]
+fn a_torn_wal_append_strands_no_later_commit() {
+    let dir = Dir::new("wal-torn-append");
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        commit(&e, b"a", b"1");
+        e.wal_torn_fault.arm();
+        assert!(try_commit(&e, b"b", b"2").is_err());
+        assert_eq!(get(&e, b"b"), None);
+        assert_eq!(try_commit(&e, b"c", b"3").unwrap(), 2);
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(get(&e, b"a"), Some(b"1".to_vec()));
+    assert_eq!(get(&e, b"b"), None, "the failed commit");
+    assert_eq!(get(&e, b"c"), Some(b"3".to_vec()), "the commit after it");
+    assert_eq!(e.committed_seq(), 2);
+}
+
+/// A commit whose fsync failed was reported failed, so a reopen must not
+/// replay it — nor two records under one sequence.
+#[test]
+fn a_commit_whose_fsync_failed_is_not_replayed() {
+    let dir = Dir::new("wal-fsync-fail");
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        commit(&e, b"a", b"1");
+        e.wal_fsync_fault.arm();
+        assert!(try_commit(&e, b"b", b"2").is_err());
+        assert_eq!(try_commit(&e, b"c", b"3").unwrap(), 2);
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(get(&e, b"b"), None, "a commit reported failed came back");
+    assert_eq!(get(&e, b"c"), Some(b"3".to_vec()));
+    assert_eq!(e.committed_seq(), 2);
+}
+
+/// When a failed append cannot be cut back out, later writes are refused
+/// rather than appended behind it, and a reopen recovers what was committed.
+#[test]
+fn a_wal_that_cannot_be_rolled_back_refuses_writes_until_reopen() {
+    let dir = Dir::new("wal-rollback-fail");
+    {
+        let e = NativeEngine::open(&dir.0).unwrap();
+        commit(&e, b"a", b"1");
+        e.wal_torn_fault.arm();
+        e.wal_rollback_fault.arm();
+        assert!(try_commit(&e, b"b", b"2").is_err());
+        assert!(matches!(try_commit(&e, b"c", b"3"), Err(Error::Corrupt(_))));
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(get(&e, b"a"), Some(b"1".to_vec()));
+    assert_eq!(e.committed_seq(), 1);
+    assert_eq!(try_commit(&e, b"c", b"3").unwrap(), 2);
+}
+
 #[test]
 fn a_torn_wal_tail_is_ignored_and_earlier_commits_survive() {
     let dir = Dir::new("torn");
@@ -293,9 +415,7 @@ fn commits_after_a_failed_wal_truncation_fsync_start_at_offset_zero() {
     commit(&e, b"small", b"v"); // no flush: lives only in the WAL
     assert_eq!(e.last_maintenance_error(), None);
     {
-        let mut wal = e.wal.lock().unwrap_or_else(|e| e.into_inner());
-        wal.flush().unwrap();
-        let f = wal.get_mut();
+        let mut f = e.wal.lock().unwrap_or_else(|e| e.into_inner());
         let len = f.metadata().unwrap().len();
         let mut head = [0u8; 4];
         f.seek(SeekFrom::Start(0)).unwrap();
@@ -404,6 +524,30 @@ fn the_wal_observer_runs_outside_its_slots_mutex() {
         "set_wal_observer blocked behind a running observer"
     );
     assert_eq!(get(&e, b"a"), Some(b"1".to_vec()));
+}
+
+/// The upgrade writes an old run's rewrite under a new, higher number. Read
+/// back after a reopen it must still sit below the newer runs, or its stale
+/// values shadow theirs.
+#[test]
+fn an_upgraded_run_does_not_shadow_newer_runs_after_a_reopen() {
+    let dir = Dir::new("upgrade-order");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let mut entries: std::collections::BTreeMap<MemKey, Op> = Default::default();
+    entries.insert(
+        (TableId::Nodes as u8, b"k".to_vec(), std::cmp::Reverse(1)),
+        Op::Put(b"old".to_vec()),
+    );
+    sst::tests::write_v1(&dir.0.join("sst-000001"), &entries, 0);
+    {
+        // 1-byte threshold: the commit is flushed into a run of its own.
+        let e = NativeEngine::open_with_threshold(&dir.0, 1).unwrap();
+        commit(&e, b"k", b"new");
+        assert_eq!(e.upgrade_runs().unwrap(), 1);
+        assert_eq!(get(&e, b"k"), Some(b"new".to_vec()));
+    }
+    let e = NativeEngine::open(&dir.0).unwrap();
+    assert_eq!(get(&e, b"k"), Some(b"new".to_vec()), "the rewrite shadowed");
 }
 
 /// A store carrying a run from before block checksums existed: the upgrade

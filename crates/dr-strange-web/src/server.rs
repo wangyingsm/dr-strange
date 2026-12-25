@@ -1242,9 +1242,10 @@ async fn ws_wal_task(mut socket: WebSocket, state: Arc<AppState>) {
             Ok(batch) => {
                 let bytes = match postcard::to_stdvec(&*batch) {
                     Ok(b) => b,
+                    // Skipping it would leave the follower a gap it cannot see.
                     Err(e) => {
-                        tracing::error!(error = %e, "failed to encode a replicated batch");
-                        continue;
+                        tracing::error!(error = %e, "failed to encode a replicated batch; closing so the follower resyncs");
+                        break;
                     }
                 };
                 if socket.send(Message::Binary(bytes.into())).await.is_err() {

@@ -148,6 +148,33 @@ jobs:
   # watermark on the user's behalf, and how it does that (private directory,
   # exclusive 0600 temporary, never through a planted link) is pinned by a
   # unittest module beside it. Standard library only; the runner's python3.
+  # The Lean proofs, checked by Lean and replayed by `leanchecker`, then the
+  # differential test that ties the proved model to the Rust it describes.
+  verify:
+    name: Verify — Lean proofs and their Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        with:
+          lake-package-directory: verify
+          test: false
+          lint: false
+          leanchecker: true
+          leanchecker-args: Drsg
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-10-16
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Rust against the proved model
+        run: |
+          cargo test -p dr-strange-core --test lean_keys
+          cargo test -p dr-strange-core --lib lean_tests
+          cargo test -p dr-strange-web --lib with_the_lean_model
+          cargo test -p dr-strange-llm --lib with_the_lean_model
+        env:
+          DRSG_LEAN_ORACLE: ${{ github.workspace }}/verify/.lake/build/bin/drsg-oracle
+
   hooks:
     name: Hooks — usage-report watermark
     runs-on: ubuntu-latest

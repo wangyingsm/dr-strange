@@ -40,6 +40,9 @@ use dr_strange_core::{BulkEdge, BulkNode, Database, Dir, EdgeId, PropDesc, PropV
 
 use super::{Host, Plugins, route_paths, stamp_run};
 
+#[cfg(test)]
+mod lean_tests;
+
 /// What one [`sync_paths`] call did — the summary a watch loop logs.
 #[derive(Debug, Default)]
 pub struct SyncStats {
@@ -453,6 +456,11 @@ fn diff_edges<'a>(
     replaced: &BTreeSet<&str>,
     stats: &mut SyncStats,
 ) -> (Vec<&'a crate::digest::DigestEdge>, Vec<EdgeId>) {
+    let cascades = |src: &str, dst: &str| {
+        [src, dst]
+            .into_iter()
+            .any(|k| deleted.contains(k) || replaced.contains(k))
+    };
     let mut seen: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
     let mut creates: Vec<&crate::digest::DigestEdge> = Vec::new();
     let mut deletes: Vec<EdgeId> = Vec::new();
@@ -461,6 +469,9 @@ fn diff_edges<'a>(
             continue; // the same assertion twice in one batch is one fact
         }
         match standing.remove(&(edge.src.clone(), edge.ty.clone(), edge.dst.clone())) {
+            // Standing on a node this fold deletes: the cascade takes the old
+            // copy, so the one the tree still asserts is written again.
+            Some(_) if cascades(&edge.src, &edge.dst) => creates.push(edge),
             // Asserted and standing with the same content: nothing to do.
             Some((_, props)) if content_of(&props) == content_of(&edge.props) => {}
             // Standing but different (a call site moved lines, a resolution
@@ -473,10 +484,7 @@ fn diff_edges<'a>(
         }
     }
     for ((src, _, dst), (id, _)) in standing.iter() {
-        let cascades = [src, dst]
-            .into_iter()
-            .any(|k| deleted.contains(k.as_str()) || replaced.contains(k.as_str()));
-        if !cascades {
+        if !cascades(src, dst) {
             deletes.push(*id);
             stats.edges_deleted += 1;
         }

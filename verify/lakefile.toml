@@ -1,0 +1,13 @@
+name = "drsg-verify"
+defaultTargets = ["Drsg", "drsg-oracle"]
+
+[leanOptions]
+# A `sorry` is a warning; this makes an unfinished proof fail the build.
+warningAsError = true
+
+[[lean_lib]]
+name = "Drsg"
+
+[[lean_exe]]
+name = "drsg-oracle"
+root = "Oracle"

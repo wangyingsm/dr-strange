@@ -41,6 +41,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+dr-strange-lean = { path = "../dr-strange-lean" }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1.11.0"
 redb = "5.0.0"
