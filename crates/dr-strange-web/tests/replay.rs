@@ -721,6 +721,45 @@ async fn a_replayed_answer_is_recorded_as_a_copy_and_never_served_or_counted() {
     );
 }
 
+/// A proxy on this machine is a loopback peer and may send a loopback `Host`;
+/// what it adds to a request is all that shows the caller is elsewhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_a_proxy_forwarded_is_refused() {
+    let (upstream, seen) = stub(json!({}));
+    let (base, _db) = serve(&upstream);
+    let client = reqwest::Client::new();
+    wait_ready(&client, &base).await;
+    for (name, value) in [
+        ("x-forwarded-for", "203.0.113.9"),
+        ("x-real-ip", "203.0.113.9"),
+        ("forwarded", "for=203.0.113.9"),
+        ("via", "1.1 proxy"),
+    ] {
+        let relayed = client
+            .post(format!(
+                "{base}/replay/demo/record/openai/v1/chat/completions"
+            ))
+            .header(name, value)
+            .json(&chat("q"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(relayed.status(), 403, "{name}");
+        let declared = client
+            .post(format!("{base}/replay/demo/run/x"))
+            .header(name, value)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(declared.status(), 403, "{name}");
+    }
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        0,
+        "nothing reached the provider"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_page_a_foreign_host_and_an_unknown_policy_are_refused() {
     let (upstream, seen) = stub(json!({}));

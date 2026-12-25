@@ -13,6 +13,12 @@ All notable changes to Dr Strange are documented here. The format is based on
   proxy on the same machine that adds its own after the client's, rather than
   extending it, a client that sent a new one with each guess was never made to
   wait. The last header is now read.
+- **The replay routes refuse a request a proxy forwarded.** They take no token
+  because they answer this machine alone, but a proxy on this machine that
+  sends a loopback `Host` passed for a local caller, and opened recorded runs
+  and the relays to anyone it served. A request carrying `Forwarded`,
+  `X-Forwarded-*`, `X-Real-IP` or `Via` is now refused, as it already was for
+  the page's token and the local dashboard.
 
 ## [3.4.0] - 2026-12-25
 
