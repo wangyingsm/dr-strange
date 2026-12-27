@@ -438,6 +438,25 @@ the mature columnar engines. Every figure is the median of three passes with
 all engines pinned to the same cores on one machine — **indicative, not a
 leaderboard**. Re-run with `just bench-compare`.
 
+## Proofs
+
+Core logic in drsg is proved in [Lean 4](https://lean-lang.org), not only
+tested. The proofs cover how the storage engine orders and reads its keys, the
+write-ahead log and snapshots, value ordering and what a `RETURN` answers, the
+cut every vector search ends in, cycles, shortest paths and connected
+components, how a recorded agent run is matched and compared, and who the
+server lets in.
+
+Each proof is about a small model of the code, so each model is held to the
+Rust it describes: a test sends thousands of random inputs to both and requires
+the same answer. The proofs are checked by Lean, replayed by a separate
+checker, and pinned to the axioms they rest on. CI runs all of it on every
+change, and `just gate-verify` runs it locally.
+
+A proof covers what its model covers, and no more. Floating-point sums,
+PageRank, Louvain and BM25 are tested but not proved, and the HNSW index is
+approximate by design. **[verify/README.md](verify/README.md)** lists every
+theorem, what the engine relies on it for, and what is taken on trust.
 
 ## License
 
