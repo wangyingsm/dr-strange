@@ -6,6 +6,8 @@ All notable changes to Dr Strange are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.4.1] - 2026-12-27
+
 ### Fixed
 
 - **A wrong-token guesser cannot pick a new address behind a proxy.** The
@@ -4164,7 +4166,8 @@ dashboard, and a WebSocket change feed.
   <https://wangyingsm.github.io/dr-strange/>.
 - Dual-licensed under MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.4.0...HEAD
+[Unreleased]: https://github.com/wangyingsm/dr-strange/compare/v3.4.1...HEAD
+[3.4.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.4.1
 [3.4.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.4.0
 [3.3.1]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.3.1
 [3.3.0]: https://github.com/wangyingsm/dr-strange/releases/tag/v3.3.0
