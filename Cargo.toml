@@ -93,7 +93,7 @@ dr-strange-replay = { path = "crates/dr-strange-replay", version = "3.4.1" }
 ahash = "0.8"
 # Process allocator for the BINARY crates only (never the libraries — the
 # allocator is a process-global choice the embedding application makes).
-mimalloc = "0.1"
+mimalloc = "3.7"
 # MCP. Pinned here rather than per crate because it is a *type* boundary
 # between them: `DrStrange` implements dr-strange-mcp's `Service<RoleServer>`
 # and is handed to dr-strange-web's `StreamableHttpService`, so two independent
